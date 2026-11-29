@@ -2236,8 +2236,9 @@ all, which is why validator 1 went unnoticed through five sessions.
 
 ## 31. Only one package a run submits can carry an on-chain effect — REWRITTEN 2026-11-26
 
-**Status:** open as a harness limitation, and **rewritten on 2026-11-26
-because the mechanism and the measurement recorded here were both wrong.**
+**Status:** open as a harness limitation, **narrowed on 2026-11-29** by the
+run this finding asked for, and **rewritten on 2026-11-26 because the
+mechanism and the measurement recorded here were both wrong.**
 The limitation is real; almost everything this finding said about why was
 not. Found 2026-11-20 while building N6, the first lane to need anything
 from *accumulate* rather than from the wire.
@@ -2307,18 +2308,59 @@ slots out, and failed a *different* way — the announcer's first wait, for
 the submission to go out at all, expired before it did. Two placements, two
 unrelated failures, neither of them "later packages do not accumulate".
 
-### What is not settled
+### What the run it asked for found
 
-Whether a soliciting package placed on the **next rotation** — four or more
-slots out, when the node holds a different core — is guaranteed and
-accumulates in time for N6's announcer. That is the experiment this finding
-should have run in the first place, and it is one live run. Both the
-budget (`SOLICIT_WAIT_SLOTS` is 12) and the window look sufficient on
-paper; paper is what produced this finding's first two claims.
+**Measured 2026-11-29, twice, seeds 1 and 2.** The solicit moved to a
+submission of its own eight slots behind the honest one -- two rotations
+out, in the slot that already sat empty between the last fault and the
+first share. The announcer's first wait was counted from that slot instead
+of from when the run is planned, which is what defeated the second attempt
+above: the run aims into the *next* epoch, so a flat twelve-slot budget was
+spent mostly on waiting for the slot to arrive.
 
-**The workaround stays until that is measured.** N6's `Solicit` still rides
-the honest package. What changes today is that the comment explaining why
-no longer tells the next reader something untrue.
+**The engagement this finding blames is no longer what stops it.** The node
+refined the package in its own slot and a report for it reached a block:
+
+```
+[assignment] slot 10038884 solicits on core 1; the honest package took core 1 at slot 10038876
+[availability] validator 4 sees cores [0, 1] engaged at slot 10038886, was Some([0])
+[availability] validator 4 sees cores []     engaged at slot 10038891, was Some([1])
+[preimage] the solicit in package 836ed5f2 never reached the chain's state, and it reached a block
+```
+
+`EngagedCores` reads the chain's state, so engaged means guaranteed *and*
+included. Five slots later the core was free and the service had never run:
+one `Bootstrap Service Accumulate` in the whole run, and it was the honest
+package's. The report timed out on the core without becoming available.
+
+The second run, a different seed and the other core, is the same shape to
+the slot: submitted 10038968, engaged 10038970, freed 10038975. Both
+windows sit in the *honest* half of the assurance plan -- which spoils from
+10038895 and 10038980 respectively -- so the deliberately faulty half is
+not the cause either.
+
+**What this changes.** A second on-chain effect is not waiting on
+scheduling. A core two rotations out is free, and a package aimed at it is
+guaranteed and included. It is waiting on **availability**: the report that
+becomes available is the one the availability plan covers, and the plan
+covers the first erasure root the node distributes. §12 records why that
+plan cannot be written before the run. That is the whole of what is left
+here, and it is not one run's worth of work.
+
+**What this does not change.** The workaround stays, and so does its cost:
+N6's `Solicit` rides the honest package, which is what N3 and N4 grade.
+Giving it a submission of its own costs N6 the lane -- both runs reported
+`n6_ce142_announce`, `n6_inclusion` and `n6_gossip` unexercised -- while
+leaving the other lanes untouched, at the same four hard findings a run on
+this pin has been giving.
+
+**What was kept from the two runs.** The announcer budgets its first wait
+from the slot the solicit goes out in rather than from when the run is
+planned; and when it gives up it now says whether the package reached a
+block, because the first of these two runs had to infer that from which
+core the chain showed engaged. A wait that cannot distinguish "never
+guaranteed" from "guaranteed and never available" cannot tell scheduling
+from availability, and those have different fixes.
 
 **What it costs today.** N6's `Solicit` rides the honest package rather than
 a submission of its own, which is not where it belongs: the honest package
@@ -2326,15 +2368,20 @@ is what N3 and N4 grade, and it now has a second job. The comment on
 `work_item_that_exports_and_solicits` says why, and now says the right why.
 
 **What it costs a lane that needs two on-chain effects** is less than this
-finding claimed. Two packages do accumulate. What a second effect needs is a
-submission on a core the node holds and has not just engaged, which is a
-scheduling problem rather than a wall.
+finding first claimed and more than its rewrite did. Two packages do
+accumulate. But a submission on a free core is not enough on its own --
+that was this paragraph's guess on 2026-11-26 and the runs of 2026-11-29
+measured it false. The package is guaranteed and included and its report
+still times out unassured. A second effect needs the availability plan to
+cover its erasure root, which is §12.
 
-**What it would cost a lane that needs two.** Any future row that needs two
-independent on-chain effects -- a solicit and a forget, a transfer and a
-lookup -- cannot have them, because the second package's accumulate will
-never run. That is the shape to watch for, and it is a property of the
-harness's availability plan rather than of the protocol.
+**A paragraph removed 2026-11-29.** This finding carried, to the end of
+the rewrite that was supposed to retract it, a second copy of the claim
+that "the second package's accumulate will never run". It is false, it is
+contradicted three paragraphs above it in the same section, and the two
+runs of 2026-11-29 measured a second package guaranteed and included. A
+rewrite has to delete what it retracts; leaving both readings in place
+leaves the next reader to pick one.
 
 **What would fix the part that is real.** The plan would have to cover every
 report the node distributes rather than the first, which means fetching

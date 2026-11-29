@@ -418,6 +418,10 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
                         }
                     }
                     emu.set_share_plan(shares);
+                    // Read before the plan is handed over, because the
+                    // announcer budgets its wait from the slot the solicit
+                    // goes out in rather than from now.
+                    let solicit_slot = plan.iter().find(|p| p.solicits).map(|p| p.slot);
                     emu.set_submission_plan(plan);
                     // CE 133 is builder -> guarantor, so it goes out over a
                     // builder connection of its own rather than riding an
@@ -439,8 +443,14 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
                         let shared_for_preimage = shared.clone();
                         let san = nut_san.clone();
                         dial_tasks.push(tokio::spawn(async move {
-                            announce_preimage(nut_addr, san, genesis_hash, shared_for_preimage)
-                                .await;
+                            announce_preimage(
+                                nut_addr,
+                                san,
+                                genesis_hash,
+                                shared_for_preimage,
+                                solicit_slot,
+                            )
+                            .await;
                         }));
                     }
                 }
@@ -1064,11 +1074,14 @@ fn plan_package_for_this_run(
         co_guarantors: plan.co_guarantors.clone(),
         fault: None,
         imports: false,
-        // N6's solicit rides the honest package because a submission of its
-        // own lands on the core the honest package has just engaged, and is
-        // never guaranteed. Not because later packages cannot accumulate --
-        // they do, several per run (`findings.md` §31). A submission on the
-        // next rotation is the untried arrangement.
+        // N6's solicit rides the honest package, and the arrangement that
+        // would tidy the two jobs apart has now been tried and measured
+        // (`findings.md` §31). A submission of its own two rotations out
+        // *is* guaranteed and included -- the core it is aimed at is free
+        // by then -- and its report still times out on the core five slots
+        // later without accumulating. What a second on-chain effect waits
+        // on is availability, not scheduling, and that is §12's other half:
+        // the plan covers the first report's erasure root and no other.
         solicits: solicit_preimage,
     }];
     // The CE 133 faults, then CE 146: the same package over the whole-bundle
@@ -1390,13 +1403,23 @@ async fn announce_preimage(
     expected_san: String,
     genesis_hash: [u8; 32],
     shared: m2_emu::emu::EmuShared,
+    solicit_slot: Option<u32>,
 ) {
     let blob = m2_reference::reports::n6_preimage();
 
     // The package that carries the solicit, as the builder recorded it.
     // Polled rather than passed, because the builder composes it near its
     // own slot and the hash is not known when the run is planned.
-    let Some(package) = wait_for(SOLICIT_WAIT_SLOTS, || {
+    //
+    // Budgeted from the slot the submission goes out in, not from here.
+    // This task is spawned when the run is planned and the submission is
+    // aimed into the *next* epoch, so a budget counted from now is spent
+    // mostly on waiting for the slot to arrive: §31's second attempt
+    // expired here, before the package it was waiting for had been built.
+    let until_sent = solicit_slot
+        .unwrap_or_default()
+        .saturating_sub(m2_reference::chain::wall_clock_slot());
+    let Some(package) = wait_for(until_sent + SOLICIT_WAIT_SLOTS, || {
         *m2_emu::emu::lock(&shared.solicit_package)
     })
     .await
@@ -1423,11 +1446,31 @@ async fn announce_preimage(
     .await
     .is_some();
     if !requested {
+        // Whether it reached a *block* is the next question after that one,
+        // and the two have different answers and different fixes. A package
+        // that was never guaranteed was aimed at an engaged core, which is
+        // scheduling. One guaranteed and included that still did not
+        // accumulate is waiting on availability, which is the plan covering
+        // one erasure root (`findings.md` §31, §12). Said here because the
+        // first run of this arrangement had to infer it from which core the
+        // chain showed engaged.
+        let included = shared
+            .ref_chain
+            .carries_package(&package)
+            .map(|carried| {
+                if carried {
+                    "reached a block"
+                } else {
+                    "reached no block"
+                }
+            })
+            .unwrap_or("could not be looked up");
         eprintln!(
-            "[preimage] the solicit in package {} never reached the chain's state; not \
-             announcing, so N6 reports itself unexercised rather than failing the node for our \
-             timing",
-            hex8(&package)
+            "[preimage] the solicit in package {} never reached the chain's state, and it {}; \
+             not announcing, so N6 reports itself unexercised rather than failing the node for \
+             our timing",
+            hex8(&package),
+            included
         );
         return;
     }

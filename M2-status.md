@@ -592,15 +592,19 @@ seconds `:708` names and serves whatever the node opens.
 | run | what failed | what it was |
 |---|---|---|
 | `n6-1` | no announcement at all | the solicit package's hash was never recorded: a field declared and nothing written to it |
-| `n6-2` | the node ignored the announcement | the solicit was on its own submission, which is never accumulated (§31). No service had asked for anything, so ignoring it was correct |
+| `n6-2` | the node ignored the announcement | the solicit was on a submission of its own, whose report never became available and so never accumulated (§31). No service had asked for anything, so ignoring it was correct |
 | `n6-3` | inclusion unexercised | the NUT authored no block after the announcement. The control working, not a defect -- `n6-4` authored one and the row passes |
 
 Every one of those reported itself as unexercised or named the node's
 correct behaviour. None invented a node defect, which is what the gating is
 for and what §5 cost two pins for lacking.
 
-**§31 is the constraint `n6-2` found**: only the first package a run submits
-is ever accumulated, because the availability plan assures one report. The
+**§31 is the constraint `n6-2` found**, and it took three readings to name.
+Not that later packages cannot accumulate -- several per run do. Not that a
+soliciting submission lands on an engaged core -- measured 2026-11-29, one
+placed two rotations out is guaranteed and included. What it waits on is
+availability: the plan covers the first erasure root the node distributes,
+and a report nothing assures times out on its core five slots later. The
 solicit therefore rides the honest package, which is not where it belongs;
 the comment says why it has to, so the next reader does not tidy it apart.
 
