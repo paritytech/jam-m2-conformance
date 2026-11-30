@@ -191,10 +191,17 @@ pub fn work_item_that_exports(count: u16, salt: [u8; 32]) -> WireItem {
 /// Measured 2026-11-26: the package was built and submitted, two other
 /// packages accumulated in the same run, and this one reached no block.
 ///
-/// The untried arrangement is a submission on the *next* rotation, four or
-/// more slots out, when the node holds a different core. §31 records it as
-/// one live run's worth of work. Until someone does it, leave this alone —
-/// tidying the two jobs apart is what costs a run.
+/// The arrangement that would tidy the two jobs apart has been tried and
+/// does not work, for a third reason neither of the first two guessed
+/// (`findings.md` §31, measured 2026-11-29 over two runs). A submission two
+/// rotations out *is* guaranteed and included -- the core is free by then,
+/// so the engagement above is no longer what stops it -- and its report
+/// then times out on the core five slots later having never become
+/// available. Only the report the availability plan covers becomes
+/// available, and the plan covers the first one.
+///
+/// So this stays until the plan covers more than one erasure root, which is
+/// §12's other half and not one run's worth of work.
 pub fn work_item_that_exports_and_solicits(
     count: u16,
     salt: [u8; 32],
@@ -711,8 +718,9 @@ impl RefChain {
                 // root to confuse that with.
                 Some(from) => vec![work_item_that_imports(from, salt_for_slot(schedule.slot))],
                 // The honest package exports for N4 and, where the run
-                // asked, solicits for N6. One package because only the
-                // first one's accumulate ever runs; see
+                // asked, solicits for N6. One package because it is the one
+                // report the availability plan covers, and so the only one
+                // whose accumulate the run can count on; see
                 // `work_item_that_exports_and_solicits`.
                 None => vec![work_item_that_exports_and_solicits(
                     EXPORTS_PER_PACKAGE,
