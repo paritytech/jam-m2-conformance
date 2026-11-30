@@ -824,8 +824,10 @@ saying so is not a guard.
 
 ## 12. N4's plan cannot be written before the run, and that is the protocol's doing
 
-**Status:** not a defect — a design note, recorded because the first attempt
-got it wrong. 2026-11-17, wiring N4 into a real run.
+**Status:** two things under one number. The fetch-plan half is a design
+note — not a defect, recorded 2026-11-17 because the first attempt got it
+wrong. The assurance half *was* a harness defect, found and fixed
+2026-11-30; it is written up at the end of this section.
 
 Every other plan this harness makes is laid out before the observation
 window: the ticket schedule, the CE 133 submission, the report to distribute,
@@ -867,6 +869,59 @@ do with the assurance being invalid. So the honest round and the spoiled
 round sit three slots apart, against different blocks. With a supermajority
 threshold of 5 of 6, that also keeps the honest round complete enough for
 `n4_availability_threshold_reached` to mean something.
+
+### The defect this section was hiding — fixed 2026-11-30
+
+The harness signed honest assurances, sent them to the node over CE 141,
+recorded them in `assurances_offered`, and **never handed them to the
+reference chain**. `drive_availability` had no way to; nothing in a live
+run called `submit_assurances` outside a `#[test]`.
+
+The reference chain authors every slot that is not the NUT's, which on the
+tiny preset is five slots in six. So five blocks in six carried no
+assurance for any core. A report became available only when the node's own
+authoring turn happened to fall inside the five slots before its core timed
+out — roughly a one-in-six coin flip per report, and it kept coming up
+tails. That is why §31 measured package after package guaranteed, included,
+and then timed out on its core, and why it went looking for a cause one
+layer away and found the erasure root.
+
+**The fix** is one closure. `drive_availability` takes a `pool` argument and
+calls it for every assurance it signs that carries no deliberate fault; the
+closure converts to the reference chain's `Received` form and submits on a
+`spawn_blocking`, off the signing loop's critical path, because
+`RefChain::submit_assurances` is a blocking socket round-trip and the loop
+has a slot deadline.
+
+**Measured, six runs, two seeds:**
+
+| | accumulates | N6 passing rows |
+|---|---|---|
+| before | 1–2 | 0, 0, 5 |
+| after | 4–5 | 5, 5, 5 |
+
+The four hard findings are unchanged.
+
+**It costs N4 coverage, and the reason is worth keeping.** Hard passes go
+440–449 to 398–404. Nearly all of that is `n4_ce141_send` and
+`n4_valid_assurance_included` grading fewer times, and those rows iterate
+`ctx.assurances_seen` — **the node's own broadcast assurances**, not the
+harness's offers. Before the fix, a core stayed engaged for five to ten
+slots because only the timeout could free it -- availability never did --
+so the node had something to assure on nearly every slot:
+
+```
+before:  core 1 engaged 10039095 ............ freed 10039105   (10 slots)
+after:   core 0 engaged 10048070, freed 10048071               (1 slot)
+         core 1 engaged 10048073, freed 10048074               (1 slot)
+         core 1 engaged 10048075, freed 10048076               (1 slot)
+```
+
+The node is not assuring less; there is less to assure, because
+availability now completes. The old abundance was a broken chain sampled
+repeatedly. A row that gets more samples when the chain stops working is
+not measuring what its name says — the same shape as §13 and §42, where a
+row's result was decided by something other than the behaviour it named.
 
 ## 13. A timing row that could never fail — CLOSED 2026-11-17
 
@@ -2341,18 +2396,27 @@ not the cause either.
 
 **What this changes.** A second on-chain effect is not waiting on
 scheduling. A core two rotations out is free, and a package aimed at it is
-guaranteed and included. It is waiting on **availability**: the report that
-becomes available is the one the availability plan covers, and the plan
-covers the first erasure root the node distributes. §12 records why that
-plan cannot be written before the run. That is the whole of what is left
-here, and it is not one run's worth of work.
+guaranteed and included. It was waiting on **availability**, and the first
+cause written here for that was wrong: it blamed the availability plan
+covering one erasure root. A plan's root governs which shards get fetched
+over CE 137/138/139/140/148. It has nothing to do with whether a report
+becomes available, because an assurance bitfield names cores, not roots.
 
-**What this does not change.** The workaround stays, and so does its cost:
-N6's `Solicit` rides the honest package, which is what N3 and N4 grade.
-Giving it a submission of its own costs N6 the lane -- both runs reported
-`n6_ce142_announce`, `n6_inclusion` and `n6_gossip` unexercised -- while
-leaving the other lanes untouched, at the same four hard findings a run on
-this pin has been giving.
+**The real cause, measured 2026-11-30, is §12.** The harness signed honest
+assurances and sent them to the node, and nothing ever pooled them on the
+reference chain. The reference chain authors five slots in six, so five
+blocks in six carried no assurance at all. A report became available only
+when the node's own turn to author fell inside its five-slot window -- and
+when it did not, the report timed out, which is every run this finding
+measured. Pooling each honest assurance onto the reference chain as it is
+sent closes it.
+
+**The workaround is gone.** `Solicit` no longer rides the honest package.
+It is a submission of its own again, two rotations out, and with pooling on
+it is guaranteed, included, available and accumulated two slots after it is
+sent -- `slot 10047992` submit, `slot 10047994` announce. N6 graded five
+passing rows on it. The honest package is back to one job, which is what N3
+and N4 grade.
 
 **What was kept from the two runs.** The announcer budgets its first wait
 from the slot the solicit goes out in rather than from when the run is
@@ -2362,18 +2426,14 @@ core the chain showed engaged. A wait that cannot distinguish "never
 guaranteed" from "guaranteed and never available" cannot tell scheduling
 from availability, and those have different fixes.
 
-**What it costs today.** N6's `Solicit` rides the honest package rather than
-a submission of its own, which is not where it belongs: the honest package
-is what N3 and N4 grade, and it now has a second job. The comment on
-`work_item_that_exports_and_solicits` says why, and now says the right why.
-
 **What it costs a lane that needs two on-chain effects** is less than this
 finding first claimed and more than its rewrite did. Two packages do
 accumulate. But a submission on a free core is not enough on its own --
 that was this paragraph's guess on 2026-11-26 and the runs of 2026-11-29
-measured it false. The package is guaranteed and included and its report
-still times out unassured. A second effect needs the availability plan to
-cover its erasure root, which is §12.
+measured it false. The package was guaranteed and included and its report
+still timed out unassured, because nothing pooled an assurance on the chain
+that would have made it available. With §12 fixed, accumulates per run go
+from one or two to four or five.
 
 **A paragraph removed 2026-11-29.** This finding carried, to the end of
 the rewrite that was supposed to retract it, a second copy of the claim
@@ -2383,20 +2443,25 @@ runs of 2026-11-29 measured a second package guaranteed and included. A
 rewrite has to delete what it retracts; leaving both readings in place
 leaves the next reader to pick one.
 
-**What would fix the part that is real.** The plan would have to cover every
-report the node distributes rather than the first, which means fetching
-against more than one erasure root per run. §12 records why the plan cannot
-be written before the run; that is still the other half of this constraint.
-Note what this is *not*: it is about the fetches and therefore about N4's
-serve rows, not about accumulation, which needs nothing from the plan.
+**What is left, and it is not what this finding thought.** The availability
+plan does still cover one erasure root, and that does still limit how many
+distinct roots N4's serve rows get to fetch against. That is a real gap and
+§12 records it. But it is about the fetches and only the fetches. It never
+had anything to do with accumulation, which needs nothing from the plan,
+and writing it down as the cause of an accumulation failure is the mistake
+this section is now the record of.
 
-**The rule, and it is the second time this month.** §22 recorded a
+**The rule, and it is the third time this month.** §22 recorded a
 mechanism that the code contradicted, and three sessions went past it
 because the write-up read as settled. This finding did the same thing two
-days after the code had already made it false. *A finding that names a
-cause must cite the line that makes it true* — a plausible mechanism and a
-measured symptom are not the same claim, and pairing them reads like
-evidence when it is a guess wearing one.
+days after the code had already made it false. Then the rewrite that was
+meant to fix *that* named the erasure root, which is a real limitation
+sitting one layer away from the symptom, and it survived a day and a merge
+because it sounded like the kind of thing that would be true. *A finding
+that names a cause must cite the line that makes it true* — a plausible
+mechanism and a measured symptom are not the same claim, and pairing them
+reads like evidence when it is a guess wearing one. The line this one was
+missing is that an assurance bitfield is indexed by core, not by root.
 
 **Why this is not a node finding.** Nothing polkajam did here was wrong. A
 report that is not available must not be accumulated, and the node declining

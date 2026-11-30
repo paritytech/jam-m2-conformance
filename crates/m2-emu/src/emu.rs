@@ -1079,7 +1079,30 @@ fn start_availability(connection: &Conn, peer: u16, shared: &EmuShared) {
             // the safe reading: an assurance claiming no core is vacuous,
             // where one claiming a core that is not engaged is invalid and
             // costs the node the block it would have authored.
-            move || ref_chain.engaged_cores().unwrap_or_default(),
+            {
+                let ref_chain = Arc::clone(&ref_chain);
+                move || ref_chain.engaged_cores().unwrap_or_default()
+            },
+            // Pooled on the reference chain, so the next block it authors
+            // carries it. Errors are dropped on purpose: the engine keeps
+            // one anchor's pool at a time, so an assurance that arrives
+            // after the head has moved is refused, and that is a slot's
+            // coverage lost rather than a run that should stop.
+            {
+                let ref_chain = Arc::clone(&ref_chain);
+                move |assurance: &jamnp_s::codec::ce141_145::Assurance, peer: u16| {
+                    // Spawned, because `submit_assurances` is a blocking
+                    // oracle round-trip and this is called once a slot by
+                    // every validator on every connection it holds. Run
+                    // inline it competes with the one thing in that loop
+                    // with a deadline, which is the assurance send itself.
+                    let ref_chain = Arc::clone(&ref_chain);
+                    let received = m2_reference::assurance::as_received(assurance, peer);
+                    tokio::task::spawn_blocking(move || {
+                        let _ = ref_chain.submit_assurances(&[received]);
+                    });
+                }
+            },
         )
         .await;
         if fetch_shards && !reached {

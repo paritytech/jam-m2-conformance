@@ -451,6 +451,21 @@ pub async fn drive_availability(
     // -- and assuring a freed core cost a live node every authoring slot it
     // owned (`findings.md` §21).
     engaged_cores: impl Fn() -> Vec<u16>,
+    // Hand an honest assurance to the reference chain as well as to the
+    // node, so the blocks the harness authors carry it.
+    //
+    // Without this they carry none at all. A validator that assures and
+    // then authors a block leaving its own assurance out is not a
+    // validator, and five of the six here did exactly that: the only block
+    // that could ever carry one of these was the NUT's own, which is one
+    // slot in six. A report then becomes available only if the node's
+    // authoring turn happens to land inside the five slots before it times
+    // out on the core -- which is why one package per run accumulated and
+    // a later one did not (`findings.md` §12, §31).
+    //
+    // Honest ones only. The spoiled half exists to be refused, and the
+    // reference engine would refuse it too.
+    pool: impl Fn(&jamnp_s::codec::ce141_145::Assurance, u16),
 ) -> bool {
     // Its own index, because that is the shard a validator is entitled to:
     // `simple.md:523-556` is a validator fetching the piece it must assure.
@@ -599,7 +614,20 @@ pub async fn drive_availability(
                 None,
             )
         };
-        if send_assurance(connection, &assurance, peer, trace, obs).await {
+        // After the send and off this task, because the wire has the
+        // deadline. The node checks an assurance when it authors, a couple
+        // of seconds from here, and the assurance rows grade what reached
+        // it; the reference chain only needs this before it authors its
+        // own next block, which is later still.
+        //
+        // Not conditional on the send. The assurance exists once this
+        // validator has signed it, and whether the node's connection
+        // happened to carry it is the node's side of the story.
+        let sent = send_assurance(connection, &assurance, peer, trace, obs).await;
+        if fault.is_none() {
+            pool(&assurance, peer);
+        }
+        if sent {
             lock(assurances_offered).push(AssuranceOffered {
                 validator: peer,
                 anchor: assurance.anchor.0,
