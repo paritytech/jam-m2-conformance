@@ -599,14 +599,36 @@ Every one of those reported itself as unexercised or named the node's
 correct behaviour. None invented a node defect, which is what the gating is
 for and what §5 cost two pins for lacking.
 
-**§31 is the constraint `n6-2` found**, and it took three readings to name.
+**§31 is the constraint `n6-2` found**, and it took four readings to name.
 Not that later packages cannot accumulate -- several per run do. Not that a
 soliciting submission lands on an engaged core -- measured 2026-11-29, one
-placed two rotations out is guaranteed and included. What it waits on is
-availability: the plan covers the first erasure root the node distributes,
-and a report nothing assures times out on its core five slots later. The
-solicit therefore rides the honest package, which is not where it belongs;
-the comment says why it has to, so the next reader does not tidy it apart.
+placed two rotations out is guaranteed and included. It was availability,
+but not for the reason recorded first: the erasure root the fetch plan
+covers has nothing to do with it, because an assurance bitfield names cores,
+not roots. The cause was §12 -- the harness signed honest assurances, sent
+them to the node and never pooled them on the reference chain, so five
+blocks in six carried none and every report timed out on its core five
+slots later. Pooling them closed both. Measured 2026-11-30: the solicit is
+a submission of its own again, and it accumulates two slots after it is
+sent.
+
+**§12 was the defect, and it had been there since N4 first ran.** The
+harness signed honest assurances, sent them to the node and never pooled
+them on the reference chain -- which authors five slots in six, so five
+blocks in six carried none. A report could become available only if the
+node's own authoring turn fell inside its five-slot window.
+`drive_availability` now takes a `pool` closure and submits each unfaulted
+assurance to the reference chain on a `spawn_blocking`, off the signing
+loop's deadline. Accumulates per run went 1--2 to 4--5 across six runs on
+two seeds, with the four hard findings unchanged.
+
+It costs N4 sample count -- hard passes 440--449 to 398--404 -- and the
+reason is the point. `n4_ce141_send` and `n4_valid_assurance_included`
+iterate `ctx.assurances_seen`, *the node's own* assurances. Cores used to
+stay engaged five to ten slots because only the timeout freed them, so the
+node had something to assure on nearly every slot; they now engage and free
+within one. The node is not assuring less, there is less to assure. The old
+abundance was a broken chain sampled repeatedly.
 
 **N6 completed the same day.** The first cut graded the happy path and
 nothing else: it showed the node asks when it should and nothing showed it

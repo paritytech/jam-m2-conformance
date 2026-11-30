@@ -171,53 +171,23 @@ const EXPORT_BLOB_LEN: usize = 64;
 /// The salt is what makes two otherwise identical items different packages.
 /// Taken from the caller rather than randomised, because a run that cannot
 /// be repeated cannot be bisected.
+///
+/// It exports and does nothing else. It carried N6's solicit as a second
+/// instruction until 2026-11-30, because a soliciting submission of its own
+/// was never seen to accumulate; the cause turned out to be that no block
+/// the harness authored carried an assurance, so its report timed out on
+/// the core every time. `findings.md` §12 is the fix and §31 is the three
+/// wrong causes that came first -- worth reading before giving this item a
+/// second job again.
 pub fn work_item_that_exports(count: u16, salt: [u8; 32]) -> WireItem {
-    work_item_that_exports_and_solicits(count, salt, None)
-}
-
-/// The exporting item, optionally also soliciting a preimage on chain.
-///
-/// The two jobs ride one item because a solicit on a submission of its own
-/// has not yet been made to work, **not** because only one package per run
-/// accumulates. Several do: a run assures every engaged core, and two and
-/// three accumulates in one run have both been measured (`findings.md`
-/// §31, which said the opposite until 2026-11-26).
-///
-/// What defeats the obvious arrangement is core engagement. A core carries
-/// one report at a time and the guarantor rotation holds a validator on one
-/// core for `rotation_period()` slots, so a soliciting package submitted a
-/// slot behind the honest one is addressed to the core the honest package
-/// has just engaged. It is never guaranteed, so it never accumulates.
-/// Measured 2026-11-26: the package was built and submitted, two other
-/// packages accumulated in the same run, and this one reached no block.
-///
-/// The arrangement that would tidy the two jobs apart has been tried and
-/// does not work, for a third reason neither of the first two guessed
-/// (`findings.md` §31, measured 2026-11-29 over two runs). A submission two
-/// rotations out *is* guaranteed and included -- the core is free by then,
-/// so the engagement above is no longer what stops it -- and its report
-/// then times out on the core five slots later having never become
-/// available. Only the report the availability plan covers becomes
-/// available, and the plan covers the first one.
-///
-/// So this stays until the plan covers more than one erasure root, which is
-/// §12's other half and not one run's worth of work.
-pub fn work_item_that_exports_and_solicits(
-    count: u16,
-    salt: [u8; 32],
-    solicit: Option<&[u8]>,
-) -> WireItem {
     let data: Vec<Vec<u8>> = (0..count)
         .map(|i| vec![(i as u8).wrapping_add(1); EXPORT_BLOB_LEN])
         .collect();
-    let mut instructions = vec![jam_bootstrap_service_common::Instruction::Export { data }];
-    if let Some(blob) = solicit {
-        instructions.push(jam_bootstrap_service_common::Instruction::Solicit {
-            hash: jam_types::AnyHash(jam_std_common::hash_raw(blob)),
-            len: blob.len() as u64,
-        });
-    }
-    instruction_item(instructions, salt, count)
+    instruction_item(
+        vec![jam_bootstrap_service_common::Instruction::Export { data }],
+        salt,
+        count,
+    )
 }
 
 /// A work item that asks the service to solicit a preimage on chain.
@@ -717,15 +687,19 @@ impl RefChain {
                 // package that also exported would give the run a second
                 // root to confuse that with.
                 Some(from) => vec![work_item_that_imports(from, salt_for_slot(schedule.slot))],
-                // The honest package exports for N4 and, where the run
-                // asked, solicits for N6. One package because it is the one
-                // report the availability plan covers, and so the only one
-                // whose accumulate the run can count on; see
-                // `work_item_that_exports_and_solicits`.
-                None => vec![work_item_that_exports_and_solicits(
+                // N6's solicit, on a submission of its own (`findings.md`
+                // §31). It exports nothing: a second exporting package
+                // would give the run a second segments root to confuse the
+                // availability plan's with.
+                None if schedule.solicits => vec![work_item_that_solicits(
+                    &n6_preimage(),
+                    salt_for_slot(schedule.slot),
+                )],
+                // The honest package exports for N4, and no longer carries
+                // N6's solicit as well.
+                None => vec![work_item_that_exports(
                     EXPORTS_PER_PACKAGE,
                     salt_for_slot(schedule.slot),
-                    schedule.solicits.then(n6_preimage).as_deref(),
                 )],
             },
             _ => vec![trivial_work_item()],

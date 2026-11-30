@@ -383,8 +383,13 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
                     // The harness also shares a bundle *to* the node, so
                     // the node does the refining for once. A rotation after
                     // the last submission, so the two never contend.
-                    let share_base =
-                        honest_slot + SUBMISSION_SPACING_SLOTS * (plan.len() as u32 + 1);
+                    // Counted over the submissions a share has to clear,
+                    // which is not all of them: the soliciting submission
+                    // fills the slot that already sat empty here, so adding
+                    // it does not push the shares into the end of the epoch.
+                    let share_base = honest_slot
+                        + SUBMISSION_SPACING_SLOTS
+                            * (plan.iter().filter(|p| !p.solicits).count() as u32 + 1);
                     let mut shares = Vec::new();
                     for (i, fault) in [
                         None,
@@ -1074,15 +1079,13 @@ fn plan_package_for_this_run(
         co_guarantors: plan.co_guarantors.clone(),
         fault: None,
         imports: false,
-        // N6's solicit rides the honest package, and the arrangement that
-        // would tidy the two jobs apart has now been tried and measured
-        // (`findings.md` §31). A submission of its own two rotations out
-        // *is* guaranteed and included -- the core it is aimed at is free
-        // by then -- and its report still times out on the core five slots
-        // later without accumulating. What a second on-chain effect waits
-        // on is availability, not scheduling, and that is §12's other half:
-        // the plan covers the first report's erasure root and no other.
-        solicits: solicit_preimage,
+        // N6's solicit has a submission of its own, two rotations out
+        // (below). It is guaranteed and included there, and now that the
+        // harness's own blocks carry assurances its report can also become
+        // available -- which is what it was missing (`findings.md` §12,
+        // §31). The honest package is what N3 and N4 grade and should not
+        // carry a second job.
+        solicits: false,
     }];
     // The CE 133 faults, then CE 146: the same package over the whole-bundle
     // protocol, honest and then over its own size cap.
@@ -1153,6 +1156,43 @@ fn plan_package_for_this_run(
             imports,
             solicits,
         });
+    }
+    // N6's solicit, on a submission of its own: two rotations out, in the
+    // slot that already sat empty between the last fault and the first
+    // share. By then the honest report has freed the core, so this one is
+    // guaranteed and included -- measured 2026-11-29 -- and with the
+    // harness's blocks now carrying assurances it can become available too.
+    if solicit_preimage {
+        let slot = plan.slot + SUBMISSION_SPACING_SLOTS * plans.len() as u32;
+        match ref_chain.core_for_in_epoch(nut_index as u16, slot)? {
+            Some(core) => {
+                eprintln!(
+                    "[assignment] slot {slot} solicits on core {core}; the honest package took \
+                     core {} at slot {}",
+                    plan.core, plan.slot
+                );
+                plans.push(m2_reference::reports::SubmissionSchedule {
+                    slot,
+                    core,
+                    protocol: u16::from(jamnp_s::framing::CE133),
+                    co_guarantors: ref_chain
+                        .guarantors_for_in_epoch(core, slot)?
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|v| *v != nut_index as u16)
+                        .collect(),
+                    fault: None,
+                    imports: false,
+                    solicits: true,
+                });
+            }
+            // Said out loud rather than dropped: N6 with no solicit grades
+            // nothing, and a reader needs to know the harness never asked.
+            None => eprintln!(
+                "[assignment] dropping the soliciting submission: slot {slot} is past the \
+                 epoch the view resolves, so N6 has no precondition"
+            ),
+        }
     }
     Ok(plans)
 }
