@@ -830,6 +830,15 @@ pub fn n2_unknown_epoch_reset(ctx: &N2Ctx) -> Check {
 /// connection, and nowhere else does the spec either. Hard-failing a node on
 /// a rule nobody wrote is the mistake §18 and §27 record.
 ///
+/// **The node means it.** Asked about it (this repo's issue #46), polkajam
+/// answered that the close is an intentional security measure: a peer whose
+/// fault can be assigned to it is either buggy or hostile, so it is
+/// disconnected, where a timeout or another legitimate failure is not. That is the rule
+/// `sender_fault()` encodes, and it makes this row the report of a
+/// deliberate, defensible policy that the spec does not write down -- not a
+/// suspected defect. It keeps firing because what a refusal costs is worth
+/// printing either way (`findings.md` §45).
+///
 /// This row was briefly hard, on a reading of `:335-337` that dropped the
 /// sentence's condition. That sentence does name these two protocols --
 /// *"the stream should be reset/stopped. This applies to both protocol 131

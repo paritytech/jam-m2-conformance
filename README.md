@@ -157,8 +157,9 @@ recent run at 581 rows over 300 s.
   finding: a ticket for an epoch past the node's horizon is rejected but the stream is not
   reset (`n2_unknown_epoch_reset_observed`). Beside it, softly, a ticket the node will not
   take costs the whole connection rather than its own stream
-  (`n2_refusal_keeps_the_connection`, §45) -- the two together are the lane asking what the
-  node does with a bad ticket and then what the refusal cost. The proxy-forwarding duty
+  (`n2_refusal_keeps_the_connection`, §45; deliberate, and the node says so) -- the two
+  together are the lane asking what the node does with a bad ticket and then what the
+  refusal cost. The proxy-forwarding duty
   (`n2_proxy_duty_forwarded`) passes — four times in `unitB-9`. Two soft rows there:
   the node refuses a bad-proof ticket (`invalid ticket signature` in its own log) without
   resetting the stream either, which is the same defect in a second place

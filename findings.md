@@ -3793,10 +3793,13 @@ stop compiling against a new pin without any workspace command noticing.
 
 ## 45. GP 0.8.1 closes the connection on a bad ticket, where a refusal belongs to the stream
 
-**Status:** open, node finding, first measured 2026-11-30 on the GP 0.8.1
-re-pin (`1e11eedfc`); a row of its own since 2026-12-01, **soft** since the
-same day -- it was hard for an afternoon, on a misread citation, and the
-correction is below.
+**Status:** answered 2026-12-01, **deliberate** -- reported as this
+repository's issue #46 and confirmed upstream as an intentional security
+measure, not a defect. The row stays soft and keeps reporting; the answer is
+at the end of this entry.
+First measured 2026-11-30 on the GP 0.8.1 re-pin (`1e11eedfc`); a row of its
+own since 2026-12-01, soft since the same day -- it was hard for an
+afternoon, on a misread citation, and that correction is below too.
 
 The first write-up of this said the harness had no row for it and that it was
 a log observation rather than a verdict. That was wrong on both counts. N0's
@@ -3946,6 +3949,53 @@ reason rather than one that asserts the link. That run drew no unknown-epoch
 ticket at all, so §3's row is absent from it rather than passing.
 
 It reports nothing on GP 0.8.0, where no session in 89 saw such a close.
+
+### The answer: deliberate
+
+Reported as issue #46 in this repository on 2026-12-01 and answered the same day:
+
+> The change was introduced a security tightening measure and is very much
+> intentional. polkajam disconnects peers for violations of the protocol when
+> the fault can be assigned to the peer - it's either a bug or deliberate
+> attack, as opposed to timeouts or other legitimate failures.
+
+Three things follow from that.
+
+**It confirms the reading taken from the source, exactly.** The correction
+above rested on `sender_fault()` (`ticket_communication.rs:711`) excluding
+`FinalityLagging` -- read out of the code, with nothing to say whether the
+exclusion was designed or incidental. The answer says it is the design:
+peer-assignable faults cost the connection, legitimate failures do not, and
+that list is the line between them. So the hard row this entry nearly
+shipped would have failed a node over a policy whose one spec-governed case
+-- the ticket unverifiable because finality lags -- it already handles the
+way `:335-337` asks. Reading the implementation, not the logs, is what
+caught that.
+
+**The cost stands, and under the policy it is the point.** Nothing in the
+answer makes a closed connection cheaper than a reset stream, and it is not
+meant to: if the peer is buggy or hostile, ending everything it was doing
+with this node is the intent, not a side effect. The mismatch this row found
+-- the close landing under a stale-epoch delivery while the node's reason
+named an earlier wrong-proxy one -- is that policy working as designed. Same
+peer, same connection, one assignable fault, everything in flight with it
+goes. What the row measures is unchanged; what it means is now settled.
+
+**What is left is a question for the spec, not the node.** `simple.md`
+nowhere says that a peer-assignable fault may cost the connection:
+`:115-120` makes a refusal a stream-level act and stops there, and
+`:335-337` prescribes a reset only for the finality-lag case. So polkajam's
+policy is defensible and unwritten, and an implementation that reset the
+stream and kept the connection would be just as conformant. Two nodes can
+differ here and both pass, which is a gap in the protocol document rather
+than a defect in either of them. Raising it belongs in `jam-np`, against
+`:115-120`, and has not been raised yet.
+
+The row stays, and stays soft. It prints what a refusal cost -- which is
+worth a reader's attention whether or not the node meant it -- and it is
+soft precisely because the rule it cites does not forbid what the node does.
+What changes is the framing: this is no longer an open question against
+polkajam, and the report should not be read as one.
 
 ## 46. A posed connection close read as a polite finish, because the mock ended nothing — CLOSED 2026-12-01
 
