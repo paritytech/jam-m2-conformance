@@ -87,35 +87,34 @@ report (`sessions/<id>/report/{report.md,findings.json}`, `traces/jamnp.{bin,jso
 `M2-status.md` records the milestone evidence in full, and how to point the suite at a
 third-party node.
 
-Latest run, `sessions/row45-seed3` (2026-12-01, polkajam `1e11eedfc`, GP 0.8.1), all
-seven lanes over a 300 s window: **617 rows — 414 hard passes, 40 soft passes, 5 hard
-findings.** None of the five is the harness's:
+Latest run, `sessions/softrow-seed3` (2026-12-01, polkajam `1e11eedfc`, GP 0.8.1), all
+seven lanes over a 300 s window: **566 rows — 370 hard passes, 35 soft passes, 4 hard
+findings in three distinct rows.** None of them is the harness's:
 
 | row | what it is |
 |---|---|
 | `ce129_boundary_parent_before_child` | a node defect, standing since the first N0 runs |
-| `n2_unknown_epoch_reset_observed` | a node defect: the ticket is rejected, the stream is not reset |
-| `n2_refusal_keeps_the_connection` | `findings.md` §45 — new with GP 0.8.1: a ticket the node will not take costs the whole connection, where `simple.md:335-337` asks for the stream. In this run the connection went down over a wrong-proxy ticket while a stale-epoch one was in flight, so the delivery that paid for it is not the one the node objected to |
 | `n3_ce146_oversized_refused` | `findings.md` §4 — the node applies the work-package size cap on CE 133 and not on CE 146. polkajam confirmed this a bug 2026-11-25: it should reject oversized packages on both |
-| `n4_ce141_invalid_assurance_cost_a_block` | `findings.md` §22 — one false assurance from one peer cost the node a slot outright. Fixed upstream in polkajam [#1420](https://github.com/paritytech/polkajam/pull/1420), which this run's pin predates |
+| `n4_ce141_invalid_assurance_cost_a_block` (×2) | `findings.md` §22 — one false assurance from one peer cost the node a slot outright. Fixed upstream in polkajam [#1420](https://github.com/paritytech/polkajam/pull/1420), which this run's pin predates |
 
-Rows per lane: N0 44, N1 66, N2 155, N3 93, N4 239, N6 5, N7 15.
+Rows per lane: N0 43, N1 55, N2 139, N3 91, N4 218, N6 5, N7 15.
 
-Four of the five are standing findings that reproduce at this seed on both pins; the
-fifth, `n2_refusal_keeps_the_connection`, is the GP 0.8.1 behaviour and the row is new
-with it. `n7_flood_authors` reads SOFT PASS, and the run that first showed it had to
-give a §22-explained lost slot back to N4's row rather than blame the flood for it
+All three are standing findings. `n2_unknown_epoch_reset_observed` is missing from this
+run and not fixed: the plan drew no unknown-epoch ticket, so the rule went unexercised
+and `n2_unknown_epoch_probed` reports that rather than the row crediting the node.
+`n7_flood_authors` reads SOFT PASS, and the run that first showed it had to give a
+§22-explained lost slot back to N4's row rather than blame the flood for it
 (`findings.md` §42).
 
-**The 156 soft rows are mostly one thing.** 103 are
+**The 157 soft findings are mostly one thing.** 96 are
 `n4_ce141_inclusion_not_exercised` — a control the run did not reach, which
 reports itself rather than crediting the node — and 20 are
-`n4_ce141_sent_before_the_slot`. 17 are `rejection_keeps_the_connection`,
-which is `findings.md` §30 seen passively, and the soft report of what
-`n2_refusal_keeps_the_connection` now judges hard inside the ticket lane;
-N7 provokes the same behaviour deliberately and reports 3 of its own. A soft
-row is a report, not a verdict, and an `_not_exercised` row is neither: it is
-the harness declining to grade something it did not exercise.
+`n4_ce141_sent_before_the_slot`. 16 are `rejection_keeps_the_connection`,
+which is `findings.md` §30 seen passively; `n2_refusal_keeps_the_connection`
+reports 2 of the same shape with the ticket named (§45), and N7, which
+provokes the behaviour deliberately, 3 more. A soft row is a report, not a
+verdict, and an `_not_exercised` row is neither: it is the harness declining
+to grade something it did not exercise.
 
 N7's restart row correctly reports itself unexercised here — the
 kill-and-restart only runs when N7 is the only lane selected.
@@ -149,12 +148,12 @@ recent run at 581 rows over 300 s.
   seal, prior and posterior state roots. No hard findings in the latest runs.
 - **N2 Safrole tickets**: the node accepts the emulator's tickets, runs its own lottery and
   distributes to proxies; proofs, target epochs, attempt ranges, per-epoch caps, proxy
-  routing, inclusion and the six deliberately-broken tickets are all graded. Two hard
-  findings. A ticket for an epoch past the node's horizon is rejected but the stream is not
-  reset (`n2_unknown_epoch_reset_observed`); and a ticket the node will not take costs the
-  whole connection rather than its own stream (`n2_refusal_keeps_the_connection`, §45) --
-  the two together are the lane asking what the node does with a bad ticket and then what
-  the refusal cost. The proxy-forwarding duty
+  routing, inclusion and the six deliberately-broken tickets are all graded. One hard
+  finding: a ticket for an epoch past the node's horizon is rejected but the stream is not
+  reset (`n2_unknown_epoch_reset_observed`). Beside it, softly, a ticket the node will not
+  take costs the whole connection rather than its own stream
+  (`n2_refusal_keeps_the_connection`, §45) -- the two together are the lane asking what the
+  node does with a bad ticket and then what the refusal cost. The proxy-forwarding duty
   (`n2_proxy_duty_forwarded`) passes — four times in `unitB-9`. Two soft rows there:
   the node refuses a bad-proof ticket (`invalid ticket signature` in its own log) without
   resetting the stream either, which is the same defect in a second place

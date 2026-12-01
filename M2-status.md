@@ -9,24 +9,31 @@ nothing else does:
 | `M2 Conformance - Delivery Plan.md` | the delivery plan — milestone ladder, effort, rollout |
 | `M2-status.md` (this file) | progress against that ladder, and the evidence for it |
 
-Last verified **2026-11-30** against polkajam @ `1e11eedfc` (`polkajam 0.2.0`, GP 0.8.1),
-`main` @ `61fb78b`, with the spec pinned to `jam-np/simple.md` @ `aa0e2b8` (2026-10-26).
+Last verified **2026-12-01** against polkajam @ `1e11eedfc` (`polkajam 0.2.0`, GP 0.8.1),
+`main` @ `da559f4`, with the spec pinned to `jam-np/simple.md` @ `aa0e2b8` (2026-10-26).
 
 The GP 0.8.1 re-pin is in `sessions/gp081-seed3`, run at the same seed as the last
 GP 0.8.0 run so the two can be compared: the same four hard findings, and
 `n1_state_root_prior_matches` passing every block, so the node and the oracle agree
-about the new state encoding. One new node behaviour came with it -- the node closes
-the connection on a ticket it cannot verify, where `simple.md:335-337` asks for the
-stream (§45).
+about the new state encoding. One new node behaviour came with it -- a ticket the node
+will not take costs the whole connection rather than the stream it arrived on (§45).
 
-That behaviour now has a row of its own, `n2_refusal_keeps_the_connection`, and
-`sessions/row45-seed3` is the first run to grade it: **five** hard findings, the four
-above plus this one. What it caught is worse than the rule it asserts -- the node
-closed the connection over a wrong-proxy ticket while a stale-epoch one was in
-flight, so the delivery that paid for the close is not the one the node objected to.
-Giving the row a posed counterpart in `m2-sim` turned up a harness defect of its own
-(§46): the mock transport ended no streams on a close, so a node that closed read as
-one that had finished the stream politely.
+That behaviour now has a row of its own, `n2_refusal_keeps_the_connection`, **soft**:
+`simple.md:115-120` makes an acceptor's reset of a CE stream the rejection itself, but
+nothing forbids the connection close outright. It was briefly hard, on a reading of
+`:335-337` that dropped that sentence's condition -- it governs a ticket unverifiable
+because finality lags, which is the one case polkajam does *not* close on -- and §45
+carries the correction.
+
+`sessions/softrow-seed3` is the current run: **566 rows, 4 hard findings in three
+distinct rows**, all of them standing, and the new row reporting two closes softly,
+each matching the node's own stated reason. The run `sessions/row45-seed3`, graded
+while the row was still hard, caught the sharper case: the node closed the connection
+over a wrong-proxy ticket while a stale-epoch one was in flight, so the delivery that
+paid for the close was not the one the node objected to. Giving the row a posed
+counterpart in `m2-sim` turned up a harness defect of its own (§46): the mock
+transport ended no streams on a close, so a node that closed read as one that had
+finished the stream politely.
 
 The dated sections below are kept as written — each records what was true when it was
 taken, and several were superseded by the next one. §3 and the milestone ladder are the

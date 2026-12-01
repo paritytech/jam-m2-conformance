@@ -3791,10 +3791,12 @@ stop compiling against a new pin without any workspace command noticing.
 
 ---
 
-## 45. GP 0.8.1 closes the connection on a bad ticket, where the spec asks for the stream
+## 45. GP 0.8.1 closes the connection on a bad ticket, where a refusal belongs to the stream
 
 **Status:** open, node finding, first measured 2026-11-30 on the GP 0.8.1
-re-pin (`1e11eedfc`); a row of its own since 2026-12-01.
+re-pin (`1e11eedfc`); a row of its own since 2026-12-01, **soft** since the
+same day -- it was hard for an afternoon, on a misread citation, and the
+correction is below.
 
 The first write-up of this said the harness had no row for it and that it was
 a log observation rather than a verdict. That was wrong on both counts. N0's
@@ -3802,13 +3804,19 @@ a log observation rather than a verdict. That was wrong on both counts. N0's
 node's own words, in the run's `findings.json`. What it did not do is name
 tickets: it is deliberately **soft**, because the spec nowhere forbids closing
 a connection in general and a row that hard-fails a node on a rule nobody
-wrote is the mistake §18 and §27 record. For CE 131/132 the spec does write
-the rule, which is what the new row rests on.
+wrote is the mistake §18 and §27 record. The new row adds the ticket -- which
+delivery the connection went away under, and what the harness had done to it
+-- and is soft for the same reason N0's is.
 
-`simple.md:335-337` is explicit about what a node does with a ticket it
-cannot verify: *"the stream should be reset/stopped. This applies to both
-protocol 131 and 132."* The stream. On GP 0.8.1 the node closes the whole
-QUIC connection instead, with an application code of 257:
+**What the spec says.** `simple.md:115-120` is the general statement, and the
+only one that reaches these faults: resetting a CE stream by the acceptor
+*"should be considered rejection of the request or failure to process the
+request"*. A refusal is a stream-level act. Nowhere does the spec reach for
+the connection to express one -- and nowhere does it forbid that either,
+which is what keeps this soft.
+
+On GP 0.8.1 the node closes the whole QUIC connection, with an application
+code of 257:
 
 ```
 validator 0: closed by the peer: Bad ticket: current node is not the proxy for the ticket (257)
@@ -3852,13 +3860,37 @@ carrying a ticket that fails verification, which is the case `simple.md`
 legislates for directly. The two are different questions and the answer to
 one is not the answer to the other.
 
-**The row.** `n2_refusal_keeps_the_connection`, hard, in a new
+**The row.** `n2_refusal_keeps_the_connection`, soft, in a new
 `n2_refusal_scope` check. N2 already grades *what* the node does with a bad
-ticket; this grades what the refusal cost. It is hard where N0's row is soft
-because `simple.md:335-337` names the remedy for these two protocols by name
--- *"the stream should be reset/stopped. This applies to both protocol 131
-and 132"* -- so the rule is written down here even though it is not written
-down in general.
+ticket; this grades what the refusal cost.
+
+> **Corrected 2026-12-01, hours after it landed.** The row was written
+> **hard**, on the claim that `simple.md:335-337` names the remedy for these
+> two protocols by name. It does name them, but the sentence is
+> *"**If finality is running far enough behind that the state required to
+> verify a received ticket is not known with certainty**, the stream should
+> be reset/stopped. This applies to both protocol 131 and 132."* The
+> condition was dropped in the quoting, here and in the row's own detail
+> message, and without it the sentence reads as a general rule for an
+> unverifiable ticket, which it is not.
+>
+> It is worse than a loose citation. The one case `:335-337` does legislate
+> is the one polkajam gets right: `sender_fault()`
+> (`ticket_communication.rs:711`) deliberately excludes `FinalityLagging`,
+> so a ticket it cannot verify for want of finalized state does **not** cost
+> the connection. What costs the connection is a bad epoch, a bad attempt, a
+> bad signature or a wrong proxy -- sender faults, for which the spec
+> prescribes no remedy by name.
+>
+> So the row stands on `:115-120` alone, which is the same ground N0's soft
+> row stands on, and it is now soft to match. Hard-failing a node on a rule
+> nobody wrote is exactly what §18 and §27 are in this document to stop, and
+> this came within one merge of doing it. The behaviour, the evidence and
+> the harm below are unaffected; only the severity and the citation were
+> wrong. §3's `n2_unknown_epoch_reset_observed` keeps its `:335-337`
+> citation and its hard severity: a ticket for an epoch past the node's
+> horizon *is* one whose verifying state is not known with certainty, which
+> is the case the sentence is about.
 
 Three answers to a ticket are now distinguishable, where two were:
 
@@ -3885,8 +3917,9 @@ rather than failing. The protection was written for exactly this and is now
 one closure short of holding.
 
 **What the row found on its first live run** (`sessions/row45-seed3`, seed 3,
-GP 0.8.1): a fifth hard failing row beside the four that reproduce, and one
-thing the write-up above did not anticipate.
+GP 0.8.1, graded while the row was still hard): a fifth failing row beside
+the four hard findings that reproduce, and one thing the write-up above did
+not anticipate.
 
 ```
 the connection carrying the ticket delivered for slot 10063646 (it names an
@@ -3902,6 +3935,15 @@ not the ticket the node objected to, and the node had no quarrel with it at
 the moment it lost it. The row is written to say only what it saw, and to
 print the node's reason beside it, because the gap between the two is the
 finding.
+
+**The run after the downgrade** (`sessions/softrow-seed3`, same seed, same pin)
+reports two closes, and there the reasons line up: a corrupted ring signature
+answered by `Bad ticket: invalid ticket signature`, and a wrong-proxy
+delivery by `Bad ticket: current node is not the proxy for the ticket`, both
+on one connection in slot 10067307. So the mismatch above is not the only
+shape this takes -- which is the argument for a row that prints the node's
+reason rather than one that asserts the link. That run drew no unknown-epoch
+ticket at all, so §3's row is absent from it rather than passing.
 
 It reports nothing on GP 0.8.0, where no session in 89 saw such a close.
 

@@ -798,17 +798,27 @@ pub fn n2_unknown_epoch_reset(ctx: &N2Ctx) -> Check {
     })
 }
 
-/// N2 — Refusal scope (`simple.md:335-337`): refusing a ticket costs its
+/// N2 — Refusal scope (`simple.md:115-120`): refusing a ticket costs its
 /// stream, not the connection it arrived on.
 ///
-/// The spec gives the remedy twice. `:115-120` gives it for CE streams in
-/// general — the acceptor resets the stream, and that reset *is* the
-/// rejection — and `:335-337` says it again for these two protocols by name:
+/// **Soft, for the reason N0's `rejection_keeps_the_connection` is soft.**
+/// `:115-120` makes an acceptor's reset of a CE stream *be* the rejection,
+/// so a refusal is a stream-level act; it does not forbid ending the
+/// connection, and nowhere else does the spec either. Hard-failing a node on
+/// a rule nobody wrote is the mistake §18 and §27 record.
+///
+/// This row was briefly hard, on a reading of `:335-337` that dropped the
+/// sentence's condition. That sentence does name these two protocols --
 /// *"the stream should be reset/stopped. This applies to both protocol 131
-/// and 132."* So this is hard where N0's `rejection_keeps_the_connection` is
-/// soft. That row reports every close the run saw, against a rule nobody
-/// wrote down in general (§18, §27); this one judges the two protocols the
-/// spec legislates for directly.
+/// and 132"* -- but only for a ticket that cannot be verified **because
+/// finality is running behind**, and that is not the case this row sees:
+/// polkajam does not close on a lagging-finality error, it closes on a bad
+/// epoch, attempt, signature or proxy, for which the spec prescribes no
+/// remedy by name (`findings.md` §45).
+///
+/// What it adds over N0's row, which reports every close the run saw, is the
+/// ticket: which delivery the connection went away under, and what the
+/// harness had done to it.
 ///
 /// The cost is the reason it is worth a row of its own. A reset stream costs
 /// one delivery. A closed connection costs every later one on it — block
@@ -833,7 +843,7 @@ pub fn n2_unknown_epoch_reset(ctx: &N2Ctx) -> Check {
 /// the node does with one, and a pass would claim coverage it did not have.
 pub fn n2_refusal_scope(ctx: &N2Ctx) -> Check {
     let ctx = ctx.clone();
-    check("n2_refusal_scope", Severity::Hard, move |_obs| {
+    check("n2_refusal_scope", Severity::Soft, move |_obs| {
         let delivered: Vec<&EmuTicket> = ctx.emu_plan.iter().filter(|t| t.delivered()).collect();
         let control = Control::new(
             "n2_ticket_delivered",
@@ -851,7 +861,7 @@ pub fn n2_refusal_scope(ctx: &N2Ctx) -> Check {
             return vec![log::check(
                 "n2_refusal_keeps_the_connection",
                 true,
-                Severity::Hard,
+                Severity::Soft,
             )];
         }
         closed
@@ -862,14 +872,14 @@ pub fn n2_refusal_scope(ctx: &N2Ctx) -> Check {
                 log::check_detail(
                     "n2_refusal_keeps_the_connection",
                     false,
-                    Severity::Hard,
+                    Severity::Soft,
                     move || {
                         format!(
                             "the connection carrying the ticket delivered for slot {} \
                              ({what}) went away under it: the NUT closed it with \"{}\" \
-                             (code {}), where `simple.md:335-337` asks for a reset of the \
-                             stream a refused ticket arrived on. The reason is the node's \
-                             own; every other protocol with that peer went with it",
+                             (code {}), where `simple.md:115-120` makes an acceptor's \
+                             refusal the reset of the stream it arrived on. The reason is \
+                             the node's own; every other protocol with that peer went with it",
                             t.slot, close.reason, close.code,
                         )
                     },
@@ -2037,8 +2047,8 @@ mod tests {
         let c = ctx(vec![closed], vec![], vec![], 0);
         let results = run(&n2_refusal_scope(&c), &ObsLog::new());
         assert!(
-            failed(&results, "n2_refusal_keeps_the_connection", Severity::Hard),
-            "a refusal that closed the connection fails hard: {results:?}"
+            failed(&results, "n2_refusal_keeps_the_connection", Severity::Soft),
+            "a refusal that closed the connection fails, softly: {results:?}"
         );
         assert!(
             results.iter().any(|r| r
@@ -2066,9 +2076,9 @@ mod tests {
             failed(
                 &run(&n2_refusal_scope(&c), &ObsLog::new()),
                 "n2_refusal_keeps_the_connection",
-                Severity::Hard
+                Severity::Soft
             ),
-            "a close under an honest delivery fails hard"
+            "a close under an honest delivery is reported too"
         );
     }
 
