@@ -3987,3 +3987,102 @@ missing the behaviour a row is about will report the row green. Of the three
 answers a node can give a stream -- bytes, a reset, the connection going away
 -- the mock could produce only the first two, and the third was the one under
 test.
+
+## 47. The whole fault catalogue rode one connection, so a close could swallow it — CLOSED 2026-12-01
+
+**Status:** closed 2026-12-01, a **harness defect**, found by reading why
+`sessions/softrow-seed3` reported §3's rule unexercised.
+
+The run graded four hard findings and reported `n2_unknown_epoch_probed`
+soft: *"no unknown-epoch ticket was scheduled, so the reset rule was not
+exercised"*. Nothing was wrong with the node, the seed or the plan. The probe
+had been scheduled and then quietly thrown away.
+
+**Three things lined up.**
+
+*The faults were handed out in index order.* `plan_faults` drew every
+non-proxied stimulus from `(0..tickets.len()).filter(|i| proxy != nut)`, and
+`generate_tickets` emits tickets grouped by author — all of validator 0's,
+then all of validator 1's. So the wrong-proxy, stale-epoch, bad-attempt,
+late and unknown-epoch deliveries all came from **one** emulated validator.
+
+*One peer means one connection.* `plans_by_peer` keys the plan by
+`ticket.author`, and `spawn_ticket_sender` holds a single `Conn` for the
+whole of that peer's plan.
+
+*The node closes connections on bad tickets* (§45). The wrong-proxy delivery
+goes out at the window's second slot; the probe goes out at its last. In
+between, the node closed the connection, `connection.open_bi()` failed for
+every remaining delivery, and the loop did `continue` — no observation, no
+trace frame, nothing in the report but a ticket counted as never put on the
+wire.
+
+The trace confirms it. In that session the harness put 12 CE 132 frames on
+the wire and **every one of them named the graded epoch**: not one for
+`target_epoch + 1` or `target_epoch - 1`. Neither the probe nor the
+stale-epoch ticket ever left the harness.
+
+**What it cost.** §3 is a standing hard finding we report upstream. It went
+silent in a run that was supposed to be seed-controlled, and the only sign
+was a soft row saying it had not been scheduled — which was not true. §45's
+own write-up had already seen the same thing once ("the unknown-epoch probe
+... never reached the node") and read it as a consequence of the node's
+behaviour, which it is, but the harness did not have to arrange its plan so
+that one close could take five stimuli with it.
+
+**A second defect, in the same row.** The probe was picked out of the plan by
+`target_epoch != ctx.target_epoch`. The **stale-epoch** delivery satisfies
+that too — it names the epoch before the window. So in a run that lost the
+probe but delivered the stale ticket, §3's rule reported itself exercised,
+and a refusal of the stale ticket passed it. The two faults test different
+rules and the row claimed the wrong one. There is no evidence this changed a
+verdict — the hard failures in `gp081-seed3` and `row45-seed3` are each "1 of
+1", and a stale ticket must be refused as surely as a probe — but the row was
+no longer judging the ticket it named.
+
+**The fix, in three parts.**
+
+*One stimulus per peer.* `spread_by_author` draws the faults round-robin by
+author: each of the five emulated validators carries one, so a connection the
+node closes over one stimulus cannot take the others. Seven deliberately-wrong
+deliveries over five authors means two authors carry two; the bad-proof
+ticket's author is placed **first**, so its second stimulus is the wrong-proxy
+delivery in the same slot — the two stand or fall together — and the
+duplicate rides with the late ticket, whose lateness is the one stimulus in
+the catalogue a node has no cause to call misbehaviour. The probe, last in
+the window, has a peer to itself. Deterministic in the ticket set, so a plan
+is still reproducible.
+
+*The probe is read off its fault*, not off its epoch, so the stale-epoch
+delivery can no longer stand in for it.
+
+*A lost send says so.* `TICKET_SEND_LOST` (code 49) is recorded when the
+connection a delivery was to go out on has already ended, and the gating row
+distinguishes "scheduled and none reached the wire" from "never scheduled".
+
+*And the remainder is resumed.* `spawn_ticket_sender` hands back whatever the
+closed connection took with it, and `EmuShared::return_ticket_plan` puts it
+where this peer's next connection will pick it up — the emulator already
+re-dials. Bounded at three resumptions per peer: the close is the node's
+behaviour, not a flaky link, and a node that closed on every ticket must not
+be able to keep the harness re-sending for the whole window.
+
+**Measured, in three runs at seed 3 on the same pin.**
+
+| | CE 132 frames, by the epoch they name | §3's row | §2 forwarding |
+|---|---|---|---|
+| `softrow-seed3`, before | 12, all the graded epoch | unexercised | passes |
+| `probe-seed3`, spread only | 11 + 1 stale + 1 probe | **fails**, reproduced | **fails** |
+| `resume-seed3`, spread and resumed | 12 + 1 stale + 1 probe | **fails**, reproduced | passes |
+
+The middle row is the half-fix, and it is why both halves are here. Spreading
+one stimulus per peer means every peer now draws a close, so each one lost
+the honest deliveries scheduled after its fault — enough of them that
+`n2_proxy_duty_forwarded`, a standing pass, failed. Handing the remainder
+back restores those: the run delivers more tickets than before the change,
+not fewer, and the probe arrives.
+
+**Not fixed, and deliberate:** the loss itself is still visible. A delivery
+that went nowhere is recorded, the close that caused it is recorded against
+the ticket it was outstanding for, and §45's row still reports it. The
+harness works around the behaviour rather than hiding it.

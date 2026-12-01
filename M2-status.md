@@ -25,15 +25,21 @@ nothing forbids the connection close outright. It was briefly hard, on a reading
 because finality lags, which is the one case polkajam does *not* close on -- and §45
 carries the correction.
 
-`sessions/softrow-seed3` is the current run: **566 rows, 4 hard findings in three
-distinct rows**, all of them standing, and the new row reporting two closes softly,
-each matching the node's own stated reason. The run `sessions/row45-seed3`, graded
-while the row was still hard, caught the sharper case: the node closed the connection
+`sessions/resume-seed3` is the current run: **571 rows, 3 hard findings**, all of them
+standing. It is the first run after §47, a harness defect the soft row turned up: the
+whole fault catalogue was drawn from one emulated validator, so the connection the node
+closed over the first bad ticket swallowed every stimulus scheduled after it —
+including the unknown-epoch probe §3 rests on, which went missing from a run that was
+otherwise seed-controlled. The faults now go out one per peer, and a plan a close
+interrupts is resumed on that peer's next connection; §3 reproduces again.
+
+Two earlier runs are kept for what they caught. `sessions/row45-seed3`, graded while
+the refusal row was still hard, found the sharper case: the node closed the connection
 over a wrong-proxy ticket while a stale-epoch one was in flight, so the delivery that
-paid for the close was not the one the node objected to. Giving the row a posed
-counterpart in `m2-sim` turned up a harness defect of its own (§46): the mock
-transport ended no streams on a close, so a node that closed read as one that had
-finished the stream politely.
+paid for the close was not the one the node objected to. And giving the row a posed
+counterpart in `m2-sim` turned up a harness defect of its own (§46): the mock transport
+ended no streams on a close, so a node that closed read as one that had finished the
+stream politely.
 
 The dated sections below are kept as written — each records what was true when it was
 taken, and several were superseded by the next one. §3 and the milestone ladder are the

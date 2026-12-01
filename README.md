@@ -87,32 +87,37 @@ report (`sessions/<id>/report/{report.md,findings.json}`, `traces/jamnp.{bin,jso
 `M2-status.md` records the milestone evidence in full, and how to point the suite at a
 third-party node.
 
-Latest run, `sessions/softrow-seed3` (2026-12-01, polkajam `1e11eedfc`, GP 0.8.1), all
-seven lanes over a 300 s window: **566 rows — 370 hard passes, 35 soft passes, 4 hard
-findings in three distinct rows.** None of them is the harness's:
+Latest run, `sessions/resume-seed3` (2026-12-01, polkajam `1e11eedfc`, GP 0.8.1), all
+seven lanes over a 300 s window: **571 rows — 371 hard passes, 37 soft passes, 3 hard
+findings.** None of them is the harness's:
 
 | row | what it is |
 |---|---|
 | `ce129_boundary_parent_before_child` | a node defect, standing since the first N0 runs |
+| `n2_unknown_epoch_reset_observed` | a node defect: a ticket for an epoch past the node's horizon is rejected, but by closing the connection rather than resetting the stream (`findings.md` §3, §45) |
 | `n3_ce146_oversized_refused` | `findings.md` §4 — the node applies the work-package size cap on CE 133 and not on CE 146. polkajam confirmed this a bug 2026-11-25: it should reject oversized packages on both |
-| `n4_ce141_invalid_assurance_cost_a_block` (×2) | `findings.md` §22 — one false assurance from one peer cost the node a slot outright. Fixed upstream in polkajam [#1420](https://github.com/paritytech/polkajam/pull/1420), which this run's pin predates |
 
-Rows per lane: N0 43, N1 55, N2 139, N3 91, N4 218, N6 5, N7 15.
+Rows per lane: N0 51, N1 77, N2 146, N3 91, N4 186, N6 5, N7 15.
 
-All three are standing findings. `n2_unknown_epoch_reset_observed` is missing from this
-run and not fixed: the plan drew no unknown-epoch ticket, so the rule went unexercised
-and `n2_unknown_epoch_probed` reports that rather than the row crediting the node.
-`n7_flood_authors` reads SOFT PASS, and the run that first showed it had to give a
-§22-explained lost slot back to N4's row rather than blame the flood for it
-(`findings.md` §42).
+All three are standing findings. The fourth, `n4_ce141_invalid_assurance_cost_a_block`
+(§22), did not fire in this run: it reports only when a faulty assurance actually costs
+the node a slot, and none did here. `n7_flood_authors` reads SOFT PASS, and the run that
+first showed it had to give a §22-explained lost slot back to N4's row rather than blame
+the flood for it (`findings.md` §42).
 
-**The 157 soft findings are mostly one thing.** 96 are
+This is the first run after §47, which is why §3 is back: the unknown-epoch probe used to
+share a connection with the rest of the fault catalogue, and a node that answers a bad
+ticket by closing the connection (§45) could take the probe down before it was sent. The
+faults now go out one per emulated validator, and whatever a close does swallow is resumed
+on that peer's next connection.
+
+**The 160 soft findings are mostly one thing.** 91 are
 `n4_ce141_inclusion_not_exercised` — a control the run did not reach, which
 reports itself rather than crediting the node — and 20 are
-`n4_ce141_sent_before_the_slot`. 16 are `rejection_keeps_the_connection`,
+`n4_ce141_sent_before_the_slot`. 24 are `rejection_keeps_the_connection`,
 which is `findings.md` §30 seen passively; `n2_refusal_keeps_the_connection`
-reports 2 of the same shape with the ticket named (§45), and N7, which
-provokes the behaviour deliberately, 3 more. A soft row is a report, not a
+reports 5 of the same shape with the ticket named (§45), and N7, which
+provokes the behaviour deliberately, 5 more. A soft row is a report, not a
 verdict, and an `_not_exercised` row is neither: it is the harness declining
 to grade something it did not exercise.
 
