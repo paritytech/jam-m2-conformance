@@ -24,7 +24,7 @@ use m2_scenario::ctx::{DeliveredTicket, PeerClose, TICKET_ARRIVAL_LEAD_MS};
 use m2_scenario::dsl::{ObsKind, ObsLog};
 use m2_scenario::scenarios::obs::{
     EMU_SENT_131, EMU_SENT_132, NUT_SENT_UNDECODABLE, RECV_CE131, RECV_CE132, TICKET_CLOSED_CONN,
-    TICKET_REFUSED, TICKET_WITHHELD,
+    TICKET_REFUSED, TICKET_SEND_LOST, TICKET_WITHHELD,
 };
 
 use crate::emu::NO_ADVERTISED_FINAL;
@@ -96,6 +96,12 @@ pub async fn handle_inbound_ticket(kind: u8, payload: &[u8], peer: u16, obs: &Mu
 /// withheld rather than sent into a refusal, and recorded as
 /// [`TICKET_WITHHELD`] so the lanes report the rule as unexercised instead of
 /// failing the node for it.
+///
+/// Returns whatever is left undelivered when the connection goes away under
+/// it — empty when the plan ran to the end. The caller gives that back for
+/// the peer's next connection, so a node that refuses a ticket by closing the
+/// connection does not silently cost the run every delivery after it
+/// (`findings.md` §45, §47).
 pub async fn spawn_ticket_sender(
     connection: Conn,
     plan: Vec<ScheduledTicket>,
@@ -104,8 +110,8 @@ pub async fn spawn_ticket_sender(
     deliveries: Arc<Mutex<Vec<DeliveredTicket>>>,
     nut_final_slot: Arc<AtomicU32>,
     peer: u16,
-) {
-    for scheduled in plan {
+) -> Vec<ScheduledTicket> {
+    for (at, scheduled) in plan.iter().enumerate() {
         let (kind, sent) = match scheduled.delivery {
             TicketDelivery::Ce131 => (CE131, EMU_SENT_131),
             TicketDelivery::Ce132 => (CE132, EMU_SENT_132),
@@ -117,8 +123,14 @@ pub async fn spawn_ticket_sender(
             crate::emu::record(&obs, peer, ObsKind::Other(TICKET_WITHHELD));
             continue;
         }
+        // The connection is this peer's for the whole plan, so one the NUT
+        // has closed would take every delivery still to come with it. The
+        // rest of the plan goes back to the caller instead, for this peer's
+        // next connection to resume -- and is recorded, so a lane that finds
+        // its stimulus missing can say why (`findings.md` §45, §47).
         let Ok((mut send, mut recv)) = connection.open_bi().await else {
-            continue;
+            crate::emu::record(&obs, peer, ObsKind::Other(TICKET_SEND_LOST));
+            return plan[at..].to_vec();
         };
         let epoch_index = scheduled.target_epoch;
         let distribution = TicketDistribution {
@@ -132,7 +144,8 @@ pub async fn spawn_ticket_sender(
         crate::emu::trace_record(peer, kind, send.id(), &wire, &trace, TraceDir::Rx);
         crate::emu::record(&obs, peer, ObsKind::Other(sent));
         if send.write_all(&wire).await.is_err() {
-            continue;
+            crate::emu::record(&obs, peer, ObsKind::Other(TICKET_SEND_LOST));
+            return plan[at..].to_vec();
         }
         // Recorded only once the bytes are on the wire, and stamped with the
         // wall clock: the N1 lane compares this against slot starts, which are
@@ -193,6 +206,7 @@ pub async fn spawn_ticket_sender(
             _ => {}
         }
     }
+    Vec::new()
 }
 
 /// Whether the NUT is in a state to accept a ticket at all.
@@ -309,6 +323,98 @@ mod tests {
                 proof: core::array::from_fn(|i| (i as u8).wrapping_add(seed)),
             },
         }
+    }
+
+    /// A connection the node closed takes no more than the delivery that was
+    /// in flight: the rest of the plan comes back, for the peer's next
+    /// connection to resume (`findings.md` §47).
+    ///
+    /// Before this, the sender held one connection for the plan's whole life
+    /// and `continue`d past every failed `open_bi`, so a single close cost the
+    /// peer every delivery still to come -- silently, with nothing in the
+    /// report but tickets counted as never sent.
+    #[tokio::test]
+    async fn a_closed_connection_hands_the_rest_of_the_plan_back() {
+        use ed25519_consensus::SigningKey;
+        use jamnp_s::endpoint::EndpointConfig;
+        use jamnp_s::transport::mock::MockNetwork;
+        use jamnp_s::transport::Transport;
+        use m2_reference::tickets::{EmulatedTicket, ScheduledTicket, TicketDelivery};
+        use std::sync::atomic::AtomicU32;
+
+        const GENESIS: [u8; 32] = [0xcd; 32];
+        let net = MockNetwork::new();
+        let config = EndpointConfig {
+            genesis_hash: GENESIS,
+            builder: false,
+        };
+        let listener = net
+            .listen(
+                config.clone(),
+                SigningKey::from([3u8; 32]),
+                "127.0.0.1:0".parse().expect("an address"),
+            )
+            .await
+            .expect("the stand-in node listens");
+        let addr = listener.local_addr();
+        let accepting = tokio::spawn(async move {
+            let incoming = listener.accept().await.expect("a dial arrives");
+            incoming.established().await.expect("and is accepted")
+        });
+        let connection = net
+            .connect(config, SigningKey::from([4u8; 32]), "nut".to_string(), addr)
+            .await
+            .expect("the emulated validator dials");
+        let accepted = accepting.await.expect("the accept task runs");
+
+        // The node is gone before the first delivery is due, which is what a
+        // refusal by connection close looks like to the next ticket.
+        accepted.close(257, "Bad ticket: invalid ticket signature");
+
+        let now = m2_reference::chain::wall_clock_slot();
+        let ticket = EmulatedTicket {
+            id: [7u8; 32],
+            author: 1,
+            attempt: 0,
+            proof: [0u8; 784],
+            proxy: 2,
+        };
+        let plan: Vec<ScheduledTicket> = (0..3)
+            .map(|i| ScheduledTicket {
+                ticket: ticket.clone(),
+                delivery: TicketDelivery::Ce132,
+                slot: now.saturating_sub(1),
+                target_epoch: now / jam_types::epoch_period() + 1,
+                // A fault, so the readiness gate lets it through whatever
+                // phase of the lottery the test runs in.
+                fault: Some(m2_reference::tickets::TicketFault::UnknownEpoch),
+                plan_index: i,
+            })
+            .collect();
+
+        let obs = Arc::new(Mutex::new(ObsLog::new()));
+        let rest = spawn_ticket_sender(
+            connection,
+            plan,
+            Arc::new(Mutex::new(Trace::default())),
+            Arc::clone(&obs),
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(AtomicU32::new(now)),
+            1,
+        )
+        .await;
+
+        assert_eq!(
+            rest.len(),
+            3,
+            "nothing went out, so the whole plan comes back"
+        );
+        assert!(
+            crate::emu::lock(&obs)
+                .first(ObsKind::Other(obs::TICKET_SEND_LOST))
+                .is_some(),
+            "and the run says a delivery was lost to a dead connection"
+        );
     }
 
     mod m2_emu_classify {

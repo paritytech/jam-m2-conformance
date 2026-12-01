@@ -91,6 +91,8 @@ pub struct Emulator {
     obs: Arc<Mutex<ObsLog>>,
     nut_blocks: Arc<Mutex<Vec<NutBlock>>>,
     ticket_plans: Arc<Mutex<HashMap<u16, Vec<ScheduledTicket>>>>,
+    /// Resumption counter behind [`EmuShared::return_ticket_plan`].
+    ticket_resumptions: Arc<Mutex<HashMap<u16, u8>>>,
     /// Published to [`EmuShared::plans_set`] by `set_ticket_plans` and
     /// `set_submission_plan`.
     plans_set: watch::Sender<bool>,
@@ -199,6 +201,12 @@ pub struct EmuShared {
     /// after the harness stopped dialling peers that had already connected,
     /// that was most of them.
     pub ticket_plans: Arc<Mutex<HashMap<u16, Vec<ScheduledTicket>>>>,
+    /// How many times each peer's plan has been handed back and resumed.
+    ///
+    /// Bounded by [`MAX_TICKET_RESUMPTIONS`]: a node that closes every
+    /// connection the instant a ticket lands would otherwise have the plan
+    /// bouncing between re-dials for the whole window.
+    pub ticket_resumptions: Arc<Mutex<HashMap<u16, u8>>>,
     /// Flips once [`Emulator::set_ticket_plans`] has run.
     ///
     /// The plans are laid out after the connections are up, because a
@@ -324,6 +332,10 @@ pub struct EmuShared {
 /// zero are equally unready.
 pub const NO_ADVERTISED_FINAL: u32 = 0;
 
+/// How many times one peer's ticket plan may be handed back and resumed on a
+/// fresh connection; see [`EmuShared::return_ticket_plan`].
+pub const MAX_TICKET_RESUMPTIONS: u8 = 3;
+
 impl EmuShared {
     /// Take `peer`'s ticket plan, leaving nothing behind.
     ///
@@ -333,6 +345,34 @@ impl EmuShared {
         lock(&self.ticket_plans)
             .remove(&peer)
             .filter(|p| !p.is_empty())
+    }
+
+    /// Give `peer`'s undelivered tickets back, for its next connection to
+    /// resume.
+    ///
+    /// A plan is taken whole by one connection, and the sender holds that
+    /// connection for the plan's whole life — so a node that answers a bad
+    /// ticket by closing the connection (`findings.md` §45) used to cost that
+    /// peer every delivery still to come, silently. The emulator re-dials; the
+    /// remainder goes back here so the new connection picks it up where the
+    /// old one died (§47).
+    ///
+    /// Bounded, and `false` once the bound is reached: the close is the node's
+    /// behaviour, not a transport error, so a node that closes on every ticket
+    /// must not be able to keep the harness re-sending for the whole window.
+    pub fn return_ticket_plan(&self, peer: u16, rest: Vec<ScheduledTicket>) -> bool {
+        if rest.is_empty() {
+            return false;
+        }
+        let mut resumptions = lock(&self.ticket_resumptions);
+        let taken = resumptions.entry(peer).or_insert(0);
+        if *taken >= MAX_TICKET_RESUMPTIONS {
+            return false;
+        }
+        *taken += 1;
+        drop(resumptions);
+        lock(&self.ticket_plans).insert(peer, rest);
+        true
     }
 
     /// Take this run's CE 134 shares, leaving nothing behind.
@@ -459,6 +499,7 @@ impl Emulator {
             obs: Arc::new(Mutex::new(ObsLog::new())),
             nut_blocks: Arc::new(Mutex::new(Vec::new())),
             ticket_plans: Arc::new(Mutex::new(HashMap::new())),
+            ticket_resumptions: Arc::new(Mutex::new(HashMap::new())),
             plans_set: watch::channel(false).0,
             submission_plan: Arc::new(Mutex::new(Vec::new())),
             submissions: Arc::new(Mutex::new(Vec::new())),
@@ -653,6 +694,7 @@ impl Emulator {
             nut_blocks: Arc::clone(&self.nut_blocks),
             announce: self.announce.clone(),
             ticket_plans: Arc::clone(&self.ticket_plans),
+            ticket_resumptions: Arc::clone(&self.ticket_resumptions),
             plans_set: self.plans_set.subscribe(),
             submission_plan: Arc::clone(&self.submission_plan),
             submissions: Arc::clone(&self.submissions),
@@ -1232,7 +1274,7 @@ fn start_ticket_delivery(connection: &Conn, peer: u16, shared: &EmuShared) {
         let Some(plan) = shared.take_ticket_plan(peer) else {
             return;
         };
-        spawn_ticket_sender(
+        let rest = spawn_ticket_sender(
             connection,
             plan,
             Arc::clone(&shared.trace),
@@ -1242,6 +1284,10 @@ fn start_ticket_delivery(connection: &Conn, peer: u16, shared: &EmuShared) {
             peer,
         )
         .await;
+        // Whatever the closed connection took with it goes back for this
+        // peer's next one, which `start_ticket_delivery` runs again on
+        // (`findings.md` §47).
+        shared.return_ticket_plan(peer, rest);
     });
 }
 
@@ -1842,6 +1888,59 @@ mod tests {
 
     fn chain_err(e: m2_reference::chain::ChainError) -> EmuError {
         EmuError::Protocol(e.to_string())
+    }
+
+    /// A plan handed back is taken again by the peer's next connection, and
+    /// only so many times: the close that lost it is the node's behaviour,
+    /// not a flaky link, so a node that closes on every ticket must not keep
+    /// the harness re-sending for the whole window (`findings.md` §47).
+    #[tokio::test]
+    async fn a_returned_ticket_plan_resumes_a_bounded_number_of_times() -> Result<(), EmuError> {
+        let emu = Emulator::n0(vec![1], [0xac; 32], 40600).await?;
+        let ref_chain = Arc::new(
+            RefChain::tiny(&m2_reference::oracle::Oracle::for_tests(), 0).map_err(chain_err)?,
+        );
+        let shared = emu.shared(ref_chain);
+        let rest = || {
+            vec![ScheduledTicket {
+                ticket: m2_reference::tickets::EmulatedTicket {
+                    id: [1u8; 32],
+                    author: 1,
+                    attempt: 0,
+                    proof: [0u8; 784],
+                    proxy: 2,
+                },
+                delivery: m2_reference::tickets::TicketDelivery::Ce132,
+                slot: 1,
+                target_epoch: 1,
+                fault: None,
+                plan_index: 0,
+            }]
+        };
+
+        assert!(
+            !shared.return_ticket_plan(1, Vec::new()),
+            "a plan that ran to the end is not a resumption"
+        );
+        for attempt in 1..=MAX_TICKET_RESUMPTIONS {
+            assert!(
+                shared.return_ticket_plan(1, rest()),
+                "resumption {attempt} is within the bound"
+            );
+            assert!(
+                shared.take_ticket_plan(1).is_some(),
+                "and the next connection picks the remainder up"
+            );
+        }
+        assert!(
+            !shared.return_ticket_plan(1, rest()),
+            "past the bound the remainder is dropped"
+        );
+        assert!(
+            shared.take_ticket_plan(1).is_none(),
+            "and nothing is left for another connection to take"
+        );
+        Ok(())
     }
 
     #[tokio::test]

@@ -416,6 +416,80 @@ fn corrupt_proof(proof: &[u8; 784]) -> [u8; 784] {
     corrupted
 }
 
+/// Candidate tickets for the faults that must not be proxied to the NUT,
+/// ordered so that consecutive draws come from different authors.
+///
+/// **One stimulus per connection.** Tickets arrive grouped by author, and the
+/// faults used to be drawn in index order, which put the whole catalogue on
+/// one emulated validator. On GP 0.8.1 that is enough to lose most of it: the
+/// node answers a ticket it blames the sender for by closing the connection
+/// (`findings.md` §45), and the sender holds one connection for its whole
+/// plan, so every later delivery from that peer goes nowhere and is not sent
+/// at all. A run could then report the unknown-epoch rule unexercised with
+/// nothing wrong but the order the faults were handed out in (§47).
+///
+/// `doubled_up` is the bad-proof ticket's author, drawn from the proxied set
+/// before this pool is built. There are five emulated validators and seven
+/// deliberately-wrong deliveries, so two authors must carry two; this one
+/// goes **first**, so the stimulus it doubles with is the earliest in the
+/// window rather than the latest. The two then stand or fall together, and
+/// everything scheduled later — the unknown-epoch probe above all — has a
+/// connection to itself.
+///
+/// Deterministic in `tickets`: authors in index order, one ticket from each
+/// before any author gives a second.
+fn spread_by_author(
+    tickets: &[EmulatedTicket],
+    nut_index: usize,
+    doubled_up: Option<usize>,
+) -> Vec<usize> {
+    let mut authors: Vec<usize> = Vec::new();
+    for ticket in tickets.iter().filter(|t| t.proxy != nut_index) {
+        if !authors.contains(&ticket.author) {
+            authors.push(ticket.author);
+        }
+    }
+    authors.sort_by_key(|a| (Some(*a) != doubled_up, *a));
+
+    let mut pool = Vec::new();
+    let mut rank = 0;
+    loop {
+        let before = pool.len();
+        for author in &authors {
+            let nth = (0..tickets.len())
+                .filter(|&i| tickets[i].proxy != nut_index && tickets[i].author == *author)
+                .nth(rank);
+            if let Some(i) = nth {
+                pool.push(i);
+            }
+        }
+        if pool.len() == before {
+            return pool;
+        }
+        rank += 1;
+    }
+}
+
+/// Take the next candidate: a different author from the one before it, while
+/// the pool still has one.
+fn draw(pool: &mut Vec<usize>) -> Option<usize> {
+    (!pool.is_empty()).then(|| pool.remove(0))
+}
+
+/// Take the next candidate written by `author`, or the next of any author
+/// when that one has nothing left.
+fn draw_from(
+    pool: &mut Vec<usize>,
+    tickets: &[EmulatedTicket],
+    author: Option<usize>,
+) -> Option<usize> {
+    let wanted = author.and_then(|a| pool.iter().position(|&i| tickets[i].author == a));
+    match wanted {
+        Some(at) => Some(pool.remove(at)),
+        None => draw(pool),
+    }
+}
+
 /// The deliberately-wrong deliveries for this window, and the indices into
 /// `tickets` whose honest delivery they replace.
 ///
@@ -435,7 +509,10 @@ pub fn plan_faults(
     let proxied_to_nut: Vec<usize> = (0..tickets.len())
         .filter(|&i| tickets[i].proxy == nut_index)
         .collect();
-    let mut others = (0..tickets.len()).filter(|&i| tickets[i].proxy != nut_index);
+    // Chosen before the pool is built, so the pool can put this ticket's
+    // author last and keep the other stimuli off its connection.
+    let bad_proof = (proxied_to_nut.len() >= 2).then(|| proxied_to_nut[0]);
+    let mut pool = spread_by_author(tickets, nut_index, bad_proof.map(|i| tickets[i].author));
 
     let mut faults = Vec::new();
     let mut withdrawn = Vec::new();
@@ -469,9 +546,9 @@ pub fn plan_faults(
     // forwarding control needs one too. With only one to go round, the
     // control wins: a fault that destroys the evidence its own verdict is
     // gated on buys nothing, and the lane reports it as unexercised.
-    if proxied_to_nut.len() >= 2 {
+    if let Some(index) = bad_proof {
         inject(
-            proxied_to_nut[0],
+            index,
             TicketFault::BadProof,
             TicketDelivery::Ce131,
             early,
@@ -480,7 +557,7 @@ pub fn plan_faults(
         );
     }
     // CE 131 to a node that is not this ticket's proxy — that *is* the fault.
-    if let Some(i) = others.next() {
+    if let Some(i) = draw(&mut pool) {
         inject(
             i,
             TicketFault::WrongProxy,
@@ -494,7 +571,7 @@ pub fn plan_faults(
     // over CE 131 from a ticket the NUT is not proxy for would make every one
     // of them a wrong-proxy case as well, and no verdict could say which
     // defect the node had answered.
-    if let Some(i) = others.next() {
+    if let Some(i) = draw(&mut pool) {
         inject(
             i,
             TicketFault::StaleEpoch,
@@ -505,7 +582,7 @@ pub fn plan_faults(
             true,
         );
     }
-    if let Some(i) = others.next() {
+    if let Some(i) = draw(&mut pool) {
         inject(
             i,
             TicketFault::BadAttempt,
@@ -515,9 +592,11 @@ pub fn plan_faults(
             true,
         );
     }
-    if let Some(i) = others.next() {
+    let mut late_author = None;
+    if let Some(i) = draw(&mut pool) {
         // Past the window on purpose. The sender's readiness gate must let
         // this one through: being late is the stimulus.
+        late_author = Some(tickets[i].author);
         inject(
             i,
             TicketFault::Late,
@@ -528,7 +607,7 @@ pub fn plan_faults(
             true,
         );
     }
-    if let Some(i) = others.next() {
+    if let Some(i) = draw(&mut pool) {
         // Last inside the window: a node that answers by dropping the
         // connection rather than resetting the stream must not cost the run
         // its legitimate deliveries.
@@ -545,7 +624,14 @@ pub fn plan_faults(
     }
     // The exception: a second copy of a ticket that stays honestly delivered,
     // so the block still owes it a place — once.
-    if let Some(i) = others.next() {
+    //
+    // It rides with the late ticket rather than taking a peer of its own,
+    // because with one fault per author there is no peer of its own to take.
+    // Lateness is the one stimulus in the catalogue a node has no cause to
+    // call misbehaviour, so that connection is the likeliest to still be
+    // there — and this is the only fault whose verdict needs its ticket to
+    // arrive *and* be included.
+    if let Some(i) = draw_from(&mut pool, tickets, late_author) {
         inject(
             i,
             TicketFault::Duplicate,
@@ -836,6 +922,77 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), withdrawn.len(), "no ticket withdrawn twice");
+        Ok(())
+    }
+
+    /// One stimulus per emulated validator. The faults used to be drawn in
+    /// index order from a ticket set grouped by author, which put the whole
+    /// catalogue on one peer -- and one connection close then swallowed
+    /// everything after the first fault (`findings.md` §47).
+    ///
+    /// The duplicate is the deliberate exception: with one fault per author
+    /// there is no author left for it, so it rides with the late ticket,
+    /// whose stimulus is the one no node has cause to call misbehaviour.
+    #[test]
+    fn each_fault_rides_a_peer_of_its_own() -> Result<(), ChainError> {
+        let chain = RefChain::tiny(&Oracle::for_tests(), 0)?;
+        let ctx = chain.ticket_ctx()?;
+        let tickets = chain.generate_tickets(&ctx)?;
+        let nut_index = 5;
+        let period = jam_types::epoch_period();
+        let (start, end) = (41 * period + 1, 41 * period + 9);
+
+        let (faults, _) = plan_faults(&tickets, nut_index, start, end, 42);
+        let author_of = |fault: TicketFault| {
+            faults
+                .iter()
+                .find(|s| s.fault == Some(fault))
+                .map(|s| s.ticket.author)
+        };
+
+        let spread = [
+            TicketFault::WrongProxy,
+            TicketFault::StaleEpoch,
+            TicketFault::BadAttempt,
+            TicketFault::Late,
+            TicketFault::UnknownEpoch,
+        ];
+        let authors: Vec<usize> = spread.iter().filter_map(|f| author_of(*f)).collect();
+        assert_eq!(
+            authors.len(),
+            spread.len(),
+            "every fault that needs a non-proxied ticket is planned"
+        );
+        let mut unique = authors.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(
+            unique.len(),
+            authors.len(),
+            "and each comes from a different author, so one closed connection \
+             cannot take the rest: {authors:?}"
+        );
+
+        assert_eq!(
+            author_of(TicketFault::Duplicate),
+            author_of(TicketFault::Late),
+            "the duplicate rides with the late ticket"
+        );
+        if let (Some(probe), Some(bad)) = (
+            author_of(TicketFault::UnknownEpoch),
+            author_of(TicketFault::BadProof),
+        ) {
+            assert_ne!(
+                probe, bad,
+                "and the probe, last in the window, does not share the bad-proof \
+                 ticket's peer: that one doubles up with the first stimulus instead"
+            );
+            assert_eq!(
+                author_of(TicketFault::WrongProxy),
+                Some(bad),
+                "which is the wrong-proxy ticket, delivered in the same slot"
+            );
+        }
         Ok(())
     }
 

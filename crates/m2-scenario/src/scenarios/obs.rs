@@ -46,9 +46,10 @@ pub const TICKET_REFUSED: u8 = 43;
 /// The NUT answered a ticket the emulator sent by closing the whole
 /// connection it arrived on, rather than by resetting that ticket's stream.
 ///
-/// A refusal that costs every other protocol with that peer, where the spec
-/// asks for the stream (`simple.md:335-337`, `findings.md` §45). Recorded
-/// against the ticket that was outstanding, so the lane can say which one.
+/// A refusal that costs every other protocol with that peer, where
+/// `simple.md:115-120` makes an acceptor's reset of a CE stream the rejection
+/// itself (`findings.md` §45). Recorded against the ticket that was
+/// outstanding, so the lane can say which one.
 pub const TICKET_CLOSED_CONN: u8 = 44;
 /// Emulator delivered a ticket via CE 131 (NUT as proxy).
 pub const EMU_SENT_131: u8 = 45;
@@ -64,6 +65,17 @@ pub const TICKET_WITHHELD: u8 = 47;
 /// ticket -- and the CE 131 decoder defect closed on 2026-10-30 was a
 /// generator of exactly these.
 pub const NUT_SENT_UNDECODABLE: u8 = 48;
+
+/// A planned ticket never reached the wire, because the connection it was to
+/// go out on had already ended.
+///
+/// Distinct from [`TICKET_WITHHELD`], which is the harness choosing not to
+/// send: this is the harness unable to. The sender holds one connection for
+/// its whole plan, so a node that answers one ticket by closing the
+/// connection (`findings.md` §45) silently costs that peer every delivery
+/// still to come. Recorded so a run says that happened rather than leaving a
+/// lane to report the rule unexercised with no reason given (§47).
+pub const TICKET_SEND_LOST: u8 = 49;
 
 /// The NUT sent a CE 134 sharing stream the harness could not read.
 ///

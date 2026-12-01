@@ -756,23 +756,46 @@ pub fn n2_inclusion(ctx: &N2Ctx) -> Check {
 /// the plan's delivered entries — scheduling one and withholding it leaves the
 /// rule just as untested as never scheduling it. A run without one leaves the
 /// rule untested, which is a soft result and not a pass.
+///
+/// **Read off the fault, not the epoch.** The probe used to be picked out by
+/// its target epoch differing from the window's, which the stale-epoch
+/// delivery satisfies just as well — it names the epoch *before*. A run that
+/// lost the probe but delivered the stale ticket then reported this rule as
+/// exercised, and a refusal of the stale ticket as a pass of it (`findings.md`
+/// §47). The plan says which fault each delivery carries; this reads that.
+///
+/// A probe the plan held but the run never put on the wire says so in its own
+/// words: a ticket that was scheduled and lost is a different state of affairs
+/// from one that was never scheduled, and after §47 it is the state worth
+/// naming.
 pub fn n2_unknown_epoch_reset(ctx: &N2Ctx) -> Check {
     let ctx = ctx.clone();
     check("n2_unknown_epoch_reset", Severity::Hard, move |_obs| {
-        let probes: Vec<&EmuTicket> = ctx
+        let planned: Vec<&EmuTicket> = ctx
             .emu_plan
             .iter()
-            .filter(|t| t.delivered() && t.target_epoch != ctx.target_epoch)
+            .filter(|t| t.fault == Some(TicketFault::UnknownEpoch))
             .collect();
+        let probes: Vec<&EmuTicket> = planned.iter().copied().filter(|t| t.delivered()).collect();
         if probes.is_empty() {
+            let scheduled = planned.len();
             return vec![log::check_detail(
                 "n2_unknown_epoch_probed",
                 false,
                 Severity::Soft,
-                || {
-                    "no unknown-epoch ticket was scheduled, so the reset rule was \
-                     not exercised"
-                        .to_string()
+                move || {
+                    if scheduled == 0 {
+                        "no unknown-epoch ticket was scheduled, so the reset rule was \
+                         not exercised"
+                            .to_string()
+                    } else {
+                        format!(
+                            "{scheduled} unknown-epoch ticket(s) were scheduled and none \
+                             reached the wire, so the reset rule was not exercised; a \
+                             connection the NUT had already closed swallows the rest of \
+                             its peer's plan (`findings.md` §45, §47)",
+                        )
+                    }
                 },
             )];
         }
@@ -1722,6 +1745,9 @@ mod tests {
         };
         let mut accepted_probe = emu(9, 0, true, TicketDelivery::Ce132);
         accepted_probe.target_epoch = TARGET_EPOCH + 2;
+        // The lane reads the probe off the fault the plan gave it, not off
+        // the epoch: the stale-epoch delivery differs from the window too.
+        accepted_probe.fault = Some(TicketFault::UnknownEpoch);
 
         let c = ctx(vec![refused_bad_proof, accepted_probe], vec![], vec![], 0);
 
@@ -1859,6 +1885,9 @@ mod tests {
     fn n2_unknown_epoch_withheld_probe_is_not_demanded() {
         let mut probe = emu(3, 0, true, TicketDelivery::Ce132);
         probe.target_epoch = TARGET_EPOCH + 2;
+        // The lane reads the probe off the fault the plan gave it, not off
+        // the epoch: the stale-epoch delivery differs from the window too.
+        probe.fault = Some(TicketFault::UnknownEpoch);
         probe.delivered_at_ms = None;
         let c = ctx(vec![probe], vec![], vec![], 0);
         let results = run(&n2_unknown_epoch_reset(&c), &ObsLog::new());
@@ -2008,6 +2037,9 @@ mod tests {
     fn n2_inclusion_ignores_tickets_for_another_epoch() {
         let mut probe = emu(9, 0, true, TicketDelivery::Ce132);
         probe.target_epoch = TARGET_EPOCH + 2;
+        // The lane reads the probe off the fault the plan gave it, not off
+        // the epoch: the stale-epoch delivery differs from the window too.
+        probe.fault = Some(TicketFault::UnknownEpoch);
         let c = ctx(
             vec![emu(1, 0, true, TicketDelivery::Ce132), probe],
             vec![],
@@ -2108,6 +2140,9 @@ mod tests {
     fn n2_unknown_epoch_pass_and_no_reset() {
         let mut probe = emu(9, 0, true, TicketDelivery::Ce132);
         probe.target_epoch = TARGET_EPOCH + 2;
+        // The lane reads the probe off the fault the plan gave it, not off
+        // the epoch: the stale-epoch delivery differs from the window too.
+        probe.fault = Some(TicketFault::UnknownEpoch);
         let refused = EmuTicket {
             refused: true,
             ..probe.clone()
@@ -2128,6 +2163,67 @@ mod tests {
                 Severity::Hard
             ),
             "a probe the node accepted fails hard"
+        );
+    }
+
+    /// The stale-epoch delivery names the epoch *before* the window, so it
+    /// differs from the target epoch exactly as the probe does. Reading the
+    /// probe off the epoch let a refusal of the stale ticket report the
+    /// unknown-epoch rule as exercised and passed (`findings.md` §47).
+    #[test]
+    fn a_stale_epoch_delivery_is_not_the_unknown_epoch_probe() {
+        let mut stale = emu(7, 0, true, TicketDelivery::Ce132);
+        stale.target_epoch = TARGET_EPOCH - 1;
+        stale.fault = Some(TicketFault::StaleEpoch);
+        stale.refused = true;
+
+        let c = ctx(vec![stale], vec![], vec![], 0);
+        let results = run(&n2_unknown_epoch_reset(&c), &ObsLog::new());
+        assert!(
+            failed(&results, "n2_unknown_epoch_probed", Severity::Soft),
+            "the rule is reported unexercised, not satisfied: {results:?}"
+        );
+        assert!(
+            !results
+                .iter()
+                .any(|r| r.name == "n2_unknown_epoch_reset_observed"),
+            "and a refusal of the stale ticket passes nothing: {results:?}"
+        );
+    }
+
+    /// A probe the plan held and the run lost is a different state of affairs
+    /// from one never scheduled: the first says the stimulus was swallowed --
+    /// a connection the NUT closed takes the rest of its peer's plan with it
+    /// (§45, §47) -- and the run should say which it was.
+    #[test]
+    fn a_probe_that_never_reached_the_wire_says_so() {
+        let mut probe = emu(9, 0, true, TicketDelivery::Ce132);
+        probe.target_epoch = TARGET_EPOCH + 2;
+        probe.fault = Some(TicketFault::UnknownEpoch);
+        probe.delivered_at_ms = None;
+
+        let c = ctx(vec![probe], vec![], vec![], 0);
+        let results = run(&n2_unknown_epoch_reset(&c), &ObsLog::new());
+        assert!(
+            failed(&results, "n2_unknown_epoch_probed", Severity::Soft),
+            "still unexercised: {results:?}"
+        );
+        assert!(
+            results.iter().any(|r| r
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.contains("scheduled and none reached the wire"))),
+            "and the detail says it was scheduled and lost: {results:?}"
+        );
+
+        let nothing = ctx(vec![], vec![], vec![], 0);
+        let results = run(&n2_unknown_epoch_reset(&nothing), &ObsLog::new());
+        assert!(
+            results.iter().any(|r| r
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.contains("no unknown-epoch ticket was scheduled"))),
+            "where a plan without one says that instead: {results:?}"
         );
     }
 

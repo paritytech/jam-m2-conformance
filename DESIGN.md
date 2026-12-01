@@ -610,6 +610,19 @@ every run and tests nothing. The wrong-epoch and late faults reach the node over
 wrong-proxy case too, and no verdict could say which defect the node answered), so for
 those the assertion is "not included" alone.
 
+**One stimulus per peer.** The faults are drawn round-robin by author
+(`plan_faults` → `spread_by_author`), so each emulated validator carries at
+most one — and a node that answers a bad ticket by closing the connection
+(`findings.md` §45) cannot take the rest of the catalogue down with it: the
+sender holds one connection for a peer's whole plan, so everything scheduled
+after a close is lost. Seven wrong deliveries over five authors means two
+doubled up, chosen so the pairs cost least: the bad-proof ticket shares with
+the wrong-proxy delivery in the same slot, and the duplicate — the one fault
+whose ticket must arrive *and* be included — rides with the late ticket,
+lateness being the one stimulus no node has cause to call misbehaviour. A
+delivery lost to a closed connection is recorded as `TICKET_SEND_LOST`
+(`findings.md` §47).
+
 ### N3 — guaranteeing, CE 133/146/134/135/148 (2–3 epochs)
 
 | Check | Assertions | Faults |

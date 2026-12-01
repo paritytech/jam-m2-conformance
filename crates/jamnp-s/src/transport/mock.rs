@@ -246,6 +246,15 @@ struct MockConnection {
 #[async_trait]
 impl Connection for MockConnection {
     async fn open_bi(&self) -> Result<(SendHalf, RecvHalf), TransportError> {
+        // A connection that has ended opens nothing, whichever side ended it.
+        // QUIC refuses here and the caller asks `end_reason()` why; a mock
+        // that kept handing out streams let a peer go on talking to a node
+        // that had closed on it, and the failure a lane is built to see --
+        // the rest of a plan lost to a close (`findings.md` §45, §47) --
+        // could not be posed at all.
+        if let Some(end) = self.end_reason() {
+            return Err(TransportError(format!("the connection ended: {end:?}")));
+        }
         let id = self.next_id.fetch_add(self.step, Ordering::Relaxed);
         // Two pipes: one each way.
         let (out_send, out_recv, outbound) = pipe(id);
@@ -560,6 +569,40 @@ mod tests {
                 reason: "Bad ticket: invalid ticket signature".to_string(),
             }),
             "and the peer's own code and reason must be readable from it"
+        );
+    }
+
+    /// And opens no new ones. A peer whose connection the node closed cannot
+    /// start a stream on it, in QUIC or here: it finds out by being refused,
+    /// and asks `end_reason()` why.
+    ///
+    /// Posing the lost half of `findings.md` §45 needs this. A mock that went
+    /// on handing out streams let the emulator deliver its whole plan to a
+    /// node that had hung up, so the loss §47 is about could not be
+    /// reproduced in a test at all.
+    #[tokio::test]
+    async fn a_closed_connection_opens_nothing_further() {
+        let net = MockNetwork::new();
+        let (_listener, dialer, accepted) = connected(&net, addr(4004)).await;
+
+        dialer.open_bi().await.expect("an open connection opens");
+        accepted.close(257, "Bad ticket: invalid ticket signature");
+
+        assert!(
+            dialer.open_bi().await.is_err(),
+            "the side that was closed on opens nothing further"
+        );
+        assert!(
+            accepted.open_bi().await.is_err(),
+            "nor does the side that closed"
+        );
+        assert_eq!(
+            dialer.end_reason(),
+            Some(ConnectionEnd::PeerClosed {
+                code: 257,
+                reason: "Bad ticket: invalid ticket signature".to_string(),
+            }),
+            "and the refusal is explained by the connection's end, not guessed"
         );
     }
 
