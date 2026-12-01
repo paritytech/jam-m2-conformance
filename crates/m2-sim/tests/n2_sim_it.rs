@@ -29,13 +29,20 @@ use m2_sim::{SimFault, SimNode};
 /// The simulated node's validator index.
 ///
 /// Two, and not for neatness: the proxy a ticket goes to follows from its id,
-/// so which rules a run exercises is decided by the entropy. At this clock
-/// anchor validator 2 proxies two of its four tickets itself and sends the
-/// other two on, which is the one index of the six that exercises the CE 131
-/// path *and* the CE 132 broadcast in the same run. Validator 0's four tickets
-/// all go to other validators, and a run as that node leaves
-/// `n2_self_proxy_ce132_all_peers` unexercised.
+/// so which rules a run exercises is decided by the entropy. The index has to
+/// be one that proxies some of its own tickets and sends the others on, or
+/// the run exercises the CE 131 path without the CE 132 broadcast and
+/// `n2_self_proxy_ce132_all_peers` goes unexercised.
+///
+/// Which epoch that happens in is *not* fixed, so the test searches for one
+/// rather than naming it -- see [`advance_to_a_self_proxying_epoch`].
 const NUT_INDEX: usize = 2;
+/// How many epochs the search above will walk before giving up.
+///
+/// A ticket proxies to itself about one time in six and a validator gets
+/// four a epoch, so an epoch gives roughly even odds and four of them make a
+/// miss a one-in-a-thousand event rather than a coin toss.
+const EPOCHS_SEARCHED: u32 = 4;
 /// Every other validator is emulated by the harness.
 ///
 /// All five of them, not a subset: the lane derives the validator count from
@@ -174,6 +181,49 @@ fn failed(rows: &[(&'static str, Outcome)], row: &str) -> bool {
         .any(|o| matches!(o, Outcome::Fail(_)))
 }
 
+/// Walk both chains forward to an epoch whose entropy gives the node a
+/// ticket it proxies itself.
+///
+/// A ticket's proxy follows from its id, and its id is a VRF output, so
+/// whether a validator proxies any of its own is decided by the epoch's
+/// entropy and by nothing a test can choose. Genesis entropy gave validator
+/// 2 two of its four under the GP 0.8.0 pin, which is how this test came to
+/// name an index and a clock anchor and call it settled. GP 0.8.1 changed
+/// the VRF output and that same fixture gives *every* validator none, so the
+/// assertion below failed on a re-pin that had broken nothing
+/// (`findings.md` §43).
+///
+/// Searching for a workable epoch rather than naming one is what keeps the
+/// next re-pin from rerolling it. Both chains move together: they share a
+/// genesis, and a lane grading the node's tickets against the harness's view
+/// of the ring needs the two to agree about which epoch they are in.
+fn advance_to_a_self_proxying_epoch(harness: &Arc<RefChain>, node: &Arc<RefChain>) {
+    let period = jam_types::epoch_period();
+    let (_, start) = node.best_block().expect("the node chain's head");
+    for epoch in 0..EPOCHS_SEARCHED {
+        let ctx = node.ticket_ctx().expect("a ticket context");
+        let count = ctx.pks.len();
+        let mine = node.generate_tickets(&ctx).expect("the node's own tickets");
+        if mine.iter().any(|t| {
+            m2_reference::tickets::proxy_index(&m2_reference::tickets::ticket_id(&t.proof), count)
+                == t.author
+        }) {
+            return;
+        }
+        for i in 0..period {
+            let slot = start + epoch * period + i + 1;
+            harness
+                .author_block(slot)
+                .expect("the harness chain authors");
+            node.author_block(slot).expect("the node chain authors");
+        }
+    }
+    panic!(
+        "no epoch within {EPOCHS_SEARCHED} gives validator {NUT_INDEX} a ticket it proxies \
+         itself, so the CE 132 broadcast cannot be exercised at all"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_n2_generation_checks_catch_a_node_that_distributes_wrongly() {
     clock::install(Arc::new(VirtualClock::starting_at(1_800_000_000_000)))
@@ -190,6 +240,8 @@ async fn the_n2_generation_checks_catch_a_node_that_distributes_wrongly() {
         RefChain::tiny_for(&m2_reference::oracle::Oracle::for_tests(), NUT_INDEX)
             .expect("the node's chain"),
     );
+
+    advance_to_a_self_proxying_epoch(&harness_chain, &node_chain);
 
     let honest = grade(&harness_chain, &node_chain, SimFault::None).await;
     for row in [

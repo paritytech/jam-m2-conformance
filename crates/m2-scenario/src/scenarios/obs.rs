@@ -43,6 +43,13 @@ pub const RECV_CE132: u8 = 42;
 /// code exists so the observation log and the report show that a refusal
 /// happened at all.
 pub const TICKET_REFUSED: u8 = 43;
+/// The NUT answered a ticket the emulator sent by closing the whole
+/// connection it arrived on, rather than by resetting that ticket's stream.
+///
+/// A refusal that costs every other protocol with that peer, where the spec
+/// asks for the stream (`simple.md:335-337`, `findings.md` §45). Recorded
+/// against the ticket that was outstanding, so the lane can say which one.
+pub const TICKET_CLOSED_CONN: u8 = 44;
 /// Emulator delivered a ticket via CE 131 (NUT as proxy).
 pub const EMU_SENT_131: u8 = 45;
 /// Emulator delivered a ticket via CE 132 (broadcast incl. the NUT).

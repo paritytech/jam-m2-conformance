@@ -9,8 +9,24 @@ nothing else does:
 | `M2 Conformance - Delivery Plan.md` | the delivery plan — milestone ladder, effort, rollout |
 | `M2-status.md` (this file) | progress against that ladder, and the evidence for it |
 
-Last verified **2026-11-24** against polkajam @ `d92cadd30` (`polkajam 0.1.29`, GP 0.8.0),
-`main` @ `590f07b`, with the spec pinned to `jam-np/simple.md` @ `aa0e2b8` (2026-10-26).
+Last verified **2026-11-30** against polkajam @ `1e11eedfc` (`polkajam 0.2.0`, GP 0.8.1),
+`main` @ `61fb78b`, with the spec pinned to `jam-np/simple.md` @ `aa0e2b8` (2026-10-26).
+
+The GP 0.8.1 re-pin is in `sessions/gp081-seed3`, run at the same seed as the last
+GP 0.8.0 run so the two can be compared: the same four hard findings, and
+`n1_state_root_prior_matches` passing every block, so the node and the oracle agree
+about the new state encoding. One new node behaviour came with it -- the node closes
+the connection on a ticket it cannot verify, where `simple.md:335-337` asks for the
+stream (§45).
+
+That behaviour now has a row of its own, `n2_refusal_keeps_the_connection`, and
+`sessions/row45-seed3` is the first run to grade it: **five** hard findings, the four
+above plus this one. What it caught is worse than the rule it asserts -- the node
+closed the connection over a wrong-proxy ticket while a stale-epoch one was in
+flight, so the delivery that paid for the close is not the one the node objected to.
+Giving the row a posed counterpart in `m2-sim` turned up a harness defect of its own
+(§46): the mock transport ended no streams on a close, so a node that closed read as
+one that had finished the stream politely.
 
 The dated sections below are kept as written — each records what was true when it was
 taken, and several were superseded by the next one. §3 and the milestone ladder are the
@@ -873,7 +889,7 @@ Result: the node accepts every ticket the emulator offers. `invalid ticket signa
 | Dry-run baseline | exits 0 — 137 rows, 122 hard and 15 soft, all passing |
 | Live run | exits 1 — correct; hard findings exist |
 | Spec pin | `jam-np/simple.md` @ `aa0e2b8` (2026-10-26) |
-| Node pin | polkajam `d92cadd30` (`polkajam 0.1.29`, GP 0.8.0) |
+| Node pin | polkajam `1e11eedfc` (`polkajam 0.2.0`, GP 0.8.1), re-pinned 2026-11-30 from `d92cadd30` (`0.1.29`, GP 0.8.0) |
 
 ### Live results vs polkajam-as-NUT
 

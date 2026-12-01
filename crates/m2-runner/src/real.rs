@@ -729,7 +729,7 @@ fn assured_by_core(nut_blocks: &[NutBlock]) -> Vec<(u16, Vec<u16>)> {
     let mut by_core: Vec<(u16, Vec<u16>)> = (0..cores).map(|core| (core, Vec::new())).collect();
     for nut in nut_blocks {
         for assurance in nut.block.extrinsic.assurances.iter() {
-            let bitfield = jam_types::Encode::encode(&assurance.statement.bitfield);
+            let bitfield = jam_types::Encode::encode(&assurance.bitfield);
             for core in 0..cores {
                 let Some(byte) = bitfield.get(core as usize / 8) else {
                     continue;
@@ -976,6 +976,7 @@ pub fn plan_emu_tickets(
                 // it borrowed from was.
                 delivered_at_ms: delivery.map(|d| d.delivered_at_ms),
                 refused: delivery.is_some_and(|d| d.refused),
+                closed: delivery.and_then(|d| d.closed.clone()),
                 fault: scheduled.fault.map(map_fault),
                 id: ticket.id,
                 author: ticket.author as u16,
@@ -1390,6 +1391,7 @@ mod tests {
             target_epoch: plan[0].target_epoch,
             probe: false,
             refused: false,
+            closed: None,
         }];
 
         let emu_plan = plan_emu_tickets(&plan, &ticket_ctx, &deliveries);
@@ -1463,6 +1465,7 @@ mod tests {
             target_epoch: duplicate.target_epoch,
             probe: false,
             refused: false,
+            closed: None,
         }];
 
         let emu_plan = plan_emu_tickets(&plan, &ticket_ctx, &deliveries);

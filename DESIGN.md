@@ -551,6 +551,7 @@ Line numbers refer to `jam-np/simple.md`. Severity is hard unless marked *(soft)
 | Proxy duty (accept 131, send 132) | verify, then forward to all five emulated; the forward is not before the arrival and lands inside the lottery (phase < `Y`); window per the formula below *(soft)*; stop after finalized inclusion *(soft)* | bad proof / wrong proxy / wrong epoch → no forward, no inclusion; slot ≥ `Y` → not included |
 | Inclusion | NUT blocks have all valid received tickets, sorted, deduplicated; empty extrinsic when slot ≥ 10 | duplicate → once |
 | Unknown epoch | ticket for epoch+2 → reset `:335-337` | — |
+| Refusal scope | a refusal costs the stream it arrived on and nothing else: `:335-337` names the remedy for 131/132 by name, `:115-120` for CE streams at large. Hard here, where N0's report of the same shape across every protocol is soft | any fault → the connection survives it |
 
 `A` is the per-validator attempt cap, `tickets_per_validator(V) = ⌈2·E / V⌉` — **4** under
 tiny, not the `N = 3` of §2, which predates GP 0.8.0 (§10). `Y` is `epoch_tail_start`, 10

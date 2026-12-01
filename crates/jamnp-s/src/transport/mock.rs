@@ -197,11 +197,15 @@ fn connection_pair() -> (Conn, Conn) {
     // that did not decide it.
     let dialer_end = Arc::new(Mutex::new(None));
     let accepted_end = Arc::new(Mutex::new(None));
+    // Shared by both ends: a close kills the connection's streams whichever
+    // end decided it, and in both directions.
+    let streams: Arc<Mutex<Vec<Arc<Pipe>>>> = Arc::new(Mutex::new(Vec::new()));
     let dialer = Arc::new(MockConnection {
         incoming: tokio::sync::Mutex::new(dialer_incoming),
         peer: Mutex::new(Some(to_accepted)),
         ended: Arc::clone(&dialer_end),
         peer_ended: Arc::clone(&accepted_end),
+        streams: Arc::clone(&streams),
         next_id: AtomicU64::new(0),
         step: 2,
     });
@@ -210,6 +214,7 @@ fn connection_pair() -> (Conn, Conn) {
         peer: Mutex::new(Some(to_dialer)),
         ended: accepted_end,
         peer_ended: dialer_end,
+        streams,
         next_id: AtomicU64::new(1),
         step: 2,
     });
@@ -226,6 +231,14 @@ struct MockConnection {
     ended: Arc<Mutex<Option<ConnectionEnd>>>,
     /// The other end's slot, which this end's close writes.
     peer_ended: Arc<Mutex<Option<ConnectionEnd>>>,
+    /// Every stream opened on this connection, either way, so a close can
+    /// end them all. Over QUIC a closed connection ends its streams under
+    /// whoever was reading them; a mock that only refused *later* streams
+    /// left an open one to whatever happened next, which was the handler
+    /// returning and its dropped half reading as a clean finish -- so a
+    /// peer that ended the connection looked like one that had answered
+    /// politely (`findings.md` §46).
+    streams: Arc<Mutex<Vec<Arc<Pipe>>>>,
     next_id: AtomicU64,
     step: u64,
 }
@@ -235,8 +248,13 @@ impl Connection for MockConnection {
     async fn open_bi(&self) -> Result<(SendHalf, RecvHalf), TransportError> {
         let id = self.next_id.fetch_add(self.step, Ordering::Relaxed);
         // Two pipes: one each way.
-        let (out_send, out_recv) = pipe(id);
-        let (in_send, in_recv) = pipe(id);
+        let (out_send, out_recv, outbound) = pipe(id);
+        let (in_send, in_recv, inbound) = pipe(id);
+        {
+            let mut streams = self.streams.lock().expect("mock connection");
+            streams.push(outbound);
+            streams.push(inbound);
+        }
         let peer = self.peer.lock().expect("mock connection");
         peer.as_ref()
             .ok_or_else(|| TransportError("the peer is gone".to_string()))?
@@ -267,18 +285,25 @@ impl Connection for MockConnection {
         // Wakes the peer's accept with nothing, as a closed QUIC connection
         // wakes every stream waiting on it.
         self.peer.lock().expect("mock connection").take();
+        for stream in self.streams.lock().expect("mock connection").drain(..) {
+            stream.state.lock().expect("mock pipe").lost = true;
+            stream.wake.notify_waiters();
+        }
     }
 }
 
 /// One direction of bytes, as a send half and the receive half reading it.
-fn pipe(id: u64) -> (SendHalf, RecvHalf) {
+fn pipe(id: u64) -> (SendHalf, RecvHalf, Arc<Pipe>) {
     let shared = Arc::new(Pipe::default());
     (
         Box::new(MockSend {
             id,
             pipe: Arc::clone(&shared),
         }),
-        Box::new(MockRecv { pipe: shared }),
+        Box::new(MockRecv {
+            pipe: Arc::clone(&shared),
+        }),
+        shared,
     )
 }
 
@@ -301,6 +326,8 @@ struct PipeState {
     reset: Option<u64>,
     /// The reader asked the writer to stop with this code.
     stopped: Option<u64>,
+    /// The connection under this stream is gone.
+    lost: bool,
 }
 
 struct MockSend {
@@ -332,7 +359,17 @@ impl SendStream for MockSend {
     }
 
     fn finish(&mut self) {
-        self.pipe.state.lock().expect("mock pipe").fin = true;
+        {
+            let mut state = self.pipe.state.lock().expect("mock pipe");
+            // A connection that is already gone cannot carry a clean end:
+            // over QUIC the FIN would never be sent, and letting it land
+            // here lets a node that answered by closing look as though it
+            // had answered on the stream (`findings.md` §46).
+            if state.lost {
+                return;
+            }
+            state.fin = true;
+        }
         self.pipe.wake.notify_waiters();
     }
 
@@ -353,7 +390,9 @@ impl SendStream for MockSend {
 impl Drop for MockSend {
     fn drop(&mut self) {
         let mut state = self.pipe.state.lock().expect("mock pipe");
-        if state.fin || state.reset.is_some() {
+        // `lost` for the same reason `finish` checks it: dropping the half
+        // after the connection has gone is not a clean end on the wire.
+        if state.fin || state.reset.is_some() || state.lost {
             return;
         }
         state.fin = true;
@@ -408,6 +447,14 @@ impl RecvStream for MockRecv {
                 }
                 if state.fin {
                     return Ok(None);
+                }
+                // Last: bytes already written and a clean finish are the
+                // stream's own answer and outlive the connection here, so a
+                // close that lands after one does not erase it.
+                if state.lost {
+                    return Err(ReadError::ConnectionLost(
+                        "the connection was closed".to_string(),
+                    ));
                 }
             }
             waiting.await;
@@ -479,6 +526,41 @@ mod tests {
         peer_send.write_all(b"pong").await.expect("the reply lands");
         let n = recv.read(&mut buf).await.expect("a read").expect("bytes");
         assert_eq!(&buf[..n], b"pong");
+    }
+
+    /// A close ends the streams already open on the connection, as QUIC
+    /// does. The read that is parked waiting for an answer is the one that
+    /// matters: it is how the harness learns that a peer answered a message
+    /// by ending the connection rather than the stream (`findings.md` §45).
+    #[tokio::test]
+    async fn a_close_ends_the_streams_already_open() {
+        let net = MockNetwork::new();
+        let (_listener, dialer, accepted) = connected(&net, addr(4003)).await;
+
+        let (mut send, mut recv) = dialer.open_bi().await.expect("the dialer opens");
+        send.write_all(b"ask").await.expect("the write lands");
+        let (peer_send, peer_recv) = accepted.accept_bi().await.expect("the peer accepts");
+
+        accepted.close(257, "Bad ticket: invalid ticket signature");
+        // The peer's halves go out of scope as its handler returns, which on
+        // a live stream is a clean end. After a close it is not one, and a
+        // mock that let it be read as one hid the close behind it.
+        drop(peer_send);
+        drop(peer_recv);
+
+        let mut buf = [0u8; 16];
+        assert!(
+            matches!(recv.read(&mut buf).await, Err(ReadError::ConnectionLost(_))),
+            "a read awaiting an answer must end when the connection does"
+        );
+        assert_eq!(
+            dialer.end_reason(),
+            Some(ConnectionEnd::PeerClosed {
+                code: 257,
+                reason: "Bad ticket: invalid ticket signature".to_string(),
+            }),
+            "and the peer's own code and reason must be readable from it"
+        );
     }
 
     /// The property the whole boundary exists to preserve: a refusal has to

@@ -464,6 +464,7 @@ mod tests {
             target_epoch: slot / ctx.epoch_period + 1,
             probe: false,
             refused: false,
+            closed: None,
         }
     }
 
@@ -998,6 +999,7 @@ mod tests {
             target_epoch: 1,
             probe: false,
             refused: false,
+            closed: None,
         }];
 
         // In the tail nothing is owed, so an empty block is correct...

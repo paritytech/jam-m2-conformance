@@ -3655,3 +3655,245 @@ stops at the instrument has tested the instrument. Every lane's bar is that
 the row reaches a verdict and the verdict is wrong against a node that is
 wrong — and three findings now exist because a measurement was right while
 the thing built on it was not.
+
+---
+
+## 43. A test chose its own luck, and the GP 0.8.1 re-pin rerolled it — CLOSED 2026-11-30
+
+**Status:** harness defect, found by re-pinning polkajam from GP 0.8.0
+(`d92cadd30`) to GP 0.8.1 (`1e11eedfc`) on 2026-11-30 and fixed the same
+day. Not a node finding: polkajam did nothing wrong, and neither did the
+re-pin.
+
+`n2_sim_it` asserts that an honest simulated node passes
+`n2_self_proxy_ce132_all_peers` — the row for a node proxying one of its own
+tickets and broadcasting it to every peer. After the re-pin the row reported
+`[]`, unexercised, and the assertion failed.
+
+**Nothing about proxying had changed.** A ticket's proxy is the last four
+bytes of its id modulo the validator count, and its id is a ring-VRF output.
+GP 0.8.1 rewrote `bandersnatch.rs`, the outputs moved, and the ids with
+them. Measured over the genesis fixture, the ids are still uniform across
+the six proxies — 0:3, 1:3, 2:1, 3:4, 4:6, 5:3 over twenty tickets — so the
+rule is intact. What changed is that **no validator proxies any of its own
+four tickets** at that fixture, where under GP 0.8.0 validator 2 proxied two.
+
+**The test had written its luck down and called it a constant.** The old
+comment on `NUT_INDEX` said so plainly: *"At this clock anchor validator 2
+proxies two of its four tickets itself ... which is the one index of the six
+that exercises the CE 131 path and the CE 132 broadcast in the same run."*
+That is a search result, recorded as though it were a property. Once the
+entropy moved there was no index of the six that worked, so no amount of
+choosing a different one could have rescued it.
+
+**Fixed by searching instead of naming.** `advance_to_a_self_proxying_epoch`
+walks both chains forward an epoch at a time until the node holds a ticket
+it proxies itself, bounded at four epochs and panicking with a message that
+says what went unexercised if it runs out. Measured: genesis entropy gives
+nobody a self-proxy, and the very next epoch gives *all five* emulated
+authors one.
+
+| epoch | validators with a self-proxied ticket |
+|---|---|
+| 1 (genesis) | none |
+| 2 | 1, 2, 3, 4, 5 |
+| 3 | 1, 2, 3 |
+
+**The rule, and it is the third time.** §39 had N0's sync rows passing at
+index 5 by luck of the grid. §41 had two more rows that were index-dependent.
+Both were fixed by making the harness pick rather than assume. This is the
+same defect in a new place: *a fixture a test searched for is a value it
+must keep searching for.* The giveaway in all three was a comment explaining
+why one particular number worked — an explanation of why a constant is
+correct is usually the evidence that it is not.
+
+---
+
+## 44. The oracle is outside the workspace, so `cargo check --workspace` cannot see it — CLOSED 2026-11-30
+
+**Status:** procedural gap in re-pinning, hit on 2026-11-30 and worth one
+paragraph so the next re-pin does not spend the same half hour.
+
+`oracle/` is deliberately not a workspace member: it needs polkajam's
+`hazmat` feature, and the workspace is meant to shed its polkajam dependency
+entirely. The consequence is that `cargo check --workspace --all-targets`
+compiles none of it.
+
+So a re-pin can report a clean workspace while the oracle does not build at
+all. On the GP 0.8.1 bump the workspace needed two ports and compiled; the
+oracle needed a third, for the same `ring_vrf::RingContext` removal, and the
+only thing that revealed it was `scripts/prepare-nut.sh` failing partway
+through a ten-minute node build. The symptom reaching the surface first was
+two ticket tests failing against an oracle binary still built from the old
+pin — which reads like the re-pin broke ticket generation, and it had not.
+
+**What to do instead.** After bumping the six `rev =` lines, build the
+oracle before trusting a green workspace:
+
+```
+cargo check --workspace --all-targets      # six crates
+cargo check --manifest-path oracle/Cargo.toml   # the seventh
+./scripts/prepare-nut.sh                   # only once both are clean
+```
+
+`prepare-nut.sh` already guards the thing that would do quiet damage — it
+refuses to build unless every polkajam pin in the repository agrees — so the
+gap is not that the pins can drift. It is that the oracle's *source* can
+stop compiling against a new pin without any workspace command noticing.
+
+---
+
+## 45. GP 0.8.1 closes the connection on a bad ticket, where the spec asks for the stream
+
+**Status:** open, node finding, first measured 2026-11-30 on the GP 0.8.1
+re-pin (`1e11eedfc`); a row of its own since 2026-12-01.
+
+The first write-up of this said the harness had no row for it and that it was
+a log observation rather than a verdict. That was wrong on both counts. N0's
+`rejection_keeps_the_connection` reported every one of these closes, in the
+node's own words, in the run's `findings.json`. What it did not do is name
+tickets: it is deliberately **soft**, because the spec nowhere forbids closing
+a connection in general and a row that hard-fails a node on a rule nobody
+wrote is the mistake §18 and §27 record. For CE 131/132 the spec does write
+the rule, which is what the new row rests on.
+
+`simple.md:335-337` is explicit about what a node does with a ticket it
+cannot verify: *"the stream should be reset/stopped. This applies to both
+protocol 131 and 132."* The stream. On GP 0.8.1 the node closes the whole
+QUIC connection instead, with an application code of 257:
+
+```
+validator 0: closed by the peer: Bad ticket: current node is not the proxy for the ticket (257)
+validator 1: closed by the peer: Bad ticket: invalid ticket signature (257)
+validator 1: closed by the peer: Bad ticket: bad ticket epoch value (257)
+```
+
+**It is the re-pin, and the seed is controlled for.** The first GP 0.8.1 run
+showed four of these and the obvious reading -- a new behaviour -- had a
+confound: it ran at a different seed from the GP 0.8.0 run beside it, and a
+seed moves every ticket id and so every fault the plan draws. Re-run at the
+*same* seed as the last GP 0.8.0 run:
+
+| | `Bad ticket` closures | hard findings |
+|---|---|---|
+| GP 0.8.0, `d92cadd30`, seed 3 | 0 | the usual four |
+| GP 0.8.1, `1e11eedfc`, seed 3 | 2 | the same four |
+
+And zero across **all 89** prior sessions on the GP 0.8.0 pin. The deliberate
+ticket faults the harness sends have not changed; what the node does with
+them has.
+
+**Why it matters beyond the rule.** A reset stream costs one delivery. A
+closed connection costs every later one on it, including deliveries that
+have nothing to do with tickets -- the same run lost bundle shares to it:
+
+```
+[sharer] could not open a stream to share the bundle in slot 10054389:
+         the connection had ended: closed by the peer: Bad ticket: ... (257)
+```
+
+So a peer that sends one unverifiable ticket stops being able to guarantee,
+assure or share for the rest of the connection's life. That is the shape of
+§22 -- *one peer's bad message costing a validator work it should still be
+doing* -- reached by a different route.
+
+**Not covered by the §35 answer.** polkajam's issue #36 explained the
+connection close on an unassigned *stream protocol ID* as deliberate
+forward-compatibility. This is a well-formed stream on an assigned protocol
+carrying a ticket that fails verification, which is the case `simple.md`
+legislates for directly. The two are different questions and the answer to
+one is not the answer to the other.
+
+**The row.** `n2_refusal_keeps_the_connection`, hard, in a new
+`n2_refusal_scope` check. N2 already grades *what* the node does with a bad
+ticket; this grades what the refusal cost. It is hard where N0's row is soft
+because `simple.md:335-337` names the remedy for these two protocols by name
+-- *"the stream should be reset/stopped. This applies to both protocol 131
+and 132"* -- so the rule is written down here even though it is not written
+down in general.
+
+Three answers to a ticket are now distinguishable, where two were:
+
+| the node | the harness records | the rows |
+|---|---|---|
+| resets the stream | `refused` | the refusal rules pass |
+| finishes the stream cleanly | neither | `n2_unknown_epoch_reset_observed` fails (§3) |
+| closes the connection | `closed`, with the node's code and reason | `n2_refusal_keeps_the_connection` fails |
+
+**What ties a close to a ticket.** The emulator records one only when the read
+awaiting *that* ticket's answer ended because the node closed the connection,
+and keeps the node's own code and reason with it. A close that merely landed
+in that window -- an assurance refused on the same connection, say -- would
+say so in its reason, which is why the row prints the reason rather than
+asserting the link silently. `SimFault::ClosesOnBadTicket` poses the defect
+in polkajam's own shape, and the proxy sim test holds both ends: the honest
+node passes the row, the posing node fails it.
+
+**One thing it already cost.** At a seed where the closure landed early,
+the unknown-epoch probe -- deliberately scheduled last in the window, so an
+eager closer would not take out the honest deliveries before it -- never
+reached the node, and `n2_unknown_epoch_reset` reported itself unexercised
+rather than failing. The protection was written for exactly this and is now
+one closure short of holding.
+
+**What the row found on its first live run** (`sessions/row45-seed3`, seed 3,
+GP 0.8.1): a fifth hard failing row beside the four that reproduce, and one
+thing the write-up above did not anticipate.
+
+```
+the connection carrying the ticket delivered for slot 10063646 (it names an
+epoch that has already closed) went away under it: the NUT closed it with
+"Bad ticket: current node is not the proxy for the ticket" (code 257)
+```
+
+The delivery outstanding when the connection died was the **stale-epoch**
+fault. The node's own reason names the **wrong-proxy** one, an earlier fault
+on the same connection. So the close did not answer the ticket it took down
+-- which is the harm stated twice over. The ticket that paid for the close is
+not the ticket the node objected to, and the node had no quarrel with it at
+the moment it lost it. The row is written to say only what it saw, and to
+print the node's reason beside it, because the gap between the two is the
+finding.
+
+It reports nothing on GP 0.8.0, where no session in 89 saw such a close.
+
+## 46. A posed connection close read as a polite finish, because the mock ended nothing — CLOSED 2026-12-01
+
+**Status:** closed, harness defect, found 2026-12-01 while giving §45 a row.
+
+`m2-sim` grades the harness against a simulated node over the mock transport,
+and the new `SimFault::ClosesOnBadTicket` poses exactly the behaviour §45
+found: answer a bad ticket by closing the whole connection. The sim posed it,
+the row passed anyway, and nothing in the run said why.
+
+The mock's `close` took the peer's channel -- which refuses *later* streams
+and wakes a pending `accept_bi` -- and stopped there. A stream already open
+was untouched. So what the harness saw on that stream was whatever happened
+to it next, and what happened next was the handler returning: dropping its
+send half, which the mock reads as a clean end because for a live stream it
+is one. The emulator's ticket sender, parked waiting for the node's answer,
+was handed a polite FIN. A node that had ended the connection looked exactly
+like a node that had accepted the ticket.
+
+Over QUIC a close ends every stream under it, and a stream whose connection
+is gone cannot finish cleanly afterwards. The mock's own comment claimed the
+first half -- *"as a closed QUIC connection wakes every stream waiting on
+it"* -- about a line that woke only the accept. Both halves are now true:
+both ends share the list of pipes opened on the connection, a close marks
+them lost and wakes their readers, which `read` reports as
+`ReadError::ConnectionLost`; and `finish`, along with the drop that stands in
+for it, declines to set the FIN once the connection is lost. Ordering is the
+whole of the second half -- bytes and a FIN written *before* the close still
+reach the reader first, because they really did reach the peer.
+
+**What this cost.** Nothing in a live run -- the real transport always
+reported the close, which is how §45 was found at all. It cost the *test* of
+§45's row: the one configuration written to make the row fail could not make
+it fail, and read as a passing node. A posed fault that cannot be observed is
+a control that silently proves nothing, which is the shape of §42.
+
+**The class.** The mock is a stand-in for a transport, and a stand-in that is
+missing the behaviour a row is about will report the row green. Of the three
+answers a node can give a stream -- bytes, a reset, the connection going away
+-- the mock could produce only the first two, and the third was the one under
+test.

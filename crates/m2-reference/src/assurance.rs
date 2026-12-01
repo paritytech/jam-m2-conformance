@@ -166,9 +166,16 @@ fn statement_of(assurance: &Assurance) -> AvailabilityStatement {
 /// No checking here. [`check_assurance`] is the check, and keeping the two
 /// apart is what lets a simulated node pool an assurance it should have
 /// refused.
+/// The anchor is **not** carried. GP 0.8.1 took it off the extrinsic item,
+/// because an assurances extrinsic is only valid anchored at the block's
+/// parent, so every item in one shares the block's own anchor and a copy
+/// per item was a copy to disagree. A caller that pools across anchors --
+/// the simulated node carrying what it refused -- keeps the anchor beside
+/// the assurance, and [`AvailabilityAssurance::statement`] takes it back
+/// when the statement is needed.
 pub fn as_received(assurance: &Assurance, index: u16) -> AvailabilityAssurance {
     AvailabilityAssurance {
-        statement: statement_of(assurance),
+        bitfield: statement_of(assurance).bitfield,
         signature: ValSignature {
             val_index: index,
             signature: ed25519::Signature(assurance.signature.into()),
@@ -331,19 +338,19 @@ mod tests {
         let wire = sign_assurance(3, anchor, &(0..cores).collect::<Vec<_>>());
         let received = as_received(&wire, 3);
         assert_eq!(received.signature.val_index, 3);
-        assert_eq!(received.statement.anchor.0, anchor);
+        assert_eq!(received.statement(HeaderHash(anchor)).anchor.0, anchor);
         let public = SecretKeyset::trivial(3).ed25519.public();
         assert!(
             public
                 .verify(
-                    &ed25519::Message::Assurance(received.statement.hash()),
+                    &ed25519::Message::Assurance(received.statement(HeaderHash(anchor)).hash(),),
                     &received.signature.signature,
                 )
                 .is_ok(),
             "the statement the engine rebuilds must be the one that was signed"
         );
         assert_eq!(
-            jam_types::Encode::encode(&received.statement.bitfield),
+            jam_types::Encode::encode(&received.bitfield),
             wire.bitfield,
             "and its bitfield must be the bytes the wire carried"
         );

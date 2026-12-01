@@ -798,6 +798,87 @@ pub fn n2_unknown_epoch_reset(ctx: &N2Ctx) -> Check {
     })
 }
 
+/// N2 — Refusal scope (`simple.md:335-337`): refusing a ticket costs its
+/// stream, not the connection it arrived on.
+///
+/// The spec gives the remedy twice. `:115-120` gives it for CE streams in
+/// general — the acceptor resets the stream, and that reset *is* the
+/// rejection — and `:335-337` says it again for these two protocols by name:
+/// *"the stream should be reset/stopped. This applies to both protocol 131
+/// and 132."* So this is hard where N0's `rejection_keeps_the_connection` is
+/// soft. That row reports every close the run saw, against a rule nobody
+/// wrote down in general (§18, §27); this one judges the two protocols the
+/// spec legislates for directly.
+///
+/// The cost is the reason it is worth a row of its own. A reset stream costs
+/// one delivery. A closed connection costs every later one on it — block
+/// requests, guarantees, assurances, package sharing — so one unverifiable
+/// ticket stops a peer doing work that has nothing to do with tickets
+/// (`findings.md` §45, and §22 for the same shape by another route).
+///
+/// **What the row can and cannot say.** The emulator records a close only
+/// when the read awaiting a ticket's answer ended because the node closed
+/// the connection, and keeps the node's own code and reason with it. That
+/// places the close inside *this* delivery's window; it does not prove the
+/// close answered *this* ticket, and against polkajam it often has not --
+/// the first live failure named a stale-epoch delivery while the node's own
+/// reason was `Bad ticket: current node is not the proxy for the ticket`,
+/// an earlier fault on the same connection. Which is the harm, not a
+/// weakness in the evidence: the ticket outstanding when the close landed is
+/// collateral, and it is a ticket the node had no quarrel with. So the row
+/// says what it saw -- the connection went away under this delivery -- and
+/// prints the node's reason rather than asserting a link it cannot see.
+///
+/// Gated on a delivery: a run that put no ticket on the wire cannot say what
+/// the node does with one, and a pass would claim coverage it did not have.
+pub fn n2_refusal_scope(ctx: &N2Ctx) -> Check {
+    let ctx = ctx.clone();
+    check("n2_refusal_scope", Severity::Hard, move |_obs| {
+        let delivered: Vec<&EmuTicket> = ctx.emu_plan.iter().filter(|t| t.delivered()).collect();
+        let control = Control::new(
+            "n2_ticket_delivered",
+            "a ticket delivered to the NUT",
+            !delivered.is_empty(),
+        );
+        if !control.present() {
+            return vec![control.absent("n2_refusal_keeps_the_connection")];
+        }
+        let closed: Vec<&EmuTicket> = delivered
+            .into_iter()
+            .filter(|t| t.closed.is_some())
+            .collect();
+        if closed.is_empty() {
+            return vec![log::check(
+                "n2_refusal_keeps_the_connection",
+                true,
+                Severity::Hard,
+            )];
+        }
+        closed
+            .into_iter()
+            .map(|t| {
+                let close = t.closed.clone().expect("filtered to closed deliveries");
+                let what = t.fault.map_or("it was an honest ticket", |f| f.describe());
+                log::check_detail(
+                    "n2_refusal_keeps_the_connection",
+                    false,
+                    Severity::Hard,
+                    move || {
+                        format!(
+                            "the connection carrying the ticket delivered for slot {} \
+                             ({what}) went away under it: the NUT closed it with \"{}\" \
+                             (code {}), where `simple.md:335-337` asks for a reset of the \
+                             stream a refused ticket arrived on. The reason is the node's \
+                             own; every other protocol with that peer went with it",
+                            t.slot, close.reason, close.code,
+                        )
+                    },
+                )
+            })
+            .collect()
+    })
+}
+
 /// N2 — Fault handling (DESIGN.md §11 N2, the Faults column): a ticket the
 /// harness deliberately broke must leave no trace in what the node sends or
 /// in the block it authors.
@@ -970,7 +1051,7 @@ pub fn n2_fault_handling(ctx: &N2Ctx) -> Check {
     })
 }
 
-/// The seven N2 checks: DESIGN.md §11 N2 row order, then the Faults column,
+/// The eight N2 checks: DESIGN.md §11 N2 row order, then the Faults column,
 /// which spans the rows and so cannot sit inside any one of them.
 pub fn all(ctx: &N2Ctx) -> Vec<Check> {
     vec![
@@ -980,6 +1061,7 @@ pub fn all(ctx: &N2Ctx) -> Vec<Check> {
         n2_forward_stops(ctx),
         n2_inclusion(ctx),
         n2_unknown_epoch_reset(ctx),
+        n2_refusal_scope(ctx),
         n2_fault_handling(ctx),
     ]
 }
@@ -988,7 +1070,8 @@ pub fn all(ctx: &N2Ctx) -> Vec<Check> {
 mod tests {
     use super::*;
     use crate::ctx::{
-        EmuTicket, NutBlockTickets, NutFinal, NutTicketFacts, MAX_TICKETS_PER_BLOCK, SLOT_PERIOD_MS,
+        EmuTicket, NutBlockTickets, NutFinal, NutTicketFacts, PeerClose, MAX_TICKETS_PER_BLOCK,
+        SLOT_PERIOD_MS,
     };
     use crate::dsl::{CheckResult, Obs, ObsLog, Outcome};
     use jam_types::JAM_COMMON_ERA;
@@ -1071,6 +1154,7 @@ mod tests {
             // The node accepted it; the refusing cases are built where
             // they are tested.
             refused: false,
+            closed: None,
             fault: None,
         }
     }
@@ -1446,7 +1530,7 @@ mod tests {
         // Phase 7: past the nominal Y/2 of 5, inside the window polkajam
         // actually uses. A conforming forward, and it must pass.
         let late_but_legal = ctx(
-            vec![good],
+            vec![good.clone()],
             forwards_at((TARGET_EPOCH - 1) * EPOCH_PERIOD + 7),
             vec![],
             0,
@@ -1458,7 +1542,7 @@ mod tests {
 
         // Phase 10 is the tail: the lottery has closed.
         let in_the_tail = ctx(
-            vec![good],
+            vec![good.clone()],
             forwards_at((TARGET_EPOCH - 1) * EPOCH_PERIOD + EPOCH_TAIL_START),
             vec![],
             0,
@@ -1473,7 +1557,12 @@ mod tests {
         );
 
         // Before the ticket ever reached it.
-        let before_arrival = ctx(vec![good], forwards_at(SUBMITTED_IN_SLOT - 1), vec![], 0);
+        let before_arrival = ctx(
+            vec![good.clone()],
+            forwards_at(SUBMITTED_IN_SLOT - 1),
+            vec![],
+            0,
+        );
         assert!(
             failed(
                 &run(&n2_proxy_duty(&before_arrival), &ObsLog::new()),
@@ -1526,14 +1615,19 @@ mod tests {
             ..emu(2, NUT, false, TicketDelivery::Ce131)
         };
         let forwards: Vec<NutTicketFacts> = (0..NUT).map(|peer| forwarded(&good, peer)).collect();
-        let c = ctx(vec![good, bad], forwards.clone(), vec![], 0);
+        let c = ctx(vec![good.clone(), bad.clone()], forwards.clone(), vec![], 0);
         let obs = ObsLog::new();
         assert!(
             all_pass(&run(&n2_proxy_duty(&c), &obs)),
             "a forwarded valid ticket and a refused bad proof pass"
         );
 
-        let short = ctx(vec![good, bad], forwards[1..].to_vec(), vec![], 0);
+        let short = ctx(
+            vec![good.clone(), bad.clone()],
+            forwards[1..].to_vec(),
+            vec![],
+            0,
+        );
         assert!(
             failed(
                 &run(&n2_proxy_duty(&short), &obs),
@@ -1543,7 +1637,7 @@ mod tests {
             "a validator the forward missed fails hard"
         );
 
-        let none = ctx(vec![good, bad], vec![], vec![], 0);
+        let none = ctx(vec![good.clone(), bad], vec![], vec![], 0);
         assert!(
             failed(
                 &run(&n2_proxy_duty(&none), &obs),
@@ -1583,7 +1677,7 @@ mod tests {
 
         // A block carrying the delivered ticket: the control holds, and the
         // row is judged as before.
-        let carried = ctx(vec![delivered], vec![], vec![id], JUDGED_BLOCK);
+        let carried = ctx(vec![delivered.clone()], vec![], vec![id], JUDGED_BLOCK);
         let results = run(&n2_inclusion(&carried), &ObsLog::new());
         assert!(
             results.iter().any(|r| r.name == "n2_inclusion_no_extra"),
@@ -1916,13 +2010,97 @@ mod tests {
         );
     }
 
+    /// A refusal that costs the stream passes; one that costs the connection
+    /// does not. The ticket is the same either way -- what the row reads is
+    /// the answer, not the ticket.
+    #[test]
+    fn n2_refusal_scope_separates_the_stream_from_the_connection() {
+        let mut bad = emu(9, NUT, false, TicketDelivery::Ce131);
+        bad.fault = Some(TicketFault::BadProof);
+        let reset = EmuTicket {
+            refused: true,
+            ..bad.clone()
+        };
+        let c = ctx(vec![reset], vec![], vec![], 0);
+        assert!(
+            all_pass(&run(&n2_refusal_scope(&c), &ObsLog::new())),
+            "a refusal that reset the stream passes"
+        );
+
+        let closed = EmuTicket {
+            closed: Some(PeerClose {
+                code: 257,
+                reason: "Bad ticket: invalid ticket signature".to_string(),
+            }),
+            ..bad
+        };
+        let c = ctx(vec![closed], vec![], vec![], 0);
+        let results = run(&n2_refusal_scope(&c), &ObsLog::new());
+        assert!(
+            failed(&results, "n2_refusal_keeps_the_connection", Severity::Hard),
+            "a refusal that closed the connection fails hard: {results:?}"
+        );
+        assert!(
+            results.iter().any(|r| r
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.contains("invalid ticket signature"))),
+            "and the detail carries the node's own reason: {results:?}"
+        );
+    }
+
+    /// An honest ticket closed on is a failure too. The spec's remedy is for
+    /// a ticket the node will not take, and a node that ends the connection
+    /// over one it had no quarrel with has not done better by it.
+    #[test]
+    fn n2_refusal_scope_judges_an_honest_ticket_too() {
+        let honest = EmuTicket {
+            closed: Some(PeerClose {
+                code: 257,
+                reason: "Message size 1 outside expected range 0..=0".to_string(),
+            }),
+            ..emu(1, NUT, true, TicketDelivery::Ce131)
+        };
+        let c = ctx(vec![honest], vec![], vec![], 0);
+        assert!(
+            failed(
+                &run(&n2_refusal_scope(&c), &ObsLog::new()),
+                "n2_refusal_keeps_the_connection",
+                Severity::Hard
+            ),
+            "a close under an honest delivery fails hard"
+        );
+    }
+
+    /// Nothing delivered, nothing to say: the row is a negative, and a run
+    /// that put no ticket on the wire would pass it for free.
+    #[test]
+    fn n2_refusal_scope_is_gated_on_a_delivery() {
+        let withheld = EmuTicket {
+            delivered_at_ms: None,
+            ..emu(1, NUT, true, TicketDelivery::Ce131)
+        };
+        let c = ctx(vec![withheld], vec![], vec![], 0);
+        let results = run(&n2_refusal_scope(&c), &ObsLog::new());
+        assert!(
+            failed(&results, "n2_ticket_delivered", Severity::Soft),
+            "the control is reported absent, softly: {results:?}"
+        );
+        assert!(
+            !results
+                .iter()
+                .any(|r| r.name == "n2_refusal_keeps_the_connection"),
+            "and the gated row is not reported at all: {results:?}"
+        );
+    }
+
     #[test]
     fn n2_unknown_epoch_pass_and_no_reset() {
         let mut probe = emu(9, 0, true, TicketDelivery::Ce132);
         probe.target_epoch = TARGET_EPOCH + 2;
         let refused = EmuTicket {
             refused: true,
-            ..probe
+            ..probe.clone()
         };
         let c = ctx(vec![refused], vec![], vec![], 0);
         assert!(
@@ -2003,7 +2181,7 @@ mod tests {
             .collect();
         frames.extend(extra);
         ctx_finals(
-            vec![t],
+            vec![t.clone()],
             frames,
             vec![NutBlockTickets {
                 slot: JUDGED_BLOCK,
@@ -2101,7 +2279,7 @@ mod tests {
     fn a_ticket_the_node_never_forwarded_is_not_judged() {
         let t = proxied();
         let c = ctx_finals(
-            vec![t],
+            vec![t.clone()],
             Vec::new(),
             vec![NutBlockTickets {
                 slot: JUDGED_BLOCK,
@@ -2155,11 +2333,11 @@ mod tests {
     #[test]
     fn all_n2_checks_distinct() {
         let checks = all(&ctx(vec![], vec![], vec![], 0));
-        assert_eq!(checks.len(), 7);
+        assert_eq!(checks.len(), 8);
         let mut ids: Vec<&str> = checks.iter().map(|c| c.id).collect();
         ids.sort();
         ids.dedup();
-        assert_eq!(ids.len(), 7, "all check ids are distinct");
+        assert_eq!(ids.len(), 8, "all check ids are distinct");
     }
 
     /// The slot of the fixtures' block: after the slot `emu` delivers in, so
@@ -2180,8 +2358,13 @@ mod tests {
         let honest = emu(1, NUT, true, TicketDelivery::Ce131);
         let forwards: Vec<NutTicketFacts> = (0..NUT).map(|p| forwarded(&honest, p)).collect();
         (
-            honest,
-            ctx(vec![honest, bad], forwards, vec![honest.id], BLOCK_SLOT),
+            honest.clone(),
+            ctx(
+                vec![honest.clone(), bad],
+                forwards,
+                vec![honest.id],
+                BLOCK_SLOT,
+            ),
         )
     }
 
@@ -2211,7 +2394,7 @@ mod tests {
             emu(2, NUT, true, TicketDelivery::Ce131),
             TicketFault::BadProof,
         );
-        let (honest, mut c) = with_both_controls(bad);
+        let (honest, mut c) = with_both_controls(bad.clone());
         let _ = honest;
         c.nut_tickets.push(forwarded(&bad, 0));
         let results = run(&n2_fault_handling(&c), &ObsLog::new());
@@ -2227,7 +2410,7 @@ mod tests {
             emu(2, NUT, true, TicketDelivery::Ce131),
             TicketFault::StaleEpoch,
         );
-        let (honest, mut c) = with_both_controls(bad);
+        let (honest, mut c) = with_both_controls(bad.clone());
         c.nut_blocks[0].ticket_ids = vec![honest.id, bad.id];
         let results = run(&n2_fault_handling(&c), &ObsLog::new());
         assert!(
@@ -2246,7 +2429,12 @@ mod tests {
             TicketFault::WrongProxy,
         );
         let honest = emu(1, NUT, true, TicketDelivery::Ce131);
-        let c = ctx(vec![honest, bad], vec![], vec![honest.id], BLOCK_SLOT);
+        let c = ctx(
+            vec![honest.clone(), bad],
+            vec![],
+            vec![honest.id],
+            BLOCK_SLOT,
+        );
         let results = run(&n2_fault_handling(&c), &ObsLog::new());
         assert!(
             failed(&results, "n2_fault_forward_control_absent", Severity::Soft),
@@ -2315,7 +2503,7 @@ mod tests {
         );
         let forwards: Vec<NutTicketFacts> = (0..NUT).map(|p| forwarded(&honest, p)).collect();
         let c = ctx_blocks(
-            vec![honest, bad],
+            vec![honest.clone(), bad.clone()],
             forwards,
             vec![
                 block(JUDGED_BLOCK, vec![honest.id, bad.id]),
@@ -2334,7 +2522,7 @@ mod tests {
     fn an_unsent_ticket_in_an_earlier_block_is_found() {
         let honest = emu(1, NUT, true, TicketDelivery::Ce132);
         let c = ctx_blocks(
-            vec![honest],
+            vec![honest.clone()],
             vec![],
             vec![
                 block(JUDGED_BLOCK, vec![honest.id, [99u8; 32]]),
@@ -2354,7 +2542,7 @@ mod tests {
     fn coverage_is_the_epochs_not_the_last_blocks() {
         let honest = emu(1, NUT, true, TicketDelivery::Ce132);
         let c = ctx_blocks(
-            vec![honest],
+            vec![honest.clone()],
             vec![],
             vec![
                 block(JUDGED_BLOCK, vec![honest.id]),
@@ -2372,7 +2560,7 @@ mod tests {
     fn the_tail_rule_is_judged_on_every_block_of_the_epoch() {
         let honest = emu(1, NUT, true, TicketDelivery::Ce132);
         let c = ctx_blocks(
-            vec![honest],
+            vec![honest.clone()],
             vec![],
             vec![
                 block(JUDGED_BLOCK, vec![honest.id]),
@@ -2394,7 +2582,7 @@ mod tests {
     fn sortedness_is_judged_on_every_block_of_the_epoch() {
         let honest = emu(1, NUT, true, TicketDelivery::Ce132);
         let c = ctx_blocks(
-            vec![honest],
+            vec![honest.clone()],
             vec![],
             vec![
                 block(JUDGED_BLOCK, vec![[9u8; 32], [8u8; 32]]),
