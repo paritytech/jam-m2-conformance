@@ -87,32 +87,35 @@ report (`sessions/<id>/report/{report.md,findings.json}`, `traces/jamnp.{bin,jso
 `M2-status.md` records the milestone evidence in full, and how to point the suite at a
 third-party node.
 
-Latest run, `sessions/flood-row-1` (2026-11-27), all seven lanes over a 300 s window:
-**640 rows — 410 hard passes, 40 soft passes, 4 hard findings.** None of the four is the
-harness's:
+Latest run, `sessions/row45-seed3` (2026-12-01, polkajam `1e11eedfc`, GP 0.8.1), all
+seven lanes over a 300 s window: **617 rows — 414 hard passes, 40 soft passes, 5 hard
+findings.** None of the five is the harness's:
 
 | row | what it is |
 |---|---|
 | `ce129_boundary_parent_before_child` | a node defect, standing since the first N0 runs |
 | `n2_unknown_epoch_reset_observed` | a node defect: the ticket is rejected, the stream is not reset |
+| `n2_refusal_keeps_the_connection` | `findings.md` §45 — new with GP 0.8.1: a ticket the node will not take costs the whole connection, where `simple.md:335-337` asks for the stream. In this run the connection went down over a wrong-proxy ticket while a stale-epoch one was in flight, so the delivery that paid for it is not the one the node objected to |
 | `n3_ce146_oversized_refused` | `findings.md` §4 — the node applies the work-package size cap on CE 133 and not on CE 146. polkajam confirmed this a bug 2026-11-25: it should reject oversized packages on both |
-| `n4_ce141_invalid_assurance_cost_a_block` | `findings.md` §22 — one false assurance from one peer cost the node slot 10007820 outright. Fixed upstream in polkajam [#1420](https://github.com/paritytech/polkajam/pull/1420), which this run's pin predates |
+| `n4_ce141_invalid_assurance_cost_a_block` | `findings.md` §22 — one false assurance from one peer cost the node a slot outright. Fixed upstream in polkajam [#1420](https://github.com/paritytech/polkajam/pull/1420), which this run's pin predates |
 
-Rows per lane: N0 44, N1 67, N2 139, N3 74, N4 296, N6 5, N7 15.
+Rows per lane: N0 44, N1 66, N2 155, N3 93, N4 239, N6 5, N7 15.
 
-The fourth finding is not a new defect: it is §22, which the previous run's window
-happened not to catch. `n7_flood_authors` read SOFT PASS here — its first live
-reading, and the run that showed it had to give a §22-explained lost slot back to
-N4's row rather than blame the flood for it (`findings.md` §42).
+Four of the five are standing findings that reproduce at this seed on both pins; the
+fifth, `n2_refusal_keeps_the_connection`, is the GP 0.8.1 behaviour and the row is new
+with it. `n7_flood_authors` reads SOFT PASS, and the run that first showed it had to
+give a §22-explained lost slot back to N4's row rather than blame the flood for it
+(`findings.md` §42).
 
-**The 182 soft rows are mostly one thing.** 127 are
+**The 156 soft rows are mostly one thing.** 103 are
 `n4_ce141_inclusion_not_exercised` — a control the run did not reach, which
-reports itself rather than crediting the node — and 25 are
-`n4_ce141_sent_before_the_slot`. 16 are `rejection_keeps_the_connection`,
-which is `findings.md` §30 seen passively; N7 now provokes the same
-behaviour deliberately and reports 6 of its own. A soft row is a report,
-not a verdict, and an `_not_exercised` row is neither: it is the harness
-declining to grade something it did not exercise.
+reports itself rather than crediting the node — and 20 are
+`n4_ce141_sent_before_the_slot`. 17 are `rejection_keeps_the_connection`,
+which is `findings.md` §30 seen passively, and the soft report of what
+`n2_refusal_keeps_the_connection` now judges hard inside the ticket lane;
+N7 provokes the same behaviour deliberately and reports 3 of its own. A soft
+row is a report, not a verdict, and an `_not_exercised` row is neither: it is
+the harness declining to grade something it did not exercise.
 
 N7's restart row correctly reports itself unexercised here — the
 kill-and-restart only runs when N7 is the only lane selected.
@@ -146,17 +149,21 @@ recent run at 581 rows over 300 s.
   seal, prior and posterior state roots. No hard findings in the latest runs.
 - **N2 Safrole tickets**: the node accepts the emulator's tickets, runs its own lottery and
   distributes to proxies; proofs, target epochs, attempt ranges, per-epoch caps, proxy
-  routing, inclusion and the six deliberately-broken tickets are all graded. One hard
-  finding: a ticket for an epoch past the node's horizon is rejected but the stream is not
-  reset (`n2_unknown_epoch_reset_observed`). The proxy-forwarding duty
+  routing, inclusion and the six deliberately-broken tickets are all graded. Two hard
+  findings. A ticket for an epoch past the node's horizon is rejected but the stream is not
+  reset (`n2_unknown_epoch_reset_observed`); and a ticket the node will not take costs the
+  whole connection rather than its own stream (`n2_refusal_keeps_the_connection`, §45) --
+  the two together are the lane asking what the node does with a bad ticket and then what
+  the refusal cost. The proxy-forwarding duty
   (`n2_proxy_duty_forwarded`) passes — four times in `unitB-9`. Two soft rows there:
   the node refuses a bad-proof ticket (`invalid ticket signature` in its own log) without
   resetting the stream either, which is the same defect in a second place
   (`n2_proxy_duty_bad_proof_ignored`); and the stopping rule
   (`n2_forward_stops_at_finality`) reports itself unexercised, because polkajam sends each
-  ticket to each peer exactly once and so never had a forward to stop. A second hard row,
-  `n2_self_proxy_ce132_all_peers`, has failed in recent runs with one ticket short of one
-  peer; it is in the table above and not yet written up.
+  ticket to each peer exactly once and so never had a forward to stop.
+  `n2_self_proxy_ce132_all_peers` failed in earlier runs with one ticket short of one
+  peer -- the peer whose connection the node had closed over an assurance (§29, §30) --
+  and passes every block in the latest run.
 - **N3 guaranteeing**: the node takes the harness's work packages over CE 133 and CE 146,
   shares each with both co-guarantors over CE 134 with the right segments-root mappings,
   and distributes a correctly-signed report over CE 135 that it then includes. Four
@@ -277,6 +284,19 @@ grades it are the same build:
 ```sh
 ./scripts/prepare-nut.sh        # third_party/bin/{polkajam,m2-oracle}
 export PATH="$PWD/third_party/bin:$PATH"
+```
+
+Being outside the workspace also means `cargo check --workspace` does not
+compile it. On a re-pin, check the seventh crate by hand before trusting a
+green workspace, or the first sign that the oracle's source no longer builds
+is `prepare-nut.sh` failing partway through a ten-minute node build --
+surfacing as tests failing against an oracle binary still built from the old
+pin, which reads like the re-pin broke the thing those tests cover
+(`findings.md` §44):
+
+```sh
+cargo check --workspace --all-targets
+cargo check --manifest-path oracle/Cargo.toml
 ```
 
 Two trees also mean two lockfiles, and both ask for `jam-codec` -- the codec
@@ -417,8 +437,8 @@ what polkajam PR
 block.
 
 **The pin is on upstream main.** `Cargo.toml` and `oracle/Cargo.toml` point
-at polkajam `d92cadd30`, which exports three things the harness cannot do
-without.
+at polkajam `1e11eedfc` (`polkajam 0.2.0`, GP 0.8.1), which exports three
+things the harness cannot do without.
 `hazmat::merkle` is what checks and builds a CE 137 justification —
 `merkle_root` to check one, `merkle_proofs` and `pack_erasure_tree_entry` to
 build one, which is what lets a simulated node serve shards at all — and
@@ -430,7 +450,15 @@ the CE 141 inclusion rows cannot be shown to fail. See `findings.md` §9,
 
 Those exports reached main as polkajam#1401, squash-merged to `d92cadd30`
 (2026-11-18), and the pin moved there on 2026-11-19 — so the harness no
-longer depends on an unmerged branch. Because it was a squash, the old pin
+longer depends on an unmerged branch. It moved on again on 2026-11-30, to
+`1e11eedfc` (GP 0.8.1, polkajam#1259), three commits further along the same
+main. That bump cost three ports and one test fixture: `ring_vrf::RingContext`
+is gone, split into free `ring_vrf::prover`/`commitment` functions and a
+`RingCommitment::verifier` method; `AvailabilityAssurance` no longer carries
+its anchor, because an assurances extrinsic is only valid anchored at the
+block's parent and the item had no use for its own copy; and the new ring-VRF
+outputs reroll every ticket id, which broke a test that had chosen an index
+and an epoch where the node proxied its own tickets (`findings.md` §43, §44). Because it was a squash, the old pin
 `b1ea8aca4` is not an ancestor of main and the move was to a different
 commit rather than a fast-forward. Two other commits came with it: #1382
 threads a chaos controller through the CE 133/134/146 receive path (gated

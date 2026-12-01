@@ -94,6 +94,11 @@ pub enum SimFault {
     /// Accept a ticket whose ring proof does not verify, instead of refusing
     /// it by resetting the stream it arrived on.
     AcceptsBadProof,
+    /// Answer a ticket it will not take by closing the whole connection,
+    /// where `simple.md:335-337` names the remedy for CE 131/132 outright:
+    /// the stream is reset, and the connection carries on. What polkajam
+    /// does on GP 0.8.1, in its own words and code (`findings.md` §45).
+    ClosesOnBadTicket,
     /// Answer an assurance it will not pool by closing the whole connection,
     /// where refusing costs the stream it arrived on and nothing else
     /// (`simple.md:115-120`). Every other protocol with that validator goes
@@ -465,7 +470,13 @@ pub struct SimNode {
     sharing_peers: Mutex<Vec<u16>>,
     /// Assurances this node checked and refused, kept for the one fault
     /// that carries them anyway.
-    refused_assurances: Mutex<Vec<jam_std_common::AvailabilityAssurance>>,
+    ///
+    /// Paired with the anchor each was sent against. GP 0.8.1 took the
+    /// anchor off the extrinsic item -- an assurances extrinsic is only
+    /// valid anchored at the block's parent, so the item had no use for its
+    /// own copy -- and this pool spans anchors by construction, so it has
+    /// to keep what the item no longer does.
+    refused_assurances: Mutex<Vec<(HeaderHash, jam_std_common::AvailabilityAssurance)>>,
     /// Cores this node believes carry a report pending availability.
     ///
     /// Empty unless a test says otherwise, which is the truthful answer for
@@ -826,8 +837,8 @@ impl SimNode {
             .lock()
             .expect("sim refused assurances")
             .iter()
-            .filter(|a| a.statement.anchor == parent)
-            .cloned()
+            .filter(|(anchor, _)| *anchor == parent)
+            .map(|(_, a)| a.clone())
             .collect();
         if refused.is_empty() {
             return block;
@@ -1153,7 +1164,10 @@ impl SimNode {
             UP => self.serve_up0(&mut send, &mut reader, &content).await,
             CE128 => self.serve_ce128(&mut send, &content).await,
             CE129 => self.serve_ce129(&mut send, &content).await,
-            CE131 | CE132 => self.receive_ticket(&mut send, kind, &content).await,
+            CE131 | CE132 => {
+                self.receive_ticket(&connection, &mut send, kind, &content)
+                    .await
+            }
             CE137 | CE138 => self.serve_bundle_shard(&mut send, kind, &content).await,
             CE139 | CE140 => self.serve_segment_shards(&mut send, kind, &content).await,
             CE148 => self.serve_segments(&mut send, &content).await,
@@ -1660,7 +1674,7 @@ impl SimNode {
             self.refused_assurances
                 .lock()
                 .expect("sim refused assurances")
-                .push(received);
+                .push((assurance.anchor, received));
         }
     }
 
@@ -2055,11 +2069,34 @@ impl SimNode {
         )
     }
 
+    /// Refuse a ticket: a reset of the stream it arrived on, which is what
+    /// `simple.md:335-337` asks for and what every honest configuration of
+    /// this node does.
+    ///
+    /// [`SimFault::ClosesOnBadTicket`] poses the other answer, in polkajam's
+    /// own shape: an application close of the whole connection, code 257,
+    /// reason `Bad ticket: <why>`. The reason is carried because it is what
+    /// tells a close answering *this* ticket from one that happened to land
+    /// while the ticket was outstanding.
+    fn refuse_ticket(&self, connection: &Conn, send: &mut SendHalf, reason: &str) {
+        if self.fault == SimFault::ClosesOnBadTicket {
+            connection.close(257, &format!("Bad ticket: {reason}"));
+            return;
+        }
+        send.reset(TICKET_REFUSED_CODE);
+    }
+
     /// Take delivery of a ticket, refusing what it cannot act on by resetting
     /// the stream (`simple.md:335-337`) and forwarding what it proxies.
-    async fn receive_ticket(self: &Arc<Self>, send: &mut SendHalf, kind: u8, content: &[u8]) {
+    async fn receive_ticket(
+        self: &Arc<Self>,
+        connection: &Conn,
+        send: &mut SendHalf,
+        kind: u8,
+        content: &[u8],
+    ) {
         let Ok(distribution) = TicketDistribution::decode(&mut &content[..]) else {
-            send.reset(TICKET_REFUSED_CODE);
+            self.refuse_ticket(connection, send, "invalid message");
             return;
         };
         // Exactly the next epoch: a later one has entropy nobody holds yet, an
@@ -2068,7 +2105,7 @@ impl SimNode {
         let period = jam_types::epoch_period();
         let next_epoch = m2_reference::chain::wall_clock_slot() / period + 1;
         if distribution.epoch_index != next_epoch && self.fault != SimFault::AcceptsUnknownEpoch {
-            send.reset(TICKET_REFUSED_CODE);
+            self.refuse_ticket(connection, send, "bad ticket epoch value");
             return;
         }
         // At or above the per-validator cap there is no lawful attempt index,
@@ -2077,7 +2114,7 @@ impl SimNode {
         if distribution.ticket.attempt
             >= jam_types::tickets_per_validator(jam_types::max_val_count())
         {
-            send.reset(TICKET_REFUSED_CODE);
+            self.refuse_ticket(connection, send, "bad ticket attempt value");
             return;
         }
         let verifies = self
@@ -2092,7 +2129,7 @@ impl SimNode {
             })
             .unwrap_or(false);
         if !verifies && self.fault != SimFault::AcceptsBadProof {
-            send.reset(TICKET_REFUSED_CODE);
+            self.refuse_ticket(connection, send, "invalid ticket signature");
             return;
         }
         // A CE 131 arrival is a ticket sent to this node *as proxy*, so one
@@ -2102,7 +2139,11 @@ impl SimNode {
         let id = ticket_id(&distribution.ticket.proof);
         let proxies_here = proxy_index(&id, usize::from(jam_types::max_val_count())) == self.index;
         if kind == CE131 && !proxies_here {
-            send.reset(TICKET_REFUSED_CODE);
+            self.refuse_ticket(
+                connection,
+                send,
+                "current node is not the proxy for the ticket",
+            );
             return;
         }
         send.finish();

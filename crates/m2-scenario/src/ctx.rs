@@ -58,6 +58,21 @@ pub struct ImportFact {
     pub error: Option<String>,
 }
 
+/// A peer's own close of a whole connection, as it reported it.
+///
+/// Kept because the difference between refusing a message and ending the
+/// connection it arrived on is one the harness has to be able to state:
+/// `simple.md:115-120` gives the stream reset as the way to reject, and
+/// `:335-337` says so again for CE 131/132 by name. A close carries the
+/// node's own code and reason, which is the only account of *why* it went
+/// past the stream -- and the only thing that tells a close answering this
+/// ticket from one that happened to land while the ticket was outstanding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerClose {
+    pub code: u64,
+    pub reason: String,
+}
+
 /// A ticket the runner delivered to the NUT over the wire.
 ///
 /// `delivered_at_ms` is wall-clock milliseconds since the Unix epoch, the same
@@ -96,6 +111,15 @@ pub struct DeliveredTicket {
     /// ticket's epoch to the plan's -- an inference that holds only while the
     /// unknown-epoch probe is the single ticket the node is meant to reject.
     pub refused: bool,
+    /// The NUT's close of the whole connection, read on this ticket's own
+    /// stream, or `None` if the connection outlived the delivery.
+    ///
+    /// A third answer, beside the reset that refuses the ticket and the clean
+    /// finish that does not: the node ends the connection, which costs every
+    /// other protocol riding it (`findings.md` §45). Recorded here rather
+    /// than inferred from the run's connection ends, because only the sender
+    /// knows which ticket was outstanding when the close arrived.
+    pub closed: Option<PeerClose>,
 }
 
 /// Facts the N1 (block authoring) lane reads.
@@ -229,7 +253,10 @@ pub enum TicketDelivery {
 }
 
 /// An emulator-sent ticket the N2 lane expects the NUT to handle.
-#[derive(Clone, Copy, Debug)]
+///
+/// Not `Copy`: a close carries the node's own reason for it, and a fixture
+/// that wants two tickets from one now says so.
+#[derive(Clone, Debug)]
 pub struct EmuTicket {
     pub id: [u8; 32],
     pub author: u16,
@@ -264,6 +291,9 @@ pub struct EmuTicket {
     /// late ticket verifies perfectly well. Every fault but
     /// [`TicketFault::Duplicate`] is one the node must leave no trace of.
     pub fault: Option<TicketFault>,
+    /// The NUT's close of the whole connection under this delivery. See
+    /// [`DeliveredTicket::closed`]; `None` for a ticket never delivered.
+    pub closed: Option<PeerClose>,
 }
 
 impl EmuTicket {
@@ -574,6 +604,7 @@ mod tests {
                 target_epoch: 1,
                 probe: false,
                 refused: false,
+                closed: None,
             },
             DeliveredTicket {
                 plan_index: 0,
@@ -582,6 +613,7 @@ mod tests {
                 target_epoch: 1,
                 probe: false,
                 refused: false,
+                closed: None,
             },
         ];
 
@@ -614,6 +646,7 @@ mod tests {
                 target_epoch: 1,
                 probe: false,
                 refused: false,
+                closed: None,
             },
             DeliveredTicket {
                 plan_index: 0,
@@ -622,6 +655,7 @@ mod tests {
                 target_epoch: 1,
                 probe: true,
                 refused: false,
+                closed: None,
             },
         ];
 
@@ -645,6 +679,7 @@ mod tests {
             target_epoch: 1,
             probe: false,
             refused: false,
+            closed: None,
         }];
 
         assert_eq!(
@@ -721,6 +756,7 @@ mod tests {
                 target_epoch: 1,
                 probe: false,
                 refused: false,
+                closed: None,
             }],
             own_ticket_ids: Vec::new(),
             slot_period_ms: SLOT_PERIOD_MS,
@@ -754,12 +790,13 @@ mod tests {
             // The node accepted it; the refusing cases are built where
             // they are tested.
             refused: false,
+            closed: None,
             fault: None,
         };
         let n2 = N2Ctx {
             target_epoch: 3,
             epoch_start_slot: 10,
-            emu_plan: vec![emu],
+            emu_plan: vec![emu.clone()],
             nut_tickets: vec![NutTicketFacts {
                 epoch: 3,
                 ticket: jamnp_s::codec::ce131_136::Ticket {

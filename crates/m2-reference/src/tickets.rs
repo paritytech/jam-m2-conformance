@@ -571,9 +571,10 @@ pub fn ticket_id(proof: &[u8; 784]) -> [u8; 32] {
 /// Verify a ticket's ring signature against the context's validator ring.
 pub fn verify_ticket(ctx: &TicketCtx, attempt: u8, proof: &[u8; 784]) -> bool {
     let pks: Vec<bandersnatch::Public> = ctx.pks.iter().map(|p| bandersnatch::Public(*p)).collect();
-    let Ok(verifier) =
-        ring_vrf::RingContext::verifier_from_commitment(ring_vrf::RingContext::commitment(&pks))
-    else {
+    // Through the commitment rather than straight to `ring_vrf::verifier`,
+    // because the commitment is what a chain actually carries: a verifier
+    // built from the ring would check a ticket against keys no block has.
+    let Ok(verifier) = ring_vrf::commitment(&pks).verifier() else {
         return false;
     };
     let signature = ring_vrf::Signature(*proof);

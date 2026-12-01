@@ -17,14 +17,14 @@ use jamnp_s::{
     codec::ce131_136::{Ticket, TicketDistribution},
     framing::{frame, CE131, CE132},
     trace::{wall_ts, Direction as TraceDir, Trace},
-    transport::{Conn, ReadError},
+    transport::{Conn, ConnectionEnd, ReadError},
 };
 use m2_reference::tickets::{ScheduledTicket, TicketDelivery, TicketFault};
-use m2_scenario::ctx::{DeliveredTicket, TICKET_ARRIVAL_LEAD_MS};
+use m2_scenario::ctx::{DeliveredTicket, PeerClose, TICKET_ARRIVAL_LEAD_MS};
 use m2_scenario::dsl::{ObsKind, ObsLog};
 use m2_scenario::scenarios::obs::{
-    EMU_SENT_131, EMU_SENT_132, NUT_SENT_UNDECODABLE, RECV_CE131, RECV_CE132, TICKET_REFUSED,
-    TICKET_WITHHELD,
+    EMU_SENT_131, EMU_SENT_132, NUT_SENT_UNDECODABLE, RECV_CE131, RECV_CE132, TICKET_CLOSED_CONN,
+    TICKET_REFUSED, TICKET_WITHHELD,
 };
 
 use crate::emu::NO_ADVERTISED_FINAL;
@@ -149,17 +149,20 @@ pub async fn spawn_ticket_sender(
                 // epoch. The guess held only while the unknown-epoch probe
                 // was the single ticket a node was meant to reject.
                 probe: scheduled.fault.is_some_and(|f| !f.still_owed_inclusion()),
-                // Not known until the node answers, below.
+                // Neither is known until the node answers, below.
                 refused: false,
+                closed: None,
             });
             recorded.len() - 1
         };
         send.finish();
         // Await the NUT's decision: a clean FIN accepts the ticket; a stream
-        // reset rejects it (`:329-337`). Only a reset counts. A connection
-        // that died for its own reasons also fails this read, and recording
-        // that as a rejection would let a run credit the node with a refusal
-        // it never made.
+        // reset rejects it (`:329-337`). Only a reset counts as a refusal. A
+        // connection that died for its own reasons also fails this read, and
+        // recording that as a rejection would let a run credit the node with
+        // a refusal it never made -- but a connection the *node* closed under
+        // the stream is a third answer, and it is recorded as its own thing
+        // (`findings.md` §45).
         //
         // The refusal goes on the delivery it answers rather than into the
         // observation log alone. A reset carries no reason, so the log can
@@ -168,9 +171,26 @@ pub async fn spawn_ticket_sender(
         // get refused" cannot be answered by an unscoped `obs.first`. The
         // code recorded alongside is for the report and the trace.
         let mut buf = [0u8; 1024];
-        if let Err(ReadError::Reset(_)) = recv.read(&mut buf).await {
-            crate::emu::lock(&deliveries)[delivery].refused = true;
-            crate::emu::record(&obs, peer, ObsKind::Other(TICKET_REFUSED));
+        match recv.read(&mut buf).await {
+            Err(ReadError::Reset(_)) => {
+                crate::emu::lock(&deliveries)[delivery].refused = true;
+                crate::emu::record(&obs, peer, ObsKind::Other(TICKET_REFUSED));
+            }
+            // The connection went out from under the stream. That is only
+            // this node's answer to this ticket if the node is the one who
+            // ended it: an idle timeout and this side's own teardown are
+            // ends too, and neither is a refusal of anything
+            // (`findings.md` §29). The code and reason are the node's own,
+            // kept so the lane can show that the close was about the ticket
+            // rather than something else that happened to land here.
+            Err(ReadError::ConnectionLost(_)) => {
+                if let Some(ConnectionEnd::PeerClosed { code, reason }) = connection.end_reason() {
+                    crate::emu::lock(&deliveries)[delivery].closed =
+                        Some(PeerClose { code, reason });
+                    crate::emu::record(&obs, peer, ObsKind::Other(TICKET_CLOSED_CONN));
+                }
+            }
+            _ => {}
         }
     }
 }

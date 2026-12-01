@@ -204,6 +204,9 @@ async fn grade(fault: SimFault) -> Vec<(&'static str, Outcome)> {
     let rows = [
         n2::n2_proxy_duty(&ctx),
         n2::n2_unknown_epoch_reset(&ctx),
+        // The same plan carries the refusals this row reads: it asks not
+        // whether the node refused, but what the refusal cost.
+        n2::n2_refusal_scope(&ctx),
         // The forged ticket in this plan is also what the Faults column
         // judges: a node must not pass on a ticket the harness broke.
         n2::n2_fault_handling(&ctx),
@@ -286,6 +289,12 @@ async fn the_proxy_duty_checks_catch_a_node_that_mishandles_a_delivery() {
          reported {:?}",
         outcomes_of(&honest, "n2_unknown_epoch_reset_observed")
     );
+    assert!(
+        passed(&honest, "n2_refusal_keeps_the_connection"),
+        "the honest node's refusals must cost their streams and nothing else; it \
+         reported {:?}",
+        outcomes_of(&honest, "n2_refusal_keeps_the_connection")
+    );
 
     for (fault, broken) in [
         (SimFault::NeverForwards, "n2_proxy_duty_forwarded"),
@@ -295,6 +304,10 @@ async fn the_proxy_duty_checks_catch_a_node_that_mishandles_a_delivery() {
             "n2_unknown_epoch_reset_observed",
         ),
         (SimFault::ForwardsInTail, "n2_proxy_forward_after_arrival"),
+        (
+            SimFault::ClosesOnBadTicket,
+            "n2_refusal_keeps_the_connection",
+        ),
         // Accepting the forgery is also forwarding it: the node is its proxy.
         (SimFault::AcceptsBadProof, "n2_fault_not_forwarded"),
     ] {

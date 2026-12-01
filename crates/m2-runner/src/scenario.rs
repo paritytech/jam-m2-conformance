@@ -325,6 +325,7 @@ pub(crate) fn fabricated_run_ctx(
                 probe: false,
                 // A conforming node accepts every ticket owed to it.
                 refused: false,
+                closed: None,
             })
             .collect(),
         slot_period_ms: SLOT_PERIOD_MS,
@@ -355,6 +356,7 @@ pub(crate) fn fabricated_run_ctx(
         // Set per entry below: the baseline's node refuses the unknown-epoch
         // probe, as it must, and nothing else.
         refused: false,
+        closed: None,
         fault: None,
         // The baseline is a conforming run, so every planned ticket reached
         // the node on the slot it was planned for: the dry run has nothing to

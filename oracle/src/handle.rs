@@ -940,7 +940,7 @@ fn sign_for(
         // being asked for one it does not hold is the normal case.
         return Ok(Vec::new());
     }
-    let prover = ring_vrf::RingContext::prover(&keys, author as usize);
+    let prover = ring_vrf::prover(&keys, author as usize);
     let mut tickets = Vec::new();
     for &attempt in attempts {
         let message = bandersnatch::Message::TicketSeal(Entropy(entropy), attempt);
