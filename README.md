@@ -259,14 +259,18 @@ segments is an encoded `Instructions` addressed to it. It does not take
 runs out of process. Nothing from polkajam is vendored into this
 repository.
 
-Not from crates.io, though the first two are published at the same 0.1.29
-the pin carries. They are different code -- the published
-`ServiceActivityRecord` has `provided_count: u16` where the pin has `u32`,
-in a struct that derives `Encode` -- so a harness built against one and an
-oracle built against the other would disagree about bytes in the state a
-lane diffs. polkajam publishes 0.1.x from a moving trunk, so a version
-number does not identify a revision; findings.md §6 has the diff and the
-check to repeat on a re-pin.
+Not from crates.io, and since the GP 0.8.1 pin not even in principle. The
+pin's workspace version is 0.2.0; nothing at 0.2.0 is published. All three
+crates stop at 0.1.29, from 2026-10-15, a protocol generation behind -- the
+published `AvailabilityAssurance` still carries the whole statement where
+the pin carries the bitfield alone. Nor did the published 0.1.29 ever match
+the 0.1.29 the pin once claimed: `ServiceActivityRecord` has
+`provided_count: u16` there and `u32` here, in a struct that derives
+`Encode`, so a harness built against one and an oracle built against the
+other would disagree about bytes in the state a lane diffs. polkajam
+publishes from a moving trunk, so a version number does not identify a
+revision and the git rev is the only thing that does; findings.md §6 has the
+diffs and the check to repeat on a re-pin.
 
 The reference oracle (`oracle/`) is **outside the workspace** and pins the
 same revision in its own `oracle/Cargo.toml`. `prepare-nut.sh` reads the pin

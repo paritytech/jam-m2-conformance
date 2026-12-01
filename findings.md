@@ -425,7 +425,8 @@ Whether the sender should re-dial instead is open; it has not recurred.
 
 **Status:** open, and it settles a planned step rather than describing node
 behaviour. Found 2026-11-16, while moving the workspace off its git
-dependencies.
+dependencies. Re-verified at each re-pin since; the GP 0.8.1 check
+(2026-12-01) is at the end and changes the shape of the answer.
 
 The polkajam split's last step was to stop depending on polkajam by git and
 take `jam-types` and `jam-std-common` from crates.io instead. Both are
@@ -480,6 +481,53 @@ not. So:
   the checkout under `~/.cargo/git/checkouts/polkajam-*/<short rev>/crates/`.
 - Worth asking upstream whether a published version can be tagged, so a
   revision and a release can be matched without diffing them.
+
+### Re-verified on the GP 0.8.1 re-pin, 2026-12-01 — and the question has changed
+
+The pin is `1e11eedfc`, where the polkajam workspace version is **0.2.0**.
+crates.io has no 0.2.0 of any of the three crates. The newest published
+`jam-types`, `jam-std-common` and `jam-bootstrap-service-common` are all
+still **0.1.29**, published **2026-10-15** -- before the pin this project
+replaced (`d92cadd30`, 2026-11-18) and six weeks before the one it runs
+(`1e11eedfc`, 2026-11-30).
+
+So the finding's original shape -- *two things called 0.1.29 that are not
+the same code* -- is no longer what stops the swap. What stops it now is
+plainer: **there is no published release of the code the harness is pinned
+to.** The git dependency is not a preference to be retired when the numbers
+line up; it is the only way to name the revision at all.
+
+The gap is no longer a field-width disagreement either. Every source file in
+both crates differs, and the published crate is a protocol generation behind:
+
+```
+# jam-std-common/src/availability.rs
+ pub struct AvailabilityAssurance {
+-    pub statement: AvailabilityStatement,   // crates.io 0.1.29 -- GP 0.8.0
++    pub bitfield: AvailabilityBitfield,     // the pin -- GP 0.8.1
+     pub signature: ValSignature,
+ }
+```
+
+That is the same change the re-pin had to port in this repository's own
+`m2-reference` (§45's commit). A harness built on the published crate and an
+oracle built on the pin would not merely disagree about a field width -- they
+would disagree about the shape of an assurances extrinsic item.
+
+`ServiceActivityRecord` still differs as first recorded, and by more:
+
+| field | crates.io 0.1.29 | the pin |
+|---|---|---|
+| `preimages_size` | `u32` | `u64` |
+| `provided_count` | `u16` | `u32` |
+| `provided_size` | `u32` | `u64` |
+| `extrinsic_size` | `u32` | `u64` |
+
+**What would close this.** Not a version number. A published release whose
+`src` diffs clean against the pinned checkout -- which is the check this
+entry has run three times now, and which is cheap enough to keep running.
+Until polkajam publishes from the revisions it runs, or tags a release
+against one, the dependencies stay on git and a re-pin keeps re-checking.
 
 ## 7. The harness and the oracle resolved different codec versions — CLOSED 2026-11-19
 

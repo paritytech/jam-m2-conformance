@@ -26,13 +26,17 @@ repository = "https://github.com/paritytech/jam-m2-conformance"
 # the codecs the harness needs to read what comes off the wire, and the dev
 # service's payload types it needs to ask that service to do anything.
 #
-# Not from crates.io, though the first two are published at 0.1.29 and the
-# pin's workspace version is 0.1.29 too. They are different code: the
-# published `ServiceActivityRecord` has `provided_count: u16` where the pin
-# has `u32`, and that struct derives `Encode`, so the two disagree about
-# bytes in the state the N1 lane diffs. polkajam publishes 0.1.x from a
-# moving trunk, so a version number does not identify a revision.
-# findings.md §6 has the diff and the check to repeat on a re-pin.
+# Not from crates.io, and as of the GP 0.8.1 pin not even in principle: the
+# pin's workspace version is 0.2.0 and nothing at 0.2.0 is published. All
+# three crates stop at 0.1.29, from 2026-10-15, which is a protocol
+# generation behind -- its `AvailabilityAssurance` still carries the whole
+# statement, where the pin carries the bitfield alone. The published 0.1.29
+# also never matched the 0.1.29 the pin once claimed: `ServiceActivityRecord`
+# has `provided_count: u16` there and `u32` here, and that struct derives
+# `Encode`, so the two disagree about bytes in the state the N1 lane diffs.
+# polkajam publishes from a moving trunk, so a version number does not
+# identify a revision and a git rev is the only thing that does.
+# findings.md §6 has the diffs and the check to repeat on a re-pin.
 #
 # This pin is the single source of the polkajam revision for the workspace;
 # `oracle/Cargo.toml` carries the same one and `scripts/prepare-nut.sh` reads
