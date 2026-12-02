@@ -712,6 +712,20 @@ verification of an announcement's 96-byte signature against the auditor's
 Bandersnatch key. So a row can hold a NUT announcement to the selection its
 own signature implies, not merely to its shape.
 
+**And $\mathbf{q}$, its one chain-state input, is now read rather than
+assumed.** The selection is a function of the per-core sequence of reports
+that *just became available*, which is not on the wire and not derivable
+from an announcement: it is $\rho$ at the block's **parent**, filtered by
+the super-majority rule over that block's own assurances extrinsic
+(`reporting_assurance.tex`, eq. `availableworkreports`). `RefChain`
+reads $\rho$ from `SystemKey::Availability` and counts the extrinsic's
+bits; `audit::just_became_available` applies the rule. Both ways of getting
+it wrong are reads of the wrong state -- $\rho$ at the block, from which
+every newly available report has already been removed, or assurances from
+the pool rather than from the block -- and a test drives a real package to
+availability to pin them, rather than asserting against a hand-made
+$\mathbf{q}$ that would agree with whichever mistake built it.
+
 **What this lane still cannot assert, and why it is not the harness's
 fault.** The later-tranche rows. `simple.md:769-771` tells a recipient to
 derive the tranche from the signature's VRF output, citing a graypaper

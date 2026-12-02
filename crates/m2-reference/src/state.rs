@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use jam_std_common::Block;
+use jam_types::{Decode, WorkReportHash};
 use m2_oracle_proto::Message;
 
 use crate::chain::{ChainError, RefChain};
@@ -121,6 +123,79 @@ impl RefChain {
             Err(_) => return Ok(false),
         };
         Ok(slots.is_empty())
+    }
+
+    /// ρ at `hash`: the report assigned to each active core, read from that
+    /// block's state.
+    ///
+    /// `None` where the chain does not have the block. The value is the
+    /// engine's own `AvailabilityAssignments` under `SystemKey::Availability`
+    /// -- decoded with the engine's type rather than parsed, so a layout
+    /// change is a decode failure here and not a silently wrong core.
+    ///
+    /// Only the report hash is kept. The assignment also carries the
+    /// guarantee and the slot the timeout runs from, and a caller that wanted
+    /// those would be asking a different question; `q` is a mapping of core
+    /// to report, and nothing else in it is audited.
+    pub fn availability_at(
+        &self,
+        hash: &[u8; 32],
+    ) -> Result<Option<Vec<Option<WorkReportHash>>>, ChainError> {
+        let Some(state) = self.storage_state(hash)? else {
+            return Ok(None);
+        };
+        let key: jam_std_common::StorageKey = jam_std_common::SystemKey::Availability.into();
+        // An absent key is an empty ρ, not a missing block: a chain that has
+        // engaged no core yet writes nothing there.
+        let Some(kv) = state.keyvals.iter().find(|kv| kv.key == key.0) else {
+            return Ok(Some(vec![None; jam_types::core_count() as usize]));
+        };
+        let assignments = jam_std_common::AvailabilityAssignments::decode(&mut kv.value.as_slice())
+            .map_err(|e| {
+                ChainError::Oracle(format!("the availability state did not decode: {e}"))
+            })?;
+        Ok(Some(
+            assignments
+                .iter()
+                .map(|slot| slot.as_ref().map(|a| a.report().hash()))
+                .collect(),
+        ))
+    }
+
+    /// `q` for `block`: per active core, the report that became available in
+    /// it (`findings.md` §48's neighbourhood -- `auditing.tex`, eq.
+    /// `auditselection`).
+    ///
+    /// The two inputs come from different places on purpose. ρ is chain
+    /// state, so it is read from the block's **parent** -- the prior state
+    /// the graypaper names -- and the assurance counts are read off this
+    /// block's own extrinsic. Reading ρ at the block instead would be reading
+    /// the posterior, from which every newly available report has already
+    /// been removed, and `q` would be empty on every block.
+    ///
+    /// `None` where the chain does not have the parent. The rule itself is
+    /// [`crate::audit::just_became_available`]; this is the plumbing.
+    pub fn newly_available_at(
+        &self,
+        block: &Block,
+    ) -> Result<Option<Vec<Option<WorkReportHash>>>, ChainError> {
+        let parent: [u8; 32] = block.header.parent.0;
+        let Some(prior) = self.availability_at(&parent)? else {
+            return Ok(None);
+        };
+        let mut assured = vec![0u64; prior.len()];
+        for assurance in block.extrinsic.assurances.iter() {
+            for (core, count) in assured.iter_mut().enumerate() {
+                if assurance.bitfield.get(core as jam_types::CoreIndex) {
+                    *count += 1;
+                }
+            }
+        }
+        Ok(Some(crate::audit::just_became_available(
+            &prior,
+            &assured,
+            jam_types::max_val_count() as u64,
+        )))
     }
 }
 

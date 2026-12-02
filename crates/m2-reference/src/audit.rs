@@ -167,6 +167,56 @@ pub fn initial_selection(
         .collect()
 }
 
+/// Whether a core's assurance count makes its report available
+/// (`reporting_assurance.tex`, eq. `availableworkreports`).
+///
+/// *"A work-report is said to become available if and only if there are a
+/// clear ⅔ super-majority of validators who have marked its core as set
+/// within the block's assurance extrinsic"* --
+/// `Σ_{a ∈ E_A} a_availabilities[c] > ⅔|κ|`.
+///
+/// Strict, and multiplied out rather than divided, for the same reason
+/// [`later_tranche_required`] is: the boundary is the whole content of the
+/// rule, and integer division would round it to the wrong side. At `|κ| = 6`
+/// this asks for five assurances. Four is `⅔|κ|` exactly, and exactly is not
+/// a super-majority.
+pub fn is_available(assured: u64, val_count: u64) -> bool {
+    3 * assured > 2 * val_count
+}
+
+/// `q`: per active core, the work-report that *just became available* there,
+/// or `None` (`auditing.tex`, eq. `auditselection`).
+///
+/// `prior` is ρ as the block's *prior* state holds it -- one entry per active
+/// core, the report assigned there or `None` -- and `assured` is how many
+/// assurances in this block's extrinsic set each core's bit. The result has
+/// `prior`'s length, which the graypaper gives as `|κ|/3`.
+///
+/// **On ρ versus ρ‡.** `auditselection` reads ρ, *"said block's prior
+/// availability assignments"*, while `availableworkreports` builds `R` from
+/// ρ‡, the assignments after this block's verdicts have cleared disputed
+/// cores. Taking the report from `prior` and the availability from the rule
+/// gives the same answer under either reading: a core a verdict cleared is
+/// `None` in ρ‡, so its report cannot be in `R`, so this returns `None` for
+/// it whichever of the two `prior` was.
+///
+/// A core beyond `assured`'s length counts as zero assurances, which is what
+/// a bitfield that does not mention it says.
+pub fn just_became_available(
+    prior: &[Option<WorkReportHash>],
+    assured: &[u64],
+    val_count: u64,
+) -> Vec<Option<WorkReportHash>> {
+    prior
+        .iter()
+        .enumerate()
+        .map(|(core, assignment)| {
+            let count = assured.get(core).copied().unwrap_or(0);
+            assignment.filter(|_| is_available(count, val_count))
+        })
+        .collect()
+}
+
 /// `aₙ(r)`: whether tranche `n > 0` requires an audit of `r`
 /// (`auditing.tex`, eq. `latertranches`, as amended for GP 0.8.1).
 ///
@@ -412,5 +462,53 @@ mod tests {
             2,
             "both cores are in every ten-core sample at this width"
         );
+    }
+    // --- the availability rule and `q` ------------------------------------
+
+    #[test]
+    fn a_super_majority_is_strictly_more_than_two_thirds() {
+        // |κ| = 6: ⅔|κ| is exactly 4, and the rule is strict, so five.
+        assert!(!is_available(4, 6), "exactly ⅔ is not a super-majority");
+        assert!(is_available(5, 6));
+        // |κ| = 1023, where the fraction is not whole: ⅔|κ| = 682.
+        assert!(!is_available(682, 1023));
+        assert!(is_available(683, 1023));
+    }
+
+    #[test]
+    fn q_keeps_the_core_index_and_drops_the_unassured() {
+        let prior = vec![Some(report(1)), None, Some(report(3))];
+        // Core 0 reaches the threshold, core 2 does not.
+        let q = just_became_available(&prior, &[5, 5, 4], 6);
+        assert_eq!(q, vec![Some(report(1)), None, None]);
+        assert_eq!(q.len(), prior.len(), "q is one entry per active core");
+    }
+
+    #[test]
+    fn an_assured_core_with_no_assignment_is_still_none() {
+        // The bit may only be set for a core that has an assignment
+        // (`reporting_assurance.tex`), so this is a malformed block rather
+        // than a selection -- but `q` is a lookup into ρ, and ρ has nothing
+        // there. Nothing is invented for it.
+        assert_eq!(just_became_available(&[None], &[6], 6), vec![None]);
+    }
+
+    #[test]
+    fn a_core_the_bitfield_does_not_reach_counts_as_unassured() {
+        let prior = vec![Some(report(1)), Some(report(2))];
+        assert_eq!(
+            just_became_available(&prior, &[6], 6),
+            vec![Some(report(1)), None]
+        );
+    }
+
+    #[test]
+    fn q_feeds_the_selection_it_was_built_for() {
+        // The two halves meet: everything available at tiny is selected,
+        // because two active cores are inside a ten-core sample.
+        let prior = vec![Some(report(1)), Some(report(2))];
+        let q = just_became_available(&prior, &[5, 4], 6);
+        let picked = initial_selection(&q, &entropy(7));
+        assert_eq!(picked, vec![(0, report(1))]);
     }
 }
