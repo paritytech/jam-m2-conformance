@@ -447,8 +447,9 @@ report costs the node **every** authoring slot it owns until that peer
 stops. polkajam refuses to author at all rather than dropping the
 assurance, though it already holds the filter that would drop it — which is
 what polkajam PR
-[#1420](https://github.com/paritytech/polkajam/pull/1420) now runs on every
-block.
+[#1420](https://github.com/paritytech/polkajam/pull/1420) would have it run
+on every block. That PR is open and awaiting review, so the behaviour above
+is still what a node on upstream main does.
 
 **The pin is on upstream main.** `Cargo.toml` and `oracle/Cargo.toml` point
 at polkajam `1e11eedfc` (`polkajam 0.2.0`, GP 0.8.1), which exports three
