@@ -10,7 +10,7 @@ nothing else does:
 | `M2-status.md` (this file) | progress against that ladder, and the evidence for it |
 
 Last verified **2026-12-01** against polkajam @ `1e11eedfc` (`polkajam 0.2.0`, GP 0.8.1),
-`main` @ `da559f4`, with the spec pinned to `jam-np/simple.md` @ `aa0e2b8` (2026-10-26).
+`main` @ `495a83b`, with the spec pinned to `jam-np/simple.md` @ `aa0e2b8` (2026-10-26).
 
 The GP 0.8.1 re-pin is in `sessions/gp081-seed3`, run at the same seed as the last
 GP 0.8.0 run so the two can be compared: the same four hard findings, and
@@ -24,6 +24,13 @@ nothing forbids the connection close outright. It was briefly hard, on a reading
 `:335-337` that dropped that sentence's condition -- it governs a ticket unverifiable
 because finality lags, which is the one case polkajam does *not* close on -- and §45
 carries the correction.
+
+Asked about it, polkajam answered that the close is an intentional security measure:
+a peer whose fault can be assigned to it is disconnected, where a timeout or another
+legitimate failure is not. So the row reports a deliberate policy rather than a
+suspected defect, and it stays soft because `simple.md` neither prescribes that policy
+nor forbids it -- which leaves a gap two conformant implementations could differ
+across, and a question for `jam-np` rather than for the node (§45).
 
 `sessions/resume-seed3` is the current run: **571 rows, 3 hard findings**, all of them
 standing. It is the first run after §47, a harness defect the soft row turned up: the
