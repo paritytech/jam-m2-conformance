@@ -529,6 +529,14 @@ entry has run three times now, and which is cheap enough to keep running.
 Until polkajam publishes from the revisions it runs, or tags a release
 against one, the dependencies stay on git and a re-pin keeps re-checking.
 
+**2026-12-02: a publish is coming.** polkajam say the crates will go out in
+the next few days. That does not close this by itself -- what closes it is
+the same check as always, run against whatever is published: unpack it and
+diff `src` against the checkout at the revision the harness is pinned to. A
+new version number on code a generation behind would leave the harness
+exactly where it is. If the diff is clean, the git dependencies come out and
+this entry closes; if it is not, the table above gets a fourth column.
+
 ## 7. The harness and the oracle resolved different codec versions — CLOSED 2026-11-19
 
 **Status:** CLOSED 2026-11-19. The skew was fixed 2026-11-17; the guard
@@ -2224,8 +2232,8 @@ A CE stream has one way to be refused. The acceptor resets it, and that
 reset *is* the rejection: "resetting/stopping of a stream by the stream
 acceptor should be considered rejection of the request or failure to
 process the request" (`simple.md:115-120`, at a96dc6b, the revision
-`DESIGN.md` §8 names — and byte-identical at those same lines at upstream
-HEAD aa0e2b8, so §28's spec drift does not reach this). Closing the connection
+`DESIGN.md` §8 names — and byte-identical at those same lines at aa0e2b8 and
+at the current pin 0657635, so §28's spec drift does not reach this). Closing the connection
 instead takes every other protocol with that validator down with it —
 block requests, ticket distribution, package sharing, availability — none
 of which had anything to do with the message that offended.
@@ -3988,8 +3996,17 @@ nowhere says that a peer-assignable fault may cost the connection:
 policy is defensible and unwritten, and an implementation that reset the
 stream and kept the connection would be just as conformant. Two nodes can
 differ here and both pass, which is a gap in the protocol document rather
-than a defect in either of them. Raising it belongs in `jam-np`, against
-`:115-120`, and has not been raised yet.
+than a defect in either of them. Raised against `:115-120` as
+`zdave-parity/jam-np` issue #27 on 2026-12-02, carrying proposed wording:
+that an acceptor **may** close the connection for a fault attributable to
+the peer, that one which cannot be so attributed -- a timeout, or state not
+known because finality lags -- costs at most the stream, and that initiators
+should therefore not assume a connection survives a rejected submission. It
+notes that the document already closes a connection for one peer-assignable
+fault, the non-conforming certificate at `:20`, so the principle is present
+and only ungeneralised. Open; if it is answered the permissive way, this
+row's citation gains the sentence it currently lacks and the behaviour
+becomes gradeable as conformant rather than unlegislated.
 
 The row stays, and stays soft. It prints what a refusal cost -- which is
 worth a reader's attention whether or not the node meant it -- and it is
@@ -4136,3 +4153,212 @@ not fewer, and the probe arrives.
 that went nowhere is recorded, the close that caused it is recorded against
 the ticket it was outstanding for, and §45's row still reports it. The
 harness works around the behaviour rather than hiding it.
+
+---
+
+## 48. The tranche redesign changes what a tranche is, and `simple.md` asks for a derivation the graypaper does not define
+
+**Status:** open, spec finding, found 2026-12-02 on the first day of work
+towards N5 — before a row was written, which is where this kind of thing is
+cheapest to find. It does not block N5 at the tiny preset; it blocks the
+later-tranche rows at any preset, and it is a question for `jam-np` and the
+graypaper rather than for a node. **Still open at the current pin 0657635**,
+whose errata pass changed the citation below and did not fix it (§49).
+
+### The two documents disagree about where a tranche comes from
+
+`simple.md:769-771`, on a later-tranche audit announcement:
+
+> For a later tranche announcement, recipients should verify the signature
+> and then derive the tranche from its VRF output ($N(\mathbf{r})$ in the
+> GP).
+
+There is no such function in the graypaper. Checked against every release
+from v0.7.0 to **v0.8.1** (`text/auditing.tex`), and against `main` at
+ab320d0, whose `auditing.tex` is identical to v0.8.1's:
+
+- $N(\mathbf{r})$ appears nowhere. The only $N(\cdot)$ in the graypaper are
+  the Merkle node function in `merklization.tex`, a deferred-transfer count
+  in `accumulation.tex` and the PVM's $\Omega_N$ host call. None takes a
+  work-report, and none has anything to do with tranches. Capital $N$
+  otherwise means the naturals.
+- The citation here **used to read $C(\mathbf{r})$**, which does exist and is
+  the **candidate work-package bundle** — *"we are assured we will be able to
+  reconstruct some candidate work-package bundle $C(\wrX) \in \blob$"*, a
+  blob, not a tranche. The errata pass at 0657635 replaced it with
+  $N(\mathbf{r})$, so an undefined symbol took the place of a wrong one and
+  the sentence still cannot be followed (§49).
+- The later-tranche signature is $s_n(\wrX)$, lower case, and capital $S$ is
+  the set the **Ed25519 announcement statement** must be in. `simple.md`
+  cites "$S(\mathbf{r})$" for the signature at `:765` and again in the format
+  block at `:778`, which is neither — and the errata pass left both.
+- The graypaper's tranche is not derived from anything. It is a *time*:
+  *"Every $C_T = 8$ seconds following a new time slot, a new tranche
+  begins"*. Whether tranche $n$ requires an audit of $\wrX$ is decided by a
+  threshold against the no-shows of the tranche before:
+
+      s_n(r) ∈ bssig{κ[v]_bs}{X_audit ⌢ banderout(H_vrfsig) ⌢ blake(r) ⌢ n}{[]}
+      a_n(r) ≡ (|κ| / (65536·F)) · decode₂(banderout(s_n(r))₀‥₂) < |A_{n-1}(r) \ J_⊤(r)|
+
+  with bias factor $F = 2$. **The tranche index is inside the signed
+  message**, so a verifier must already know $n$ to check the signature at
+  all — and `simple.md`'s announcement does not carry it.
+
+So the instruction cannot be followed: there is nothing to derive the tranche
+*from*, and the quantity a recipient would need to verify the signature is
+the quantity it was told to derive.
+
+### Both halves of polkajam are self-consistent, and they implement different protocols
+
+| | later-tranche VRF message | how a recipient gets the tranche |
+|---|---|---|
+| graypaper v0.8.1 | `jam_audit ⌢ H_vrfsig ⌢ blake(r) ⌢ n` | it is the wall clock; the VRF decides *whether*, not *when* |
+| polkajam `main` (the pin) | `AuditSubsequent(entropy, report, tranche)` — the same bytes | from the announcement, which carries the tranche and an Ed25519 statement over it |
+| `simple.md` @ `0657635` | not stated | "derive … from its VRF output" |
+| `feat/tranche-redesign` | `AuditSubsequent(entropy, report)` — **tranche dropped** | `later_tranche_from_entropy(out, max) = 1 + le_u64(out₀‥₈) mod max` |
+
+The pinned node signs exactly the graypaper's message, which this repository
+now checks rather than assumes: `audit.rs`'s `agrees_with_the_pinned_node`
+builds both messages from the graypaper and asserts them against
+`bandersnatch::Message`. It passes on the pin, and the later half of it would
+fail on the redesign branch.
+
+That is the real content of "the tranche redesign": not a wire format change
+but a **mechanism** change. On the branch a tranche is a delay sampled from
+your own VRF output, uniform in `1..=max_tranche`, fixed when you first see
+the report and independent of anyone's no-shows — Polkadot's approval-voting
+assignment, in other words. In the graypaper a tranche is a point in time at
+which the no-show count is re-examined. `max_tranche_for(|κ|)` is 0 for
+`|κ| ≤ 30` and grows as `(|κ| - 30)·100 / expected_tranche_size`, a bound
+with no counterpart in either document.
+
+This also explains §32's observation that the format could not be
+cherry-picked onto `main`. It is not that the receiver needs two helper
+functions; it is that the two branches do not agree on what they are
+computing.
+
+### What it costs this harness
+
+**Nothing at the tiny preset, which is where N5 will run.** `|κ| = 6` gives
+two active cores, the initial tranche samples ten, so $\mathbf{a}_0$ is every
+available report for every auditor and no later tranche ever arises — on the
+branch `max_tranche_for(6) = 0` rejects later-tranche announcements outright
+(`Error::TrancheOutOfBounds`), and under the graypaper there is nothing for a
+later tranche to do. The half of N5 that can run is the half both documents
+define the same way.
+
+**It blocks the later-tranche rows at any preset**, and they stay unwritten.
+A row cannot assert a tranche that one document derives, another signs, and
+the harness cannot compute without choosing a side.
+
+**It weakens the initial-tranche selection row at tiny**, which is worth
+saying before the row is read as stronger than it is: when the sample covers
+the whole chain, "announce everything" and a correct $\mathbf{a}_0$ are the
+same answer. The row only bites where active cores outnumber the sample,
+`|κ|/3 > 10`, i.e. `|κ| > 30`. That is an argument for eventually running N5
+at a wider preset, not for skipping the row — the signature still has to
+verify, and the announcement still has to name cores that are actually in
+the selection.
+
+### What is implemented
+
+`crates/m2-reference/src/audit.rs`, from the graypaper and not from
+`block_tracker.rs` (§18): the initial-tranche message, the Fisher-Yates
+shuffle and its numeric-sequence-from-hash, $\mathbf{a}_0$, signature
+verification, signing for emulated validators, and the $a_n$ threshold in its
+0.8.1 form. Eleven tests, including the boundary of the threshold and the
+agreement check against the pinned node's encoding.
+
+Two details the equations hide, both pinned by tests: the selection takes ten
+**cores** and *then* drops the idle ones, which is not the same as taking ten
+reports; and the threshold must be evaluated by multiplying out rather than
+dividing, since the graypaper's left-hand side is a rational and the rule is
+entirely about which side of it a sample falls.
+
+### The question to ask
+
+For `jam-np`, against `:769-771`: is the intended mechanism the sampled delay
+tranche that `feat/tranche-redesign` implements? If so the graypaper needs it
+too, since it currently defines a different one, and `$N(\mathbf{r})$` and
+`$S(\mathbf{r})$` need to become symbols that exist. If not, the announcement
+has to carry the tranche — as the graypaper's own statement $S$ does, and as
+the format `aa0e2b8` replaced did.
+
+The errata pass is the reason to ask rather than to keep reading. Someone
+else looked at this line, judged the reference stale, and changed it; the
+replacement does not resolve either, which says the intended target is not
+recoverable from the text by anyone reading it from outside. Worth asking in
+the same breath as `jam-np` #27, and worth asking before anyone else
+implements CE 144 from this sentence alone.
+
+## 49. The spec moved again, and this time the harness was already right — CLOSED 2026-12-02
+
+**Status:** CLOSED. The repository is re-pinned to `simple.md` at **0657635
+(2026-11-16)**, upstream HEAD of `zdave-parity/jam-np`. No citation was
+renumbered and no code changed. Eleven lines in nine places: one of them
+confirms §10 against the spec, and one is §48 and not a correction at all.
+
+**What moved.** `aa0e2b8..0657635` is a single merge, PR #24 "Fix stale
+references and typos", authored 2026-11-14 and merged **2026-11-16**. That is
+four days *before* this repository re-pinned to `aa0e2b8` on 2026-11-20 and
+recorded it as upstream HEAD (§28, and the sibling passage above that has now
+been corrected). The pin was one commit stale from the day it was set, and
+stayed so for twelve days. **Fetch before writing down that a revision is
+HEAD** — the cost here was nil, but it was nil by luck.
+
+**No citation moved.** Eleven lines changed, every one of them in place: 828
+lines before, 828 after, and the changed line numbers are 163, 179, 356, 467,
+589-590, 663, 708, 771 and 811-812. Verified by diffing the two files'
+line-number sequences rather than by eye, which is what DESIGN §2's rule
+(*"diff, do not re-read … renumber the citations mechanically"*) asks for; the
+mechanical answer this time is that the renumbering is the identity. Every
+`simple.md:NNN` in this repository still points at the text it was written
+against.
+
+| Line | What changed | What it costs here |
+|---|---|---|
+| `:163` | `Hash = Header Hash = Work-Report Hash` gains `= Work-Package Hash` | nothing. `jam_types::WorkPackageHash` is already a 32-byte hash and is already used as one (N3's CE 134 mappings) |
+| `:179` | `Segment Shard = [u8; 4104 / R]` — *"2 with 6"* becomes **"3 with 6"** | nothing, and it is the interesting one; see below |
+| `:356` | GP section name: "Computation of Work Results" → "Computation of Work-Report" | nothing; the repository cites GP sections by content, not by that name |
+| `:467` | "distrubuted" → "distributed" | nothing |
+| `:589-590` | "bundle" → "bundles", missing full stop | nothing |
+| `:663` | missing full stop | nothing. The sentence `:663` is cited for — CE 148 may be refused because the requester can fall back to 139/140 — is otherwise untouched, so N4's soft row stands |
+| `:708` | "(eg 10 seconds)" → "(e.g. 10 seconds)" | two verbatim quotes in `crates/m2-emu/src/preimage_io.rs` updated to match. The ten-second hold is unchanged |
+| `:771` | `$C(\mathbf{r})$` → `$N(\mathbf{r})$` | **§48, and not a fix.** See below |
+| `:811-812` | "judgement" → "judgment"; "The guarantees is" → "are" | nothing. The rule `:811` states — a positive judgment needs no guarantee — is unchanged, and the CE 145 codec already encodes it |
+
+### `:179` is §10, from the other side
+
+The spec now says the recovery threshold is **three** at six validators, where
+it said two. That is exactly the number §10 corrected in `DESIGN.md` on
+2026-11-17, found by asserting the wrong value in a reachability test and
+reading the failure. The graypaper has always given three here:
+
+    D(v) = max({ d : d ∈ N_{v/3 + 2}, 4104 mod 2d = 0 })
+    D(6) = 3    (2d ∈ {2, 4, 6}, all divide 4,104; 3 is the largest d under 4)
+    D(1023) = 342
+
+So `simple.md`'s number was wrong for as long as this repository has been
+reading it, and the repository has been right since 2026-11-17 —
+`availability.rs:370` asserts *"D(6) is three, not two"* and
+`oracle/tests/socket_it.rs:933` asserts it again at the socket. Nothing to
+change. Worth recording because it is the first time the spec has moved
+*onto* a position this harness took against it, and because the failure it
+would have caused was a silent one: a CE 139/140 row written from the old
+`:179` would have asked a conforming node to reconstruct a segment from one
+shard too few and failed it for refusing.
+
+### `:771` replaced a wrong symbol with a missing one
+
+`$C(\mathbf{r})$` was at least a function the graypaper defines — the
+candidate work-package bundle, a blob. `$N(\mathbf{r})$` is not defined at
+all: the graypaper's `N(·)` are a Merkle node constructor, a deferred-transfer
+count and a PVM host call, none of them taking a work-report. The two
+neighbouring `$S(\mathbf{r})$` citations at `:765` and `:778` were left alone,
+and capital $S$ remains the Ed25519 announcement-statement set rather than a
+Bandersnatch signature.
+
+An errata pass looking for stale references found this one, judged it stale,
+and could not land it. That is evidence that the intended target is not
+recoverable from the published text, which is the argument for asking rather
+than for reading harder. §48 holds the question.

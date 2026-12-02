@@ -14,7 +14,7 @@
 //! The harness opens CE 142 and says what it has; the node opens CE 143
 //! back on the *same* connection to ask for it. So the announcer cannot
 //! send and leave: `:707-710` asks a non-validator to "keep the connection
-//! open for a reasonable time (eg 10 seconds) to allow this request to be
+//! open for a reasonable time (e.g. 10 seconds) to allow this request to be
 //! made", and a harness that dropped the connection after the announcement
 //! would grade the node on a request it was given no chance to make.
 
@@ -38,7 +38,7 @@ use crate::emu::{lock, record, trace_record, StreamReader};
 
 /// How long the announcer holds its connection open after announcing.
 ///
-/// `simple.md:708` says "a reasonable time (eg 10 seconds)". Ten, because
+/// `simple.md:708` says "a reasonable time (e.g. 10 seconds)". Ten, because
 /// the spec names ten: a shorter hold would make a node that is merely slow
 /// look like a node that never asked, and the row could not tell the two
 /// apart.

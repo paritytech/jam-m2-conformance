@@ -341,7 +341,7 @@ and pins `PvmBackend::Interpreter`.
 | P0 | `jamnp-s`, runner skeleton, N0 | ✅ implemented |
 | P1 | `m2-reference` (now an oracle client), N1 authoring, N2 tickets | ✅ implemented |
 | P2 | N3 guaranteeing, N4 availability | ✅ implemented — graded by name (`--lanes n0,n1,n2,n3,n4`), not by default; see below |
-| P3 | N5 auditing/disputes, N6 preimages | ◑ — **N6 implemented** 2026-11-20 and passing against polkajam. **N5 parked**: its codecs are written and correct against `aa0e2b8`, but polkajam `main` still speaks the superseded CE 144/145 format and the replacement sits on an unmerged branch, so there is nothing current to grade (`findings.md` §32) |
+| P3 | N5 auditing/disputes, N6 preimages | ◑ — **N6 implemented** 2026-11-20 and passing against polkajam. **N5 parked**: its codecs are written and correct against the pinned spec, but polkajam `main` still speaks the superseded CE 144/145 format and the replacement sits on an unmerged branch, so there is nothing current to grade (`findings.md` §32) |
 | P4 | N7 adversarial, index rotation, IPv6, web UI | ◑ — **N7 as far as it goes** 2026-11-25: six of DESIGN §11 N7's nine rows built, including index rotation (`findings.md` §34–37, §39). The other three are **blocked, not unstarted** — §38 and §40. IPv6 and the web UI not started |
 
 **Why N3 and N4 are not in the default lane set.** A check nobody has seen
@@ -484,7 +484,8 @@ private).
 References:
 - JAM prize: https://jam.web3.foundation/
 - JAMNP-S spec: https://github.com/zdave-parity/jam-np (`simple.md`). Every `simple.md:NNN`
-  in this repository refers to **aa0e2b8** (2026-10-26), re-pinned from a96dc6b on
-  2026-11-20; `findings.md` §28 says what the four hunks changed and what each cost.
+  in this repository refers to **0657635** (2026-11-16), re-pinned from aa0e2b8 on
+  2026-12-02; `findings.md` §49 says what that errata pass changed, and §28 what the
+  a96dc6b-to-aa0e2b8 re-pin on 2026-11-20 cost.
 - Graypaper: https://graypaper.com/
 - M1 conformance (fuzz-proto, reports): https://github.com/davxy/jam-conformance
