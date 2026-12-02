@@ -39,7 +39,7 @@ measurement (M3/M4); testing more than one NUT per run.
 
 | Input | Location | Notes |
 |---|---|---|
-| JAMNP-S spec | `jam-np/simple.md` at **aa0e2b8 (2026-10-26)**, untagged | Only file in the repo. ALPN protocol version `1`. Every `simple.md:NNN` in this repository refers to that revision. Re-pinned from a96dc6b (2026-09-02) on 2026-11-20; findings.md §28 says what the four hunks changed and what each cost. **Diff, do not re-read, when moving to a newer one** — and renumber the citations mechanically against the old text rather than by eye, because most of them move by a constant that is not the one you would guess. |
+| JAMNP-S spec | `jam-np/simple.md` at **0657635 (2026-11-16)**, untagged | Only file in the repo. ALPN protocol version `1`. Every `simple.md:NNN` in this repository refers to that revision. Re-pinned from a96dc6b (2026-09-02) to aa0e2b8 (2026-10-26) on 2026-11-20 (findings.md §28: what the four hunks changed and what each cost), and from aa0e2b8 to 0657635 on 2026-12-02 (findings.md §49: an errata pass, nine lines, no line moved, no citation renumbered). **Diff, do not re-read, when moving to a newer one** — and renumber the citations mechanically against the old text rather than by eye, because most of them move by a constant that is not the one you would guess. |
 | Graypaper | **v0.8.1** (`gavofyork/graypaper`, tag `v0.8.1` = `b7044ad`, 2026-11-16), matching the node's GP version. The local `graypaper/` checkout is `ab320d0`, two release commits behind that tag and still reading `VERSION = 0.8.0`, but identical in text. Between v0.8.0 and v0.8.1 `auditing.tex` changed one line — the later-tranche threshold reads two entropy bytes against `65536·F` where 0.8.0 read one against `256·F` — and that line is already in the checkout. | Off-chain duties: `text/work_packages_and_reports.tex:15` (Honest Behavior), `guaranteeing.tex`, `assurance.tex`, `auditing.tex`, `best_chain.tex`, `safrole.tex`. |
 | Reference engine | `polkajam/crates/node` (`hazmat` feature), reached over a socket from `oracle/` | Authoring engine, STF import, state diff. `polkajam-fuzz` is read for its trace framing and mutation vocabulary (§8), not depended on. |
 | Tiny parameters | `w3f/jamtestvectors` README | V=6, C=2, E=12, Y=10, N=3, rotation R=4, **EC recovery 3 shards**. |
@@ -707,7 +707,9 @@ own signature implies, not merely to its shape.
 **What this lane still cannot assert, and why it is not the harness's
 fault.** The later-tranche rows. `simple.md:769-771` tells a recipient to
 derive the tranche from the signature's VRF output, citing a graypaper
-function that does not exist -- the graypaper signs the tranche index
+symbol that does not exist -- `$N(\mathbf{r})$` at the current pin, and
+`$C(\mathbf{r})$`, the candidate bundle, before the errata pass at 0657635
+replaced one with the other -- the graypaper signs the tranche index
 *inside* the message and decides the requirement from a no-show threshold,
 and polkajam's `main` and its redesign branch implement the two different
 mechanisms accordingly (`findings.md` §48). A row cannot assert a quantity
@@ -874,6 +876,14 @@ cannot guarantee the same validator holds the slot on both. `findings.md`
     finality lag), and initiators must not assume a connection survives a rejection.
     Asked as `zdave-parity/jam-np` issue #27, 2026-12-02; graded soft until it is
     answered (§45).
+11. Where does a later audit tranche come from? → `:769-771` says to derive it from the
+    announcement signature's VRF output and cites a graypaper symbol that does not exist;
+    the graypaper puts the tranche index *inside* the signed message and gates on a
+    no-show threshold, while polkajam's `feat/tranche-redesign` samples a delay tranche
+    from the VRF output instead. The two readings do not interoperate and fail silently.
+    No default is proposed: either answer is implementable and the choice is the
+    protocol's, not the harness's. **No later-tranche row is written until it is
+    answered** (§48). Costs nothing at tiny, where no later tranche arises.
 
 ## 13. Roadmap
 

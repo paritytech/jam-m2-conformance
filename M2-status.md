@@ -10,7 +10,17 @@ nothing else does:
 | `M2-status.md` (this file) | progress against that ladder, and the evidence for it |
 
 Last verified **2026-12-01** against polkajam @ `1e11eedfc` (`polkajam 0.2.0`, GP 0.8.1),
-`main` @ `495a83b`, with the spec pinned to `jam-np/simple.md` @ `aa0e2b8` (2026-10-26).
+`main` @ `495a83b`, with the spec pinned to `jam-np/simple.md` @ `0657635` (2026-11-16).
+
+**The spec pin moved on 2026-12-02**, from `aa0e2b8` to upstream HEAD `0657635`: an
+errata pass, eleven lines, all replaced in place, so no `simple.md:NNN` citation in this
+repository needed renumbering and no code changed. Two of the eleven are worth knowing.
+`:179` now puts the erasure recovery threshold at **three** shards with six validators
+where it said two -- the number §10 corrected in `DESIGN.md` on 2026-11-17 by asserting
+the wrong one and reading the failure, so the spec has moved onto a position this harness
+already held. And `:771`'s citation for deriving a later audit tranche changed from
+`$C(\mathbf{r})$` to `$N(\mathbf{r})$`, which the graypaper does not define either, so
+§48 is unchanged and is now a question someone else has also tripped over (§49).
 
 The GP 0.8.1 re-pin is in `sessions/gp081-seed3`, run at the same seed as the last
 GP 0.8.0 run so the two can be compared: the same four hard findings, and
@@ -747,7 +757,8 @@ $\mathbf{a}_0$, and signature verification -- so a row can hold an announcement 
 selection its own signature implies. Eleven tests, including one that checks the graypaper's
 message bytes against the pinned node's encoding rather than assuming they agree. The later
 tranche cannot be graded at all: `simple.md:769-771` asks a recipient to derive the tranche
-from the VRF output and cites a graypaper function that does not exist, while the graypaper
+from the VRF output and cites a graypaper symbol that does not exist -- `$N(\mathbf{r})$`
+at the current pin, `$C(\mathbf{r})$` before the errata pass that replaced it -- while the graypaper
 signs the tranche index inside the message and decides the requirement from a no-show
 threshold. polkajam's `main` implements the graypaper's mechanism and the redesign branch
 implements a sampled delay tranche, so "the tranche redesign" is a change of mechanism
@@ -925,7 +936,7 @@ Result: the node accepts every ticket the emulator offers. `invalid ticket signa
 | `cargo clippy --workspace --all-targets` | 3 warnings, all pre-existing |
 | Dry-run baseline | exits 0 — 137 rows, 122 hard and 15 soft, all passing |
 | Live run | exits 1 — correct; hard findings exist |
-| Spec pin | `jam-np/simple.md` @ `aa0e2b8` (2026-10-26) |
+| Spec pin | `jam-np/simple.md` @ `0657635` (2026-11-16), re-pinned 2026-12-02 from `aa0e2b8` (§49) |
 | Node pin | polkajam `1e11eedfc` (`polkajam 0.2.0`, GP 0.8.1), re-pinned 2026-11-30 from `d92cadd30` (`0.1.29`, GP 0.8.0) |
 
 ### Live results vs polkajam-as-NUT
