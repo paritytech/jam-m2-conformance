@@ -54,11 +54,12 @@ if [ -n "$MISMATCHED" ]; then
     echo "pins: ${MISMATCHED}. Re-pin every polkajam dependency together." >&2
     exit 1
 fi
-if ! grep -q 'polkajam\.git", rev = "'"${PINNED}"'"' Cargo.toml; then
-    echo "the workspace manifest has no polkajam dependency on ${PINNED}; the" >&2
-    echo "pin-agreement check would pass by having nothing to compare." >&2
-    exit 1
-fi
+# The workspace used to be required to carry at least one polkajam git
+# dependency, so that the check above had something to compare. It no longer
+# has any: `jam-types`, `jam-std-common` and `jam-bootstrap-service-common`
+# come from crates.io (findings.md §6). The comparison did not go away, it
+# moved -- see `check_published_crates` below, which runs once the checkout
+# exists and compares code rather than revision strings.
 
 REV=${POLKAJAM_REV:-$PINNED}
 if [ "$REV" != "$PINNED" ]; then
@@ -79,6 +80,97 @@ else
     git -C "$DEST" checkout --quiet --force "$REV"
 fi
 echo "polkajam at $REV"
+
+# The workspace takes its three polkajam crates from crates.io, so its manifest
+# holds versions where it used to hold a revision, and a version cannot be
+# compared with the oracle's pin. What replaces that comparison is stronger
+# than it was: the published crates must *be* the pinned revision's code. A
+# revision string proves provenance; bytes prove behaviour, and only behaviour
+# can make the harness and the oracle disagree about a wire format.
+#
+# This is not belt-and-braces. polkajam publishes from a moving trunk, so a
+# version number does not identify a revision, and a crates.io version is
+# immutable while the trunk is not: a published 0.1.29 once differed from the
+# pinned 0.1.29 in three field widths of a struct that derives `Encode`, which
+# would have put the harness and the oracle on different wire formats while
+# every row stayed green (findings.md §6).
+#
+# It runs on every prepare rather than only on a re-pin. The checkout is
+# already on disk, the published sources are already unpacked under
+# CARGO_HOME, and the whole check is three directory diffs.
+check_published_crates() {
+    local wsver crate path declared registry found entry
+    # One list, read twice. A second copy of it is a second thing to forget
+    # when a fourth crate arrives.
+    local crates=(
+        "jam-types:crates/jam-types"
+        "jam-std-common:crates/jam-std-common"
+        "jam-bootstrap-service-common:services/bootstrap-service/common"
+    )
+
+    wsver=$(sed -n '/^\[workspace.package\]/,/^\[/p' "$DEST/Cargo.toml" |
+        sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
+    if [ -z "$wsver" ]; then
+        echo "could not read the workspace version from $DEST/Cargo.toml" >&2
+        exit 1
+    fi
+
+    # Two passes, because the version check must be allowed to speak first.
+    # A wrong version makes `cargo fetch` fail on resolution, and cargo's
+    # message would name the crates that conflict rather than the pin they
+    # were supposed to match.
+    for entry in "${crates[@]}"; do
+        crate=${entry%%:*}
+        declared=$(sed -n 's/^'"$crate"' = "\([0-9][0-9A-Za-z.+-]*\)"$/\1/p' Cargo.toml | head -1)
+        if [ -z "$declared" ]; then
+            echo "Cargo.toml does not take $crate from crates.io at a plain version." >&2
+            echo "If it has gone back to a git dependency, pin it to ${PINNED} and" >&2
+            echo "the revision check above will cover it; if the line just moved," >&2
+            echo "teach this check to find it. Do not leave it unchecked." >&2
+            exit 1
+        fi
+        if [ "$declared" != "$wsver" ]; then
+            echo "$crate is taken from crates.io at $declared, but the pinned" >&2
+            echo "revision ${PINNED} has workspace version $wsver. A published" >&2
+            echo "version only tracks a revision by content, never by number." >&2
+            exit 1
+        fi
+    done
+
+    cargo fetch --quiet --manifest-path Cargo.toml
+
+    for entry in "${crates[@]}"; do
+        crate=${entry%%:*}
+        path=${entry##*:}
+        declared=$(sed -n 's/^'"$crate"' = "\([0-9][0-9A-Za-z.+-]*\)"$/\1/p' Cargo.toml | head -1)
+
+        found=
+        for registry in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$crate-$declared"; do
+            [ -d "$registry/src" ] || continue
+            found=$registry
+            break
+        done
+        if [ -z "$found" ]; then
+            echo "no unpacked source for $crate $declared under CARGO_HOME; the" >&2
+            echo "fetch above should have produced one." >&2
+            exit 1
+        fi
+
+        if ! diff -r -q "$DEST/$path/src" "$found/src" >/dev/null 2>&1; then
+            echo "published $crate $declared is not the code at ${PINNED}:" >&2
+            diff -r -q "$DEST/$path/src" "$found/src" >&2 || true
+            echo >&2
+            echo "The harness would decode the node's bytes with one of these and" >&2
+            echo "the oracle would produce them with the other. Put $crate back on" >&2
+            echo "a git dependency at ${PINNED} until a publish matches it, and" >&2
+            echo "record what differed in findings.md §6." >&2
+            exit 1
+        fi
+    done
+
+    echo "published crates match ${PINNED} (${#crates[@]} crates at $wsver)"
+}
+check_published_crates
 
 # polkavm chooses a sandbox at run time, and the Linux one needs userfaultfd.
 # Some hosts deny that to unprivileged processes (vm.unprivileged_userfaultfd=0)

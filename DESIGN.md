@@ -92,9 +92,10 @@ content` messages (`:122-130`). Stream kinds: UP 0; CE 128, 129, 131, 132, 133, 
 | `m2-runner` | CLI: generates spec and keys, launches the NUT (command template / preset), runs the scenario, writes report and traces, sets the exit code. |
 | `m2-sim` | A simulated node under test: an in-process stand-in the harness can grade, honest or deliberately broken. Not a node — it keeps no state machine and validates nothing — but node-shaped enough for a lane to grade, which is what makes a check's ability to fail testable. |
 
-The workspace depends on two polkajam crates, `jam-types` and `jam-std-common`, as git
-dependencies pinned to a commit (see §8). It does **not** depend on `jam-node`: the engine is
-the oracle's, and `cargo tree -i jam-node` finds nothing here.
+The workspace depends on two polkajam crates, `jam-types` and `jam-std-common`, from crates.io
+at the version the pinned revision carries, with `prepare-nut.sh` proving the published sources
+are that revision's code (see §8). It does **not** depend on `jam-node`: the engine is the
+oracle's, and `cargo tree -i jam-node` finds nothing here.
 
 **Why the engine is out of process.** `hazmat` is an escape hatch whose interfaces may change
 at any time, and it was reaching into six crates. Behind a socket it reaches into one, roughly
@@ -404,11 +405,18 @@ instead of the caller's. Neither failed to compile and neither tripped an assert
 found by comparing a run's numbers against the pre-split ones. Anything of that kind belongs in
 the protocol crate, defined once.
 
-**Version numbers do not identify revisions.** `jam-types` and `jam-std-common` are published on
-crates.io at the same 0.1.29 the pin carries, and they are different code: the published
-`ServiceActivityRecord` has `provided_count: u16` where the pin has `u32`, inside a struct that
-derives `Encode`. Both stay git dependencies on the pin. findings.md §6 has the diff and the
-check to repeat on a re-pin.
+**Version numbers do not identify revisions, so the published code is diffed instead.** These
+were git dependencies until 2026-12-02, because no published version was the code the harness
+runs: polkajam publishes from a moving trunk, and a crates.io 0.1.29 once differed from the
+pinned 0.1.29 in three field widths of `ServiceActivityRecord`, a struct that derives `Encode`.
+polkajam published 0.2.0 on 2026-12-02 and it diffs clean against the pin, source file for
+source file, so the three crates now come from crates.io. **The version is still not the
+guarantee.** `prepare-nut.sh`'s `check_published_crates` runs after the checkout and asserts,
+for each crate, that the declared version equals the pinned checkout's workspace version and
+that the unpacked registry source diffs clean against the checkout -- on every prepare, not only
+on a re-pin. That is stronger than the revision check it replaced: a revision proves where code
+came from, bytes prove what it does, and only what it does can put the harness and the oracle on
+different wire formats. findings.md §6 has the four runs of that check and what each found.
 
 **The workspace carries a third, and it is the quiet one.** `jam-bootstrap-service-common` is the
 payload shape the dev chain spec's bootstrap service reads: a work item that exports or imports
@@ -416,9 +424,9 @@ segments is an encoded `Instructions` addressed to it (`m2-reference::reports`).
 would fail loudly on a drift, because the harness decodes the node's own bytes with them. This one
 would not -- a drifted copy encodes an instruction the running service misreads, and the harness
 would be submitting work nobody asked for with every row still green. So `prepare-nut.sh` checks
-*every* polkajam dependency in the workspace manifest against the oracle's pin, not one crate by
-name: the check it replaced looked for `jam-node` in a manifest that has never had one, and had
-therefore never fired.
+*all three* by name against the checkout, not one: the check two revisions ago looked for
+`jam-node` in a manifest that has never had one and so could never fire, and the one after it
+compared revision strings, which the workspace stopped having.
 
 `polkajam-fuzz` is no longer a dependency of anything here. The following small changes in
 polkajam remain prerequisites:

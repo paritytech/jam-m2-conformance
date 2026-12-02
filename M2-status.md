@@ -22,6 +22,18 @@ already held. And `:771`'s citation for deriving a later audit tranche changed f
 `$C(\mathbf{r})$` to `$N(\mathbf{r})$`, which the graypaper does not define either, so
 §48 is unchanged and is now a question someone else has also tripped over (§49).
 
+**The three polkajam crates came off git the same day.** polkajam published
+`jam-types`, `jam-std-common` and `jam-bootstrap-service-common` at **0.2.0** on
+2026-12-02, the workspace version the pin carries, and all three diff clean against the
+checkout at `1e11eedfc` -- 45 source files, the embedded SRS blob, and the same features
+and dependency versions. So the workspace takes them from crates.io and §6 closes after
+four runs of that check. What the git pin was for is kept rather than dropped:
+`prepare-nut.sh` now diffs the published sources against the checkout on every prepare,
+which is a stronger claim than the revision string it replaced, since a revision proves
+where code came from and bytes prove what it does. The oracle keeps its git pin
+permanently -- it needs `jam_node::hazmat`, and `jam-node` is published only as a 0.0.0
+placeholder.
+
 The GP 0.8.1 re-pin is in `sessions/gp081-seed3`, run at the same seed as the last
 GP 0.8.0 run so the two can be compared: the same four hard findings, and
 `n1_state_root_prior_matches` passing every block, so the node and the oracle agree
@@ -937,6 +949,7 @@ Result: the node accepts every ticket the emulator offers. `invalid ticket signa
 | Dry-run baseline | exits 0 — 137 rows, 122 hard and 15 soft, all passing |
 | Live run | exits 1 — correct; hard findings exist |
 | Spec pin | `jam-np/simple.md` @ `0657635` (2026-11-16), re-pinned 2026-12-02 from `aa0e2b8` (§49) |
+| Crate deps | `jam-types`, `jam-std-common`, `jam-bootstrap-service-common` from crates.io at `0.2.0`, diffed against the pin on every `prepare-nut.sh` (§6) |
 | Node pin | polkajam `1e11eedfc` (`polkajam 0.2.0`, GP 0.8.1), re-pinned 2026-11-30 from `d92cadd30` (`0.1.29`, GP 0.8.0) |
 
 ### Live results vs polkajam-as-NUT

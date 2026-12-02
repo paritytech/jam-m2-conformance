@@ -421,12 +421,14 @@ sender now say which it was and quote the connection's end, so the next
 occurrence names itself rather than being read as the node staying quiet.
 Whether the sender should re-dial instead is open; it has not recurred.
 
-## 6. crates.io 0.1.29 is not the pinned 0.1.29, and the difference is on the wire
+## 6. crates.io 0.1.29 is not the pinned 0.1.29, and the difference is on the wire — CLOSED 2026-12-02
 
-**Status:** open, and it settles a planned step rather than describing node
-behaviour. Found 2026-11-16, while moving the workspace off its git
-dependencies. Re-verified at each re-pin since; the GP 0.8.1 check
-(2026-12-01) is at the end and changes the shape of the answer.
+**Status:** CLOSED. polkajam published 0.2.0 on 2026-12-02; it diffs clean
+against the pinned revision, so the workspace now takes its three polkajam
+crates from crates.io and `scripts/prepare-nut.sh` keeps the guarantee the
+git pin used to carry. Found 2026-11-16, while moving the workspace off its
+git dependencies, and re-verified at every re-pin since — four runs, of which
+the fourth is the first clean one. The closing section is at the end.
 
 The polkajam split's last step was to stop depending on polkajam by git and
 take `jam-types` and `jam-std-common` from crates.io instead. Both are
@@ -536,6 +538,76 @@ diff `src` against the checkout at the revision the harness is pinned to. A
 new version number on code a generation behind would leave the harness
 exactly where it is. If the diff is clean, the git dependencies come out and
 this entry closes; if it is not, the table above gets a fourth column.
+
+### Closed 2026-12-02: 0.2.0 is the pinned revision, byte for byte
+
+polkajam published all three crates at **0.2.0** on 2026-12-02 (10:25-10:26
+UTC), the workspace version the pin `1e11eedfc` carries. The check this entry
+has described since 2026-11-16, run a fourth time, finally passes:
+
+| crate | path at the pin | src files | result |
+|---|---|---|---|
+| `jam-types` | `crates/jam-types` | 12 | identical |
+| `jam-std-common` | `crates/jam-std-common` | 30 | identical |
+| `jam-bootstrap-service-common` | `services/bootstrap-service/common` | 3 | identical |
+
+`diff -ru` is empty for all three, and the comparison went further than `src`:
+`jam-std-common`'s embedded `data/zcash-srs-2-11-uncompressed.bin` is the same
+blob, and the published manifests declare the same features and the same
+dependency versions the pin's workspace resolves to -- including
+`jam-std-common` depending on `jam-types` at exactly `0.2.0`, so there is one
+instance of it in the graph and not two.
+
+The diff was run against the bytes cargo actually resolves, not a lookalike
+download: the three tarballs' sha256 are the checksums cargo wrote into
+`Cargo.lock` (`c9bdc04e...`, `1c93f6e5...`, `97d282e8...`). `Cargo.lock`
+changed three `source` lines and three checksums and nothing else -- the
+dependency graph is identical. The workspace builds and **657 tests pass**,
+the same count as on the git dependencies.
+
+**What the git dependency was actually for, and what replaced it.** Not
+provenance. The three crates decode bytes the oracle produces, so what matters
+is that the harness and the oracle hold the *same code*; a matching revision
+string was only ever a proxy for that. `scripts/prepare-nut.sh` enforced the
+proxy, by requiring the workspace manifest to carry a polkajam git dependency
+on the oracle's revision -- and that guard fires the moment the last git
+dependency leaves, which is correct and was the whole blocker to closing this.
+It is replaced by `check_published_crates`, which runs after the checkout and
+asserts two things for each crate: the version declared in `Cargo.toml` equals
+the pinned checkout's workspace version, and the unpacked registry source
+diffs clean against the checkout. That is the stronger claim. A revision
+proves where code came from; bytes prove what it does, and only what it does
+can put the harness and the oracle on different wire formats.
+
+It runs on every prepare rather than only on a re-pin: the checkout is already
+on disk, the sources are already unpacked under `CARGO_HOME`, and the check is
+three directory diffs. All three failure paths were exercised rather than
+assumed -- a version that does not match the pin, a git dependency returning
+in place of a version, and a source file altered in the checkout -- and each
+reports which crate and what to do about it.
+
+**What has not changed.** The oracle keeps its git pin, permanently. It needs
+`jam_node::hazmat` -- the node's `auditing`, `chain`, `chainspec`, `keystore`
+and `util` internals, re-exported behind a feature -- and `jam-node` is not
+published: crates.io has the name at 0.0.0, a single `main.rs` printing
+"Hello, world!". Nor should it be taken from a registry if it ever is, because
+`prepare-nut.sh` builds the node under test and the oracle from one checkout
+and that identity is the basis for trusting a verdict. `prepare-nut.sh` said
+as much before this was done: *"the workspace is on its way to having no
+polkajam dependency at all, and the oracle will still have one."*
+
+**And the version is still not the guarantee.** polkajam publishes from a
+moving trunk, so the next 0.2.x may or may not be the revision the oracle
+runs. This entry closes because the check passes and now has somewhere to
+live, not because a number lined up -- which is exactly the mistake the
+original finding recorded, when two different things both called themselves
+0.1.29.
+
+**The other half stays open.** DESIGN open question 6 -- asking `jam-np` for
+tags -- is about a different repository and is unaffected. The equivalent ask
+for polkajam, that a published version be tagged against the revision it was
+published from, is worth making and would turn `check_published_crates` from
+a safeguard into a formality.
 
 ## 7. The harness and the oracle resolved different codec versions — CLOSED 2026-11-19
 
