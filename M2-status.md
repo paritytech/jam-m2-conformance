@@ -940,8 +940,8 @@ Result: the node accepts every ticket the emulator offers. `invalid ticket signa
 | | |
 |---|---|
 | Crates | 7 (`jamnp-s`, `m2-oracle-proto`, `m2-reference`, `m2-emu`, `m2-scenario`, `m2-runner`, `m2-sim`) |
-| Rust | 44.0k lines under `crates/*/src`, 50.3k with the integration tests |
-| `cargo test --workspace` | **657 passed / 0 failed** (plus the oracle tree's own) |
+| Rust | 44.3k lines under `crates/*/src`, 50.6k with the integration tests |
+| `cargo test --workspace` | **663 passed / 0 failed** (plus the oracle tree's own) |
 | Lanes implemented | N0, N1, N2, N3, N4, N6, and N7 — six of N7's nine rows, the other three blocked rather than unstarted. N5 parked — see the ladder |
 | Fault injection | 78 named `SimFault` variants, 25 integration tests across 17 files, one per lane |
 | `cargo fmt --all --check` | clean |
@@ -1850,7 +1850,7 @@ have been failed for it.
 ./scripts/prepare-nut.sh
 
 # Harness checks.
-cargo test --workspace            # 592 passed / 0 failed
+cargo test --workspace            # 663 passed / 0 failed
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets
 
