@@ -4153,3 +4153,125 @@ not fewer, and the probe arrives.
 that went nowhere is recorded, the close that caused it is recorded against
 the ticket it was outstanding for, and §45's row still reports it. The
 harness works around the behaviour rather than hiding it.
+
+---
+
+## 48. The tranche redesign changes what a tranche is, and `simple.md` asks for a derivation the graypaper does not define
+
+**Status:** open, spec finding, found 2026-12-02 on the first day of work
+towards N5 — before a row was written, which is where this kind of thing is
+cheapest to find. It does not block N5 at the tiny preset; it blocks the
+later-tranche rows at any preset, and it is a question for `jam-np` and the
+graypaper rather than for a node.
+
+### The two documents disagree about where a tranche comes from
+
+`simple.md:769-771`, on a later-tranche audit announcement:
+
+> For a later tranche announcement, recipients should verify the signature
+> and then derive the tranche from its VRF output ($C(\mathbf{r})$ in the
+> GP).
+
+There is no such function in the graypaper. Checked against every release
+from v0.7.0 to **v0.8.1** (`text/auditing.tex`):
+
+- $C(\wrX)$ is the **candidate work-package bundle** — *"we are assured we
+  will be able to reconstruct some candidate work-package bundle
+  $C(\wrX) \in \blob$"* — which is a blob, not a tranche.
+- The later-tranche signature is $s_n(\wrX)$, lower case, and capital $S$ is
+  the set the **Ed25519 announcement statement** must be in. `simple.md`
+  cites "$S(\mathbf{r})$" for the signature, which is neither.
+- The graypaper's tranche is not derived from anything. It is a *time*:
+  *"Every $C_T = 8$ seconds following a new time slot, a new tranche
+  begins"*. Whether tranche $n$ requires an audit of $\wrX$ is decided by a
+  threshold against the no-shows of the tranche before:
+
+      s_n(r) ∈ bssig{κ[v]_bs}{X_audit ⌢ banderout(H_vrfsig) ⌢ blake(r) ⌢ n}{[]}
+      a_n(r) ≡ (|κ| / (65536·F)) · decode₂(banderout(s_n(r))₀‥₂) < |A_{n-1}(r) \ J_⊤(r)|
+
+  with bias factor $F = 2$. **The tranche index is inside the signed
+  message**, so a verifier must already know $n$ to check the signature at
+  all — and `simple.md`'s announcement does not carry it.
+
+So the instruction cannot be followed: there is nothing to derive the tranche
+*from*, and the quantity a recipient would need to verify the signature is
+the quantity it was told to derive.
+
+### Both halves of polkajam are self-consistent, and they implement different protocols
+
+| | later-tranche VRF message | how a recipient gets the tranche |
+|---|---|---|
+| graypaper v0.8.1 | `jam_audit ⌢ H_vrfsig ⌢ blake(r) ⌢ n` | it is the wall clock; the VRF decides *whether*, not *when* |
+| polkajam `main` (the pin) | `AuditSubsequent(entropy, report, tranche)` — the same bytes | from the announcement, which carries the tranche and an Ed25519 statement over it |
+| `simple.md` @ `aa0e2b8` | not stated | "derive … from its VRF output" |
+| `feat/tranche-redesign` | `AuditSubsequent(entropy, report)` — **tranche dropped** | `later_tranche_from_entropy(out, max) = 1 + le_u64(out₀‥₈) mod max` |
+
+The pinned node signs exactly the graypaper's message, which this repository
+now checks rather than assumes: `audit.rs`'s `agrees_with_the_pinned_node`
+builds both messages from the graypaper and asserts them against
+`bandersnatch::Message`. It passes on the pin, and the later half of it would
+fail on the redesign branch.
+
+That is the real content of "the tranche redesign": not a wire format change
+but a **mechanism** change. On the branch a tranche is a delay sampled from
+your own VRF output, uniform in `1..=max_tranche`, fixed when you first see
+the report and independent of anyone's no-shows — Polkadot's approval-voting
+assignment, in other words. In the graypaper a tranche is a point in time at
+which the no-show count is re-examined. `max_tranche_for(|κ|)` is 0 for
+`|κ| ≤ 30` and grows as `(|κ| - 30)·100 / expected_tranche_size`, a bound
+with no counterpart in either document.
+
+This also explains §32's observation that the format could not be
+cherry-picked onto `main`. It is not that the receiver needs two helper
+functions; it is that the two branches do not agree on what they are
+computing.
+
+### What it costs this harness
+
+**Nothing at the tiny preset, which is where N5 will run.** `|κ| = 6` gives
+two active cores, the initial tranche samples ten, so $\mathbf{a}_0$ is every
+available report for every auditor and no later tranche ever arises — on the
+branch `max_tranche_for(6) = 0` rejects later-tranche announcements outright
+(`Error::TrancheOutOfBounds`), and under the graypaper there is nothing for a
+later tranche to do. The half of N5 that can run is the half both documents
+define the same way.
+
+**It blocks the later-tranche rows at any preset**, and they stay unwritten.
+A row cannot assert a tranche that one document derives, another signs, and
+the harness cannot compute without choosing a side.
+
+**It weakens the initial-tranche selection row at tiny**, which is worth
+saying before the row is read as stronger than it is: when the sample covers
+the whole chain, "announce everything" and a correct $\mathbf{a}_0$ are the
+same answer. The row only bites where active cores outnumber the sample,
+`|κ|/3 > 10`, i.e. `|κ| > 30`. That is an argument for eventually running N5
+at a wider preset, not for skipping the row — the signature still has to
+verify, and the announcement still has to name cores that are actually in
+the selection.
+
+### What is implemented
+
+`crates/m2-reference/src/audit.rs`, from the graypaper and not from
+`block_tracker.rs` (§18): the initial-tranche message, the Fisher-Yates
+shuffle and its numeric-sequence-from-hash, $\mathbf{a}_0$, signature
+verification, signing for emulated validators, and the $a_n$ threshold in its
+0.8.1 form. Eleven tests, including the boundary of the threshold and the
+agreement check against the pinned node's encoding.
+
+Two details the equations hide, both pinned by tests: the selection takes ten
+**cores** and *then* drops the idle ones, which is not the same as taking ten
+reports; and the threshold must be evaluated by multiplying out rather than
+dividing, since the graypaper's left-hand side is a rational and the rule is
+entirely about which side of it a sample falls.
+
+### The question to ask
+
+For `jam-np`, against `:769-771`: is the intended mechanism the sampled delay
+tranche that `feat/tranche-redesign` implements? If so the graypaper needs it
+too, since it currently defines a different one, and `$C(\mathbf{r})$` and
+`$S(\mathbf{r})$` need to become symbols that exist. If not, the announcement
+has to carry the tranche — as the graypaper's own statement $S$ does, and as
+the format `aa0e2b8` replaced did.
+
+Worth asking in the same breath as `jam-np` #27, and worth asking before
+anyone else implements `aa0e2b8`'s CE 144 from the text alone.

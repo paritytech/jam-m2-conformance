@@ -25,6 +25,7 @@
 #![deny(unsafe_code)]
 
 pub mod assurance;
+pub mod audit;
 pub mod availability;
 pub mod chain;
 pub mod import;

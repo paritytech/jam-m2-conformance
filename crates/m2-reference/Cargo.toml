@@ -12,3 +12,4 @@ jam-bootstrap-service-common = { workspace = true }
 jamnp-s = { path = "../../crates/jamnp-s" }
 jam-types = { workspace = true }
 thiserror = { workspace = true }
+blake2b_simd = { workspace = true }

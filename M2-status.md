@@ -740,6 +740,22 @@ redesign makes N5 *harder* rather than easier, because the current format derive
 tranche and cores from a Bandersnatch VRF output instead of declaring them; and the two
 formats are separable by message length, if a tolerant reader is ever wanted.
 
+**The derivation half of that is now built, and the other half turned out not to be
+buildable.** `m2-reference/src/audit.rs` implements the initial tranche from the graypaper
+v0.8.1 -- the `jam_audit` VRF message, the Fisher-Yates shuffle, the ten-core selection
+$\mathbf{a}_0$, and signature verification -- so a row can hold an announcement to the
+selection its own signature implies. Eleven tests, including one that checks the graypaper's
+message bytes against the pinned node's encoding rather than assuming they agree. The later
+tranche cannot be graded at all: `simple.md:769-771` asks a recipient to derive the tranche
+from the VRF output and cites a graypaper function that does not exist, while the graypaper
+signs the tranche index inside the message and decides the requirement from a no-show
+threshold. polkajam's `main` implements the graypaper's mechanism and the redesign branch
+implements a sampled delay tranche, so "the tranche redesign" is a change of mechanism
+rather than of format -- which is also why it cannot be cherry-picked. `findings.md` §48
+has the comparison and the question it raises for `jam-np`. At the tiny preset none of this
+costs the lane anything: two active cores against a ten-core sample means every report is
+in the initial tranche and no later tranche arises on either reading.
+
 **On N7.** Six rows of nine are built: unknown stream kind, malformed and truncated
 messages, slow-loris, flood (§37), kill-and-restart, and index rotation (§39). **The
 remaining three are blocked rather than unstarted** — equivocation and reorg both need
