@@ -3184,6 +3184,104 @@ mod tests {
         Ok(())
     }
 
+    /// `q` names the core a report became available on, and names it in the
+    /// block that made it available and in no other.
+    ///
+    /// N5's selection is a function of `q`, so a `q` read one block early or
+    /// late selects nothing and the lane would grade every announcement as
+    /// unjustified. The two ways to get it wrong are both reads of the wrong
+    /// state: ρ at the block instead of at its parent, from which every
+    /// newly available report has already been removed; and counting
+    /// assurances from the pool instead of from the block's own extrinsic.
+    /// This drives a real package to availability and pins both.
+    ///
+    /// Not a test of the rule -- `audit::just_became_available` owns that and
+    /// is tested against the graypaper's arithmetic directly. This is a test
+    /// of the plumbing either side of it.
+    #[test]
+    fn q_names_the_core_in_the_block_that_made_its_report_available(
+    ) -> Result<(), m2_reference::chain::ChainError> {
+        let chain = anchored_chain(45200)?;
+        let item = m2_reference::reports::trivial_work_item();
+        let work = chain.guarantee_work(vec![item], 0)?;
+        let report = work.guarantee.report.hash();
+        chain.submit_guarantee(&work.guarantee)?;
+
+        let mut slot = chain.best_slot()? + 1;
+        let mut available_in = None;
+        let mut quiet_block = None;
+        for _ in 0..24 {
+            let (anchor, _) = chain.best_block()?;
+            let engaged = chain.engaged_cores()?;
+            // Assure only once the core is engaged, which leaves the blocks
+            // before it carrying no assurances at all -- and one of those is
+            // what shows `q` is not simply reporting ρ.
+            if !engaged.is_empty() {
+                let assurances: Vec<_> = (0..jam_types::max_val_count())
+                    .map(|v| {
+                        m2_reference::assurance::as_received(
+                            &m2_reference::assurance::sign_assurance(v, anchor, &engaged),
+                            v,
+                        )
+                    })
+                    .collect();
+                chain.submit_assurances(&assurances)?;
+            }
+            let Some(block) = chain.author_block(slot)? else {
+                slot += 1;
+                continue;
+            };
+            slot += 1;
+            let q = chain
+                .newly_available_at(&block)?
+                .expect("the parent of an authored block is on the chain");
+            if q.iter().any(Option::is_some) {
+                available_in = Some((block, q));
+                break;
+            }
+            if block.extrinsic.assurances.is_empty() {
+                quiet_block = Some(q);
+            }
+        }
+
+        let (block, q) = available_in.expect("the report becomes available within 24 slots");
+        let named: Vec<(usize, jam_types::WorkReportHash)> = q
+            .iter()
+            .enumerate()
+            .filter_map(|(core, r)| r.map(|r| (core, r)))
+            .collect();
+        assert_eq!(
+            named,
+            vec![(0, report)],
+            "q names core 0 and the report that was guaranteed there, and nothing else"
+        );
+        assert_eq!(
+            q.len(),
+            jam_types::core_count() as usize,
+            "q is one entry per active core"
+        );
+
+        // The block that made it available is the posterior with it gone, so
+        // reading ρ there rather than at the parent would have found nothing.
+        let hash: [u8; 32] = block.header.hash().0;
+        let after = chain
+            .availability_at(&hash)?
+            .expect("the authored block is on the chain");
+        assert!(
+            after[0].is_none(),
+            "the core is free again in the block's own state, which is why q reads its parent"
+        );
+
+        // And a block carrying no assurances names nothing, so q is not
+        // reporting ρ under another name.
+        assert_eq!(
+            quiet_block.expect("a block was authored before the core was assured"),
+            vec![None; jam_types::core_count() as usize],
+            "a block with no assurances makes nothing available"
+        );
+        Ok(())
+    }
+
     /// A CE 133 submission carries the real package, and `package()` is the
     /// exact inverse of `from_package`.
     ///
