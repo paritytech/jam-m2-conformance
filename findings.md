@@ -604,10 +604,25 @@ original finding recorded, when two different things both called themselves
 0.1.29.
 
 **The other half stays open.** DESIGN open question 6 -- asking `jam-np` for
-tags -- is about a different repository and is unaffected. The equivalent ask
-for polkajam, that a published version be tagged against the revision it was
-published from, is worth making and would turn `check_published_crates` from
-a safeguard into a formality.
+tags -- is about a different repository and is unaffected.
+
+The equivalent ask for polkajam has been half answered already, and the half
+that landed is instructive. **A `v0.2.0` tag now exists**, noticed
+2026-12-02 while fetching that repository for something else. It points at
+`e35d1b15b`, which is **two commits past the revision this harness pins**,
+and the published crates are byte-identical across those two commits -- so
+the tag corroborates the check rather than contradicting it, and nothing
+here needs to move.
+
+It does not make `check_published_crates` a formality, which is what this
+paragraph expected a tag to do. A tag names the commit a version was
+published *from*; the question the check asks is whether that version is
+the revision the oracle is *built from*, and those are two different commits
+here. They agreed this time by luck of what changed in between. The ask
+worth making is therefore narrower than the one recorded above: not that
+published versions be tagged, which is now done, but that the tag be
+reachable from the published crate -- so that a consumer can tell which
+revision it holds without diffing it against one.
 
 ## 7. The harness and the oracle resolved different codec versions — CLOSED 2026-11-19
 
@@ -1600,12 +1615,41 @@ making it bigger.
 ## 22. One peer can stop a validator authoring, for as long as it keeps sending
 
 **Status:** open, settled 2026-11-25, and **fixed upstream**: polkajam
-PR [#1420](https://github.com/paritytech/polkajam/pull/1420) (draft, opened
-2026-11-27) runs the filter below on every block instead of only on
-disputes. Open here until it lands and the pin moves to a commit carrying
-it. First seen 2026-11-18 (`sessions/n3n4-3`),
+PR [#1420](https://github.com/paritytech/polkajam/pull/1420) runs the filter
+below on every block instead of only on disputes. Rebased onto upstream main
+`e35d1b15b` and marked ready for review on 2026-12-02; open here until it
+lands and the pin moves to a commit carrying it. First seen 2026-11-18
+(`sessions/n3n4-3`),
 reproduced through §21, and **re-diagnosed from scratch on 2026-11-25
 because the mechanism recorded here was wrong.**
+
+### Still live on upstream main, checked 2026-12-02
+
+Re-read at `e35d1b15b` before rebasing the fix, because a fortnight is long
+enough for someone else to have closed it. All three places below are
+unchanged: `on_assurance_received` still checks leaf, signer, duplicate and
+signature and never reads the bitfield; the composition filter is still
+gated on `disputes.verdicts.is_empty()`; and `progress` still returns
+`CoreNotEngaged` for the whole extrinsic.
+
+**The rebase conflict was our own pin's doing.** The PR was written against
+`92a7a16ee`, and `1e11eedfc` -- GP 0.8.1, polkajam#1259, the commit this
+harness pins -- flattened `AvailabilityAssurance`: the `statement:
+AvailabilityStatement` field became a bare `bitfield`, with a
+`statement(anchor)` method to rebuild the signed form. The filter reads
+`a.statement.bitfield` on one side of that commit and `a.bitfield` on the
+other, which is the entire conflict; the bitfield helper and both tests
+merged untouched. Dropping `statement.` also shortened the iterator chain
+under 100 columns, so rustfmt rewraps it -- applied, and the branch adds no
+`cargo +nightly fmt` diff that main does not already have.
+
+The fix was re-proven rather than assumed to still work. With only the
+composition hunk reverted on the rebased branch,
+`an_assurance_claiming_an_unengaged_core_does_not_cost_the_block` fails at
+`try_author_block` returning `None`, while
+`an_assurance_for_an_engaged_core_is_still_carried` passes either way. So
+the test still detects this bug as it exists on main today, and is not
+merely detecting that some filter ran.
 
 ### What this finding used to say, and why it was wrong
 

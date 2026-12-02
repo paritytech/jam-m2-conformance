@@ -940,12 +940,12 @@ Result: the node accepts every ticket the emulator offers. `invalid ticket signa
 | | |
 |---|---|
 | Crates | 7 (`jamnp-s`, `m2-oracle-proto`, `m2-reference`, `m2-emu`, `m2-scenario`, `m2-runner`, `m2-sim`) |
-| Rust | 40.3k lines under `crates/*/src`, 46.0k with the integration tests |
-| `cargo test --workspace` | **592 passed / 0 failed** (plus the oracle tree's own) |
+| Rust | 44.0k lines under `crates/*/src`, 50.3k with the integration tests |
+| `cargo test --workspace` | **657 passed / 0 failed** (plus the oracle tree's own) |
 | Lanes implemented | N0, N1, N2, N3, N4, N6, and N7 — six of N7's nine rows, the other three blocked rather than unstarted. N5 parked — see the ladder |
-| Fault injection | 76 named `SimFault` variants, 24 integration tests across 17 files, one per lane |
+| Fault injection | 78 named `SimFault` variants, 25 integration tests across 17 files, one per lane |
 | `cargo fmt --all --check` | clean |
-| `cargo clippy --workspace --all-targets` | 3 warnings, all pre-existing |
+| `cargo clippy --workspace --all-targets` | 5 warnings, all pre-existing |
 | Dry-run baseline | exits 0 — 137 rows, 122 hard and 15 soft, all passing |
 | Live run | exits 1 — correct; hard findings exist |
 | Spec pin | `jam-np/simple.md` @ `0657635` (2026-11-16), re-pinned 2026-12-02 from `aa0e2b8` (§49) |
