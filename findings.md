@@ -529,6 +529,14 @@ entry has run three times now, and which is cheap enough to keep running.
 Until polkajam publishes from the revisions it runs, or tags a release
 against one, the dependencies stay on git and a re-pin keeps re-checking.
 
+**2026-12-02: a publish is coming.** polkajam say the crates will go out in
+the next few days. That does not close this by itself -- what closes it is
+the same check as always, run against whatever is published: unpack it and
+diff `src` against the checkout at the revision the harness is pinned to. A
+new version number on code a generation behind would leave the harness
+exactly where it is. If the diff is clean, the git dependencies come out and
+this entry closes; if it is not, the table above gets a fourth column.
+
 ## 7. The harness and the oracle resolved different codec versions — CLOSED 2026-11-19
 
 **Status:** CLOSED 2026-11-19. The skew was fixed 2026-11-17; the guard
