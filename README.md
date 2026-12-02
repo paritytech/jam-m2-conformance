@@ -254,36 +254,41 @@ forwarding window, and an unknown-epoch probe that was never scheduled.
 
 ## Dependency wiring
 
-The workspace takes three polkajam crates as ordinary **git dependencies**
-pinned to a commit in the root `Cargo.toml` (DESIGN.md §8): `jam-types` and
-`jam-std-common` for the types and codecs the harness reads the wire with,
-and `jam-bootstrap-service-common` for the payload shape the dev chain
-spec's bootstrap service reads -- a work item that exports or imports
+The workspace takes three polkajam crates **from crates.io**, at the version
+the pinned revision carries, in the root `Cargo.toml` (DESIGN.md §8):
+`jam-types` and `jam-std-common` for the types and codecs the harness reads
+the wire with, and `jam-bootstrap-service-common` for the payload shape the
+dev chain spec's bootstrap service reads -- a work item that exports or imports
 segments is an encoded `Instructions` addressed to it. It does not take
 `jam-node`: `cargo tree -i jam-node` finds nothing here, because the engine
 runs out of process. Nothing from polkajam is vendored into this
 repository.
 
-Not from crates.io, and since the GP 0.8.1 pin not even in principle. The
-pin's workspace version is 0.2.0; nothing at 0.2.0 is published. All three
-crates stop at 0.1.29, from 2026-10-15, a protocol generation behind -- the
-published `AvailabilityAssurance` still carries the whole statement where
-the pin carries the bitfield alone. Nor did the published 0.1.29 ever match
-the 0.1.29 the pin once claimed: `ServiceActivityRecord` has
-`provided_count: u16` there and `u32` here, in a struct that derives
-`Encode`, so a harness built against one and an oracle built against the
-other would disagree about bytes in the state a lane diffs. polkajam
+These were git dependencies on the pinned commit until 2026-12-02. polkajam
 publishes from a moving trunk, so a version number does not identify a
-revision and the git rev is the only thing that does; findings.md §6 has the
-diffs and the check to repeat on a re-pin.
+revision: the published 0.1.29 never matched the 0.1.29 the pin once claimed
+(`ServiceActivityRecord` had `provided_count: u16` there and `u32` here, in a
+struct that derives `Encode`, so a harness built against one and an oracle
+built against the other would disagree about bytes in the state a lane
+diffs), and for a while nothing at the pin's version was published at all.
+polkajam published 0.2.0 on 2026-12-02 and it diffs clean against the pin,
+source file for source file.
 
-The reference oracle (`oracle/`) is **outside the workspace** and pins the
-same revision in its own `oracle/Cargo.toml`. `prepare-nut.sh` reads the pin
-from there -- the oracle's manifest is the one that still names `jam-node` --
-and refuses to build unless **every** polkajam dependency in the workspace
-manifest is on that same revision. (It used to look for `jam-node` in the
-workspace manifest, which has never had one, so the guard read an empty
-string and could not fire.) The one that would drift quietly is
+**The version is still not the guarantee**, and the build does not treat it
+as one. `prepare-nut.sh` diffs the published sources against the checkout on
+every prepare and refuses to build if they differ; findings.md §6 has the
+four runs of that check and what each found.
+
+The reference oracle (`oracle/`) is **outside the workspace** and keeps its
+git pin, permanently: it needs `jam_node::hazmat`, and `jam-node` is not
+published -- crates.io has the name at 0.0.0, a single `main.rs` printing
+"Hello, world!". `prepare-nut.sh` reads the revision from
+`oracle/Cargo.toml`, the manifest that still names `jam-node`, and refuses to
+build unless each of the three published crates matches that revision's code,
+file for file. (Two guards ago it looked for `jam-node` in the workspace
+manifest, which has never had one, so it read an empty string and could not
+fire; the guard after that compared revision strings, which the workspace
+stopped having.) The one that would drift quietly is
 `jam-bootstrap-service-common`: the other two decode the node's own bytes
 and would fail loudly, while a drifted payload shape encodes an instruction
 the running service misreads, with every row still green. It produces both

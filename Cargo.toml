@@ -16,8 +16,9 @@ edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/paritytech/jam-m2-conformance"
 
-# Three polkajam crates, as git dependencies pinned to a commit (DESIGN.md
-# §8). Nothing from polkajam is vendored into this repository.
+# Three polkajam crates, from crates.io at the version the pinned revision
+# carries (DESIGN.md §8). Nothing from polkajam is vendored into this
+# repository.
 #
 # `jam-node` is **not** here. The reference engine runs out of process, in
 # `oracle/`, which is outside this workspace and is the only thing that
@@ -26,42 +27,35 @@ repository = "https://github.com/paritytech/jam-m2-conformance"
 # the codecs the harness needs to read what comes off the wire, and the dev
 # service's payload types it needs to ask that service to do anything.
 #
-# Not from crates.io, and as of the GP 0.8.1 pin not even in principle: the
-# pin's workspace version is 0.2.0 and nothing at 0.2.0 is published. All
-# three crates stop at 0.1.29, from 2026-10-15, which is a protocol
-# generation behind -- its `AvailabilityAssurance` still carries the whole
-# statement, where the pin carries the bitfield alone. The published 0.1.29
-# also never matched the 0.1.29 the pin once claimed: `ServiceActivityRecord`
-# has `provided_count: u16` there and `u32` here, and that struct derives
-# `Encode`, so the two disagree about bytes in the state the N1 lane diffs.
-# polkajam publishes from a moving trunk, so a version number does not
-# identify a revision and a git rev is the only thing that does.
-# findings.md §6 has the diffs and the check to repeat on a re-pin.
+# These were git dependencies on `1e11eedfc` until 2026-12-02, because no
+# published version was the code the harness runs against -- polkajam
+# publishes from a moving trunk, so a version number names a point in time
+# rather than a revision, and a published 0.1.29 once differed from the
+# pinned 0.1.29 in three field widths of a struct that derives `Encode`.
+# polkajam published 0.2.0 on 2026-12-02 and it diffs clean against the pin,
+# source file for source file, so the version finally names the revision.
+# findings.md §6 has the four runs of that check and what each found.
 #
-# This pin is the single source of the polkajam revision for the workspace;
-# `oracle/Cargo.toml` carries the same one and `scripts/prepare-nut.sh` reads
-# it from there to build both binaries, so the node under test and the engine
-# that grades it are the same build. Re-pinning is deliberate -- upstream HEAD
-# has broken this workspace three times in four weeks -- so move it at most
-# once per milestone, in a commit of its own that records what changed.
+# **The version alone is not the guarantee**, and must never be taken for
+# one: crates.io versions are immutable but the trunk they come from is not,
+# so the next 0.2.x may or may not be the revision the oracle is built from.
+# `scripts/prepare-nut.sh` diffs the published sources against the checkout
+# on every prepare and refuses to build if they differ. Re-pinning means
+# moving the oracle's revision and these three versions together, and letting
+# that check prove they agree.
 #
-# **Every one of these moves together**, and `prepare-nut.sh` refuses to
-# build if they do not. Two of them would fail loudly on a drift, because
-# the harness decodes the node's bytes with them. The third would not:
-# `jam-bootstrap-service-common` is the payload shape the dev service reads,
-# so a drifted copy encodes an instruction the running service misreads, and
-# the harness would be submitting work nobody asked for with every row still
-# green.
+# `jam-bootstrap-service-common` is the one that would drift quietly. The
+# dev chain spec's bootstrap service reads its work payload as an encoded
+# `Instructions`, so a harness that wants a package to *do* anything --
+# export segments, import them -- has to build one with these types. The
+# other two would fail loudly, because the harness decodes the node's bytes
+# with them; a drifted copy of this one encodes an instruction the running
+# service misreads, and the harness would be submitting work nobody asked
+# for with every row still green.
 [workspace.dependencies]
-jam-types = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "1e11eedfc58bc483888f394fb718c7877b4d310c" }
-jam-std-common = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "1e11eedfc58bc483888f394fb718c7877b4d310c" }
-# The dev chain spec's bootstrap service reads its work payload as an
-# encoded `Instructions`, so a harness that wants a package to *do*
-# anything -- export segments, import them -- has to build one. Its own
-# description is "useful for interoperating and constructing work items".
-# Same revision as the rest: the service running in the node and the types
-# used to address it have to agree.
-jam-bootstrap-service-common = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "1e11eedfc58bc483888f394fb718c7877b4d310c" }
+jam-types = "0.2.0"
+jam-std-common = "0.2.0"
+jam-bootstrap-service-common = "0.2.0"
 
 async-trait = "0.1"
 quinn = { version = "0.11", features = ["rustls", "runtime-tokio", "log"] }
