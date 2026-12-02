@@ -800,10 +800,16 @@ predicate would have made it unfailable.
 Related: §4, which had the same defect under it and one real node gap left
 over once this was removed.
 
-## 9. The hazmat availability export cannot build a justification
+## 9. The hazmat availability export cannot build a justification — CLOSED 2026-11-19
 
-**Status:** open upstream; the harness is pinned to the proposed branch,
-and with it the whole of N4 is now reachable. Found 2026-11-17, starting N4.
+**Status:** closed by polkajam#1401, squash-merged to `d92cadd30` on
+2026-11-18; the pin moved there on 2026-11-19, and `hazmat::merkle` has
+re-exported all four symbols at every pin since. Found 2026-11-17, starting
+N4. The header carried "open upstream; the harness is pinned to the proposed
+branch" until 2026-12-02, by which time the export had been on upstream main
+for a fortnight and the pin had moved twice more — the body below said so
+from the day it happened, and nothing swept the status line. Reviewed and
+tagged 2026-12-02; nothing else in this entry changed.
 
 polkajam #1378 exported erasure coding and the justification builders so the
 harness could produce availability artifacts outside the node, and that is
