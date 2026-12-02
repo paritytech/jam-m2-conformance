@@ -30,7 +30,8 @@ a peer whose fault can be assigned to it is disconnected, where a timeout or ano
 legitimate failure is not. So the row reports a deliberate policy rather than a
 suspected defect, and it stays soft because `simple.md` neither prescribes that policy
 nor forbids it -- which leaves a gap two conformant implementations could differ
-across, and a question for `jam-np` rather than for the node (§45).
+across, and a question for `jam-np` rather than for the node. Asked there on
+2026-12-02 as `zdave-parity/jam-np` issue #27, with proposed wording (§45).
 
 `sessions/resume-seed3` is the current run: **571 rows, 3 hard findings**, all of them
 standing. It is the first run after §47, a harness defect the soft row turned up: the

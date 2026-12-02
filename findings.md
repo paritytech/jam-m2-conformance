@@ -3988,8 +3988,17 @@ nowhere says that a peer-assignable fault may cost the connection:
 policy is defensible and unwritten, and an implementation that reset the
 stream and kept the connection would be just as conformant. Two nodes can
 differ here and both pass, which is a gap in the protocol document rather
-than a defect in either of them. Raising it belongs in `jam-np`, against
-`:115-120`, and has not been raised yet.
+than a defect in either of them. Raised against `:115-120` as
+`zdave-parity/jam-np` issue #27 on 2026-12-02, carrying proposed wording:
+that an acceptor **may** close the connection for a fault attributable to
+the peer, that one which cannot be so attributed -- a timeout, or state not
+known because finality lags -- costs at most the stream, and that initiators
+should therefore not assume a connection survives a rejected submission. It
+notes that the document already closes a connection for one peer-assignable
+fault, the non-conforming certificate at `:20`, so the principle is present
+and only ungeneralised. Open; if it is answered the permissive way, this
+row's citation gains the sentence it currently lacks and the behaviour
+becomes gradeable as conformant rather than unlegislated.
 
 The row stays, and stays soft. It prints what a refusal cost -- which is
 worth a reader's attention whether or not the node meant it -- and it is

@@ -846,6 +846,14 @@ cannot guarantee the same validator holds the slot on both. `findings.md`
    the harness reports a mismatch against `proxy_index` as soft (§11 N2). Polkajam enforces
    its own rule with `Error::NotCorrectProxy`, so a client that selects differently is
    refused by it today.
+10. What may a refusal cost — the stream, or the connection? → `:115-120` makes a refusal
+    a stream-level act and the spec stops there, so a node that disconnects over a
+    peer-attributable fault and one that resets the stream are both conformant on the
+    text; polkajam does the former, deliberately. Proposed default: the acceptor *may*
+    close for a fault attributable to the peer, must not for one that is not (timeout,
+    finality lag), and initiators must not assume a connection survives a rejection.
+    Asked as `zdave-parity/jam-np` issue #27, 2026-12-02; graded soft until it is
+    answered (§45).
 
 ## 13. Roadmap
 
