@@ -52,7 +52,7 @@ cargo run -p m2-runner -- --preset mock --dry-run --session-dir /tmp/m2-dry
 PATH="$PWD/third_party/bin:$PATH" \
 cargo run -p m2-runner -- --preset polkajam --session-dir sessions/pj-1 \
   --seed 1 --validator-index 5 --base-port 40000 \
-  --startup-timeout 60 --observe-secs 300 --lanes n0,n1,n2,n3,n4,n6,n7
+  --startup-timeout 60 --observe-secs 300 --lanes n0,n1,n2,n3,n4,n5,n6,n7
 
 # 3. Your node.
 JAM_M2_IMAGE=ghcr.io/<team>/<client>:<tag> \
@@ -64,6 +64,15 @@ cargo run -p m2-runner -- --preset docker --session-dir sessions/<team>-1 \
 Start at `--lanes n0,n1,n2` and add lanes as they pass. A lane left out is
 neither graded nor exercised, so an early run stays short and its failures stay
 readable.
+
+**What run 2 fails today**, so you can tell polkajam's open defects from your
+checkout being wrong. As of 2026-12-03 at the pinned revision it reports five
+hard failures and no others: `ce129_boundary_parent_before_child`,
+`n2_unknown_epoch_reset_observed`, `n3_ce146_oversized_refused`,
+`n4_ce141_invalid_assurance_cost_a_block` and
+`n5_announcement_is_current_format`. Each is a known node-side divergence with
+a section of `findings.md` behind it; the last is the CE 144 wire format
+(§32), which the node will stop failing when the tranche redesign lands.
 
 ---
 
