@@ -22,7 +22,7 @@ use jamnp_s::{
     endpoint::{EndpointConfig, EndpointError},
     framing::{
         frame, frame_message, FrameReader, CE128, CE129, CE131, CE132, CE134, CE135, CE141, CE142,
-        UP,
+        CE144, UP,
     },
     trace::{mono_ts, wall_ts, Direction as TraceDir, Trace, TraceRecord},
     transport::{
@@ -145,6 +145,7 @@ pub struct Emulator {
     restart: Arc<Mutex<Option<m2_scenario::scenarios::n7::RestartFacts>>>,
     flood: Arc<Mutex<Option<m2_scenario::scenarios::n7::FloodFacts>>>,
     nut_announced_preimages: m2_scenario::scenarios::n6::HeardAnnouncements,
+    nut_announcements: m2_scenario::scenarios::n5::HeardAnnouncements,
     sync_probe_pending: Arc<AtomicBool>,
     /// Highest finalized slot the NUT has advertised over UP 0; see
     /// [`EmuShared::nut_final_slot`].
@@ -304,6 +305,10 @@ pub struct EmuShared {
     pub flood: Arc<Mutex<Option<m2_scenario::scenarios::n7::FloodFacts>>>,
     /// CE 142 announcements the NUT made, by the peer that heard each one.
     pub nut_announced_preimages: m2_scenario::scenarios::n6::HeardAnnouncements,
+    /// CE 144 audit announcements the NUT broadcast, by the peer that heard
+    /// each one. N5 grades *which* auditors heard a broadcast, not merely
+    /// that one was sent.
+    pub nut_announcements: m2_scenario::scenarios::n5::HeardAnnouncements,
     /// Cleared by whichever connection runs the sync probes, so they run once
     /// per run rather than once per peer.
     pub sync_probe_pending: Arc<AtomicBool>,
@@ -532,6 +537,7 @@ impl Emulator {
             restart: Arc::new(Mutex::new(None)),
             flood: Arc::new(Mutex::new(None)),
             nut_announced_preimages: Arc::new(Mutex::new(Vec::new())),
+            nut_announcements: Arc::new(Mutex::new(Vec::new())),
             sync_probe_pending: Arc::new(AtomicBool::new(true)),
             nut_final_slot: Arc::new(AtomicU32::new(NO_ADVERTISED_FINAL)),
             announce: broadcast::Sender::new(ANNOUNCE_BUFFER),
@@ -727,6 +733,7 @@ impl Emulator {
             restart: Arc::clone(&self.restart),
             flood: Arc::clone(&self.flood),
             nut_announced_preimages: Arc::clone(&self.nut_announced_preimages),
+            nut_announcements: Arc::clone(&self.nut_announcements),
             sync_probe_pending: Arc::clone(&self.sync_probe_pending),
             nut_final_slot: Arc::clone(&self.nut_final_slot),
             // Every validator but one is emulated, so the node under test
@@ -1489,6 +1496,24 @@ async fn handle_stream(
                 peer_index,
                 obs,
                 &shared.nut_announced_preimages,
+            );
+        }
+        // The NUT broadcasting an intent to audit (`simple.md:746-785`).
+        // Recorded per peer, because `:750-751` asks for a broadcast to all
+        // other auditors and a row grading "was an announcement sent" could
+        // not tell that from a node telling one neighbour.
+        //
+        // Read through `ce144_wire`, which accepts either revision's shape:
+        // the pinned node still sends the one `aa0e2b8` replaced
+        // (`findings.md` §32), and a lane that refused it would report
+        // silence where the node was announcing.
+        CE144 => {
+            crate::audit_io::handle_inbound_announcement(
+                &content,
+                peer_index,
+                wall_ts(),
+                obs,
+                &shared.nut_announcements,
             );
         }
         // Spec-known kinds outside this subset: reset rather than drop, so the

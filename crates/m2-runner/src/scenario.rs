@@ -16,11 +16,12 @@ use m2_scenario::dsl::{Check, Obs, ObsKind, ObsLog, Outcome, Scheduler, Severity
 use m2_scenario::scenarios::n0::{Ce128Probe, Ce129Probe};
 use m2_scenario::scenarios::n3::N3Ctx;
 use m2_scenario::scenarios::n4::N4Ctx;
+use m2_scenario::scenarios::n5::N5Ctx;
 use m2_scenario::scenarios::n6::N6Ctx;
 use m2_scenario::scenarios::obs::{
     EMU_SENT_131, EMU_SENT_132, RECV_CE131, RECV_CE132, TICKET_REFUSED,
 };
-use m2_scenario::scenarios::{n0, n1, n2, n3, n4, n6, n7};
+use m2_scenario::scenarios::{n0, n1, n2, n3, n4, n5, n6, n7};
 
 use crate::cli::LaneSet;
 use crate::report::{CheckOutcome, Finding};
@@ -32,6 +33,7 @@ pub(crate) struct RunCtx {
     pub n2: Option<N2Ctx>,
     pub n3: Option<N3Ctx>,
     pub n4: Option<N4Ctx>,
+    pub n5: Option<N5Ctx>,
     pub n6: Option<N6Ctx>,
     pub n7: Option<n7::N7Ctx>,
 }
@@ -88,6 +90,9 @@ pub(crate) fn evaluate(obs: &ObsLog, run_ctx: &RunCtx, selected: LaneSet) -> Eva
     }
     if let (true, Some(ctx)) = (selected.n4, &run_ctx.n4) {
         lanes.push(("N4", n4::all(ctx)));
+    }
+    if let (true, Some(ctx)) = (selected.n5, &run_ctx.n5) {
+        lanes.push(("N5", n5::all(ctx)));
     }
     if let (true, Some(ctx)) = (selected.n6, &run_ctx.n6) {
         lanes.push(("N6", n6::all(ctx)));
@@ -773,6 +778,10 @@ pub(crate) fn fabricated_run_ctx(
     // pass on a robustness lane would be the one row nobody should trust.
     Ok(RunCtx {
         n7: None,
+        // A dry run drives nothing to availability, so no block obliges an
+        // announcement and the lane's own control reports that rather than
+        // a node that stayed silent.
+        n5: None,
         // The fabricated log is written for a NUT at index 0, which initiates
         // to every emulated peer and so never needs a fallback dial.
         n0: n0::N0Ctx {
@@ -838,6 +847,7 @@ mod tests {
         n3: true,
         n7: true,
         n4: true,
+        n5: true,
         n6: true,
     };
 
