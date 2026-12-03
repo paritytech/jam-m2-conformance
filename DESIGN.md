@@ -726,6 +726,29 @@ the pool rather than from the block -- and a test drives a real package to
 availability to pin them, rather than asserting against a hand-made
 $\mathbf{q}$ that would agree with whichever mistake built it.
 
+**And so the whole requirement is computable, for any key.**
+`audit::required_initial_announcement` takes $\mathbf{q}$, an auditor's
+Bandersnatch secret and $\mathsf{banderout}(H_\mathrm{vrfsig})$ -- the
+header's entropy-source VRF *output*, which `audit::header_entropy` is the
+only place that derives, so the 96-byte signature cannot reach the selection
+by mistake -- and returns the $(\mathrm{core}, \mathrm{report})$ pairs that
+validator is obliged to audit. The harness can evaluate it **for the node
+under test**, because it generates the NUT's Bandersnatch secret and hands it
+over at launch (§7): what a conforming NUT owes is computed, not inferred
+from what it chose to announce. Two auditors of one block select differently,
+which is the construction's point and is what the forty-core test pins; at
+tiny they do not, which is `findings.md` §48's caveat and is pinned as a test
+too, so the row is never read as stronger than it is.
+
+**What is still not written is the row**, and the reason is `findings.md`
+§32 rather than anything above. The node on `main` sends the pre-`aa0e2b8`
+CE 144 -- declared cores, declared tranche, an Ed25519 signature -- so an
+announcement cannot be matched against `simple.md`'s format at all. Re-checked
+2026-12-03: the redesign is still on a branch, now 50 ahead of `main` and 25
+behind. The computed requirement above would compare cleanly against the
+cores that message declares, which makes the parked decision a smaller one
+than when it was taken; it has not been re-taken here.
+
 **What this lane still cannot assert, and why it is not the harness's
 fault.** The later-tranche rows. `simple.md:769-771` tells a recipient to
 derive the tranche from the signature's VRF output, citing a graypaper

@@ -197,6 +197,33 @@ impl RefChain {
             jam_types::max_val_count() as u64,
         )))
     }
+
+    /// What the validator holding `secret` is required to announce for
+    /// `block`, as `(core, report)` pairs (`simple.md:749-753`,
+    /// `auditing.tex` eq. `initialaudit`).
+    ///
+    /// Where the two halves of the audit requirement meet, and they come
+    /// from opposite ends of the block: `q` from the chain, via
+    /// [`Self::newly_available_at`] over the *parent*, and
+    /// `banderout(H_vrfsig)` from this block's own header. Neither is on the
+    /// wire, so what an auditor owes is computable before it says anything.
+    ///
+    /// `None` means the parent's state was not available, which is a fact
+    /// about the run rather than about the node: a row reading it as a
+    /// missing announcement would be grading the harness.
+    pub fn required_announcement_at(
+        &self,
+        block: &Block,
+        secret: &jam_std_common::bandersnatch::Secret,
+    ) -> Result<Option<Vec<(u16, WorkReportHash)>>, ChainError> {
+        let Some(q) = self.newly_available_at(block)? else {
+            return Ok(None);
+        };
+        let entropy = crate::audit::header_entropy(&block.header.entropy_source);
+        Ok(Some(crate::audit::required_initial_announcement(
+            &q, secret, &entropy,
+        )))
+    }
 }
 
 /// Diff two states: compare roots and report every key whose value differs

@@ -59,6 +59,20 @@ pub const INITIAL_SAMPLE: usize = 10;
 /// (`auditing.tex`, after eq. `latertranches`).
 pub const AUDIT_BIAS_FACTOR: u64 = 2;
 
+/// `banderout(H_vrfsig)`: the entropy every audit signature is taken over,
+/// from a block header's entropy-source signature (`auditing.tex`, eq.
+/// `initialaudit`).
+///
+/// The quantity the graypaper signs is the VRF **output** of the header's
+/// entropy source, not the 96-byte signature itself; they are different
+/// lengths of different things, and the output is not a prefix of the
+/// signature. Every function below takes the output, and this is the only
+/// place a header is turned into one, so a caller cannot reach them with the
+/// signature by mistake.
+pub fn header_entropy(entropy_source: &bandersnatch::vrf::Signature) -> Entropy {
+    entropy_source.vrf_output()
+}
+
 /// The message `s₀` signs: `X_audit ⌢ banderout(H_vrfsig)`.
 ///
 /// `H_vrfsig` is the block header's entropy-source signature; the quantity
@@ -254,6 +268,46 @@ pub fn verify_initial(
         .vrf_verify(&message, &[], &bandersnatch::Public(*public))
         .ok()
         .map(|()| signature.vrf_output())
+}
+
+/// The VRF output of this validator's `s₀`, without producing the signature.
+///
+/// Signing and asking the secret for the output are the same 32 bytes -- the
+/// signature carries the pre-output that the output is the hash of -- and
+/// `the_output_is_the_same_signed_or_not` checks that rather than taking it
+/// on trust. This is the cheaper half, and the half a harness wants: to know
+/// what a validator must announce it needs the output, not the proof.
+pub fn initial_output(secret: &bandersnatch::Secret, header_entropy: &Entropy) -> Entropy {
+    secret.vrf_output(&bandersnatch::Message::AuditInitial(*header_entropy))
+}
+
+/// What the validator holding `secret` is **required to announce** for a
+/// block: `a₀`, as `(core, report)` pairs.
+///
+/// The two inputs come from opposite ends of the block. `q` is chain state --
+/// [`just_became_available`] over ρ at the block's *parent* -- and
+/// `header_entropy` is [`header_entropy`] of the block's own header. Neither
+/// is on the wire, which is why an announcement can be graded against the
+/// protocol rather than against its own claims.
+///
+/// The seed is **this validator's** VRF output, so two validators holding the
+/// same `q` select differently. That is the whole construction: the selection
+/// is unpredictable to everyone but the auditor until the auditor publishes
+/// the signature that proves it.
+///
+/// The harness can evaluate this for the node under test, which is the point:
+/// it generates the NUT's Bandersnatch secret and hands it over at launch
+/// (`m2-runner`'s `keygen`), so what a conforming NUT owes is *computed*, not
+/// inferred from what it chose to announce.
+///
+/// Pairs come back in selection order -- the shuffle's order, not ascending
+/// by core. Compare as sets unless the order is meant to be asserted too.
+pub fn required_initial_announcement(
+    q: &[Option<WorkReportHash>],
+    secret: &bandersnatch::Secret,
+    header_entropy: &Entropy,
+) -> Vec<(u16, WorkReportHash)> {
+    initial_selection(q, &initial_output(secret, header_entropy))
 }
 
 /// Sign `s₀` for an emulated validator, so the harness can announce as one.
@@ -510,5 +564,73 @@ mod tests {
         let q = just_became_available(&prior, &[5, 4], 6);
         let picked = initial_selection(&q, &entropy(7));
         assert_eq!(picked, vec![(0, report(1))]);
+    }
+
+    #[test]
+    fn the_output_is_the_same_signed_or_not() {
+        // `required_initial_announcement` predicts a selection without
+        // building a proof. That is only sound if the output the secret
+        // gives directly is the output a verifier recovers from the
+        // signature, so it is checked rather than assumed.
+        let secret = secret(3);
+        let header = entropy(9);
+        let signature = sign_initial(&secret, &header);
+        let from_signature = verify_initial(&secret.public().0, &header, &signature)
+            .expect("our own signature verifies");
+        assert_eq!(initial_output(&secret, &header), from_signature);
+    }
+
+    #[test]
+    fn the_header_entropy_is_the_output_and_not_the_signature() {
+        // The one way to get `banderout` wrong is to pass the signature's
+        // own bytes, which are the right type and the wrong value. The
+        // output is a hash of the pre-output, so it is not a prefix of the
+        // signature either, and a test that only checked the length would
+        // not catch it.
+        let signature = bandersnatch::vrf::Signature(sign_initial(&secret(4), &entropy(2)));
+        let out = header_entropy(&signature);
+        assert_eq!(out, signature.vrf_output());
+        assert_ne!(out.0, signature.0[..32]);
+    }
+
+    #[test]
+    fn two_auditors_of_one_block_do_not_select_the_same_cores() {
+        // The construction's purpose, and the reason the selection takes a
+        // secret rather than a block. Forty cores against a ten-core sample,
+        // because at tiny every auditor selects everything and this says
+        // nothing -- which is `findings.md` §48's point about what the row
+        // is worth at `|kappa| = 6`.
+        let q: Vec<Option<WorkReportHash>> = (0..40).map(|i| Some(report(i as u8))).collect();
+        let header = entropy(11);
+        let ours = required_initial_announcement(&q, &secret(1), &header);
+        let theirs = required_initial_announcement(&q, &secret(2), &header);
+        assert_eq!(ours.len(), INITIAL_SAMPLE);
+        assert_eq!(theirs.len(), INITIAL_SAMPLE);
+        assert_ne!(ours, theirs);
+    }
+
+    #[test]
+    fn at_tiny_every_auditor_is_required_to_announce_everything() {
+        // Stated as a test so the selection row is never read as stronger
+        // than it is. Two active cores are inside a ten-core sample, so a
+        // correct `a_0` and "announce whatever is available" are the same
+        // answer, for every key.
+        let q = vec![Some(report(1)), Some(report(2))];
+        let header = entropy(12);
+        for seed in 0..8u8 {
+            let picked = required_initial_announcement(&q, &secret(seed), &header);
+            assert_eq!(picked.len(), 2);
+            assert!(picked.contains(&(0, report(1))));
+            assert!(picked.contains(&(1, report(2))));
+        }
+    }
+
+    #[test]
+    fn a_block_that_made_nothing_available_requires_no_announcement() {
+        // `simple.md:750-753` makes the duty conditional on becoming
+        // required. A block with an empty `q` requires nothing, and silence
+        // after one is correct behaviour rather than a missed announcement.
+        let q = vec![None, None];
+        assert!(required_initial_announcement(&q, &secret(1), &entropy(13)).is_empty());
     }
 }

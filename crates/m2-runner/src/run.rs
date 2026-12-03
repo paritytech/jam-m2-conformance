@@ -3184,24 +3184,30 @@ mod tests {
         Ok(())
     }
 
-    /// `q` names the core a report became available on, and names it in the
-    /// block that made it available and in no other.
+    /// A block with a report that just became available, and the pieces a
+    /// caller needs to reason about it.
+    struct Available {
+        chain: RefChain,
+        block: jam_std_common::Block,
+        q: Vec<Option<jam_types::WorkReportHash>>,
+        report: jam_types::WorkReportHash,
+        /// `q` at a block authored before anything was assured, which is the
+        /// control: it must name nothing.
+        quiet_block: Option<Vec<Option<jam_types::WorkReportHash>>>,
+    }
+
+    /// Guarantee one trivial package and assure it to availability, and
+    /// return the block that made it so.
     ///
-    /// N5's selection is a function of `q`, so a `q` read one block early or
-    /// late selects nothing and the lane would grade every announcement as
-    /// unjustified. The two ways to get it wrong are both reads of the wrong
-    /// state: ρ at the block instead of at its parent, from which every
-    /// newly available report has already been removed; and counting
-    /// assurances from the pool instead of from the block's own extrinsic.
-    /// This drives a real package to availability and pins both.
-    ///
-    /// Not a test of the rule -- `audit::just_became_available` owns that and
-    /// is tested against the graypaper's arithmetic directly. This is a test
-    /// of the plumbing either side of it.
-    #[test]
-    fn q_names_the_core_in_the_block_that_made_its_report_available(
-    ) -> Result<(), m2_reference::chain::ChainError> {
-        let chain = anchored_chain(45200)?;
+    /// Shared by the two `q` tests rather than written twice, because the
+    /// loop is the expensive part of both and neither is testing it: the
+    /// assurances only start once the core is engaged, which leaves the
+    /// blocks before it carrying none at all, and one of those is what shows
+    /// `q` is not simply reporting ρ.
+    fn drive_one_report_to_availability(
+        base_port: u16,
+    ) -> Result<Available, m2_reference::chain::ChainError> {
+        let chain = anchored_chain(base_port)?;
         let item = m2_reference::reports::trivial_work_item();
         let work = chain.guarantee_work(vec![item], 0)?;
         let report = work.guarantee.report.hash();
@@ -3213,9 +3219,6 @@ mod tests {
         for _ in 0..24 {
             let (anchor, _) = chain.best_block()?;
             let engaged = chain.engaged_cores()?;
-            // Assure only once the core is engaged, which leaves the blocks
-            // before it carrying no assurances at all -- and one of those is
-            // what shows `q` is not simply reporting ρ.
             if !engaged.is_empty() {
                 let assurances: Vec<_> = (0..jam_types::max_val_count())
                     .map(|v| {
@@ -3243,8 +3246,40 @@ mod tests {
                 quiet_block = Some(q);
             }
         }
-
         let (block, q) = available_in.expect("the report becomes available within 24 slots");
+        Ok(Available {
+            chain,
+            block,
+            q,
+            report,
+            quiet_block,
+        })
+    }
+
+    /// `q` names the core a report became available on, and names it in the
+    /// block that made it available and in no other.
+    ///
+    /// N5's selection is a function of `q`, so a `q` read one block early or
+    /// late selects nothing and the lane would grade every announcement as
+    /// unjustified. The two ways to get it wrong are both reads of the wrong
+    /// state: ρ at the block instead of at its parent, from which every
+    /// newly available report has already been removed; and counting
+    /// assurances from the pool instead of from the block's own extrinsic.
+    /// This drives a real package to availability and pins both.
+    ///
+    /// Not a test of the rule -- `audit::just_became_available` owns that and
+    /// is tested against the graypaper's arithmetic directly. This is a test
+    /// of the plumbing either side of it.
+    #[test]
+    fn q_names_the_core_in_the_block_that_made_its_report_available(
+    ) -> Result<(), m2_reference::chain::ChainError> {
+        let Available {
+            chain,
+            block,
+            q,
+            report,
+            quiet_block,
+        } = drive_one_report_to_availability(45200)?;
         let named: Vec<(usize, jam_types::WorkReportHash)> = q
             .iter()
             .enumerate()
@@ -3278,6 +3313,74 @@ mod tests {
             quiet_block.expect("a block was authored before the core was assured"),
             vec![None; jam_types::core_count() as usize],
             "a block with no assurances makes nothing available"
+        );
+        Ok(())
+    }
+
+    /// What a conforming auditor is *required* to announce for that block,
+    /// computed rather than inferred.
+    ///
+    /// The harness generates the NUT's Bandersnatch secret and hands it over
+    /// at launch, so it can evaluate `a₀` for the node's own key. That is
+    /// what makes a CE 144 row a conformance check instead of a shape check:
+    /// the cores an announcement declares can be compared against the ones
+    /// the protocol obliges that validator to audit.
+    ///
+    /// At tiny the two active cores sit inside a ten-core sample, so every
+    /// auditor is required to announce everything available -- see
+    /// `findings.md` §48 on what that costs the row. The assertion worth
+    /// making here is the plumbing one: the requirement is non-empty exactly
+    /// when `q` is, and it names the report `q` named.
+    #[test]
+    fn an_auditor_is_required_to_announce_the_report_that_just_became_available(
+    ) -> Result<(), m2_reference::chain::ChainError> {
+        let Available {
+            chain,
+            block,
+            report,
+            ..
+        } = drive_one_report_to_availability(45260)?;
+
+        let keys = jam_std_common::SecretKeyset::trivial(TEST_NUT_INDEX as u32);
+        let required = chain
+            .required_announcement_at(&block, &keys.bandersnatch)?
+            .expect("the parent of an authored block is on the chain");
+        assert_eq!(
+            required,
+            vec![(0, report)],
+            "the auditor owes an audit of the report that just became available on core 0"
+        );
+
+        // Every validator, not just the NUT: at tiny the sample covers the
+        // chain, so a key that selected nothing would mean the entropy or
+        // the shuffle was wired wrong rather than that this validator was
+        // lucky.
+        for v in 0..jam_types::max_val_count() {
+            let keys = jam_std_common::SecretKeyset::trivial(v as u32);
+            let theirs = chain
+                .required_announcement_at(&block, &keys.bandersnatch)?
+                .expect("the parent is on the chain");
+            assert_eq!(
+                theirs,
+                vec![(0, report)],
+                "validator {v} owes the same audit"
+            );
+        }
+
+        // And the parent made nothing available, so it obliges nobody. A
+        // requirement that did not depend on the block would show up here.
+        let parent = chain
+            .chain_blocks()?
+            .into_iter()
+            .find(|b| b.header.hash().0 == block.header.parent.0)
+            .expect("the parent is on the chain");
+        let keys = jam_std_common::SecretKeyset::trivial(TEST_NUT_INDEX as u32);
+        assert!(
+            chain
+                .required_announcement_at(&parent, &keys.bandersnatch)?
+                .expect("the grandparent is on the chain")
+                .is_empty(),
+            "the block before the one that made the report available obliges no audit"
         );
         Ok(())
     }
