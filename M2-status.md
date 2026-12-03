@@ -748,7 +748,7 @@ hidden it.
 | **M2-B** — Self-tested | N2 | 8 / 41 | ✅ **complete** — the N2 lane is complete, and the self-test mechanism now covers every implemented lane: 85 named faults, 26 integration tests, one file per lane. See below |
 | **M2-C** — Guaranteeing | N3 | 21 / 41 | ✅ **complete** — the lane runs against polkajam and every submission row is held to the fault bar (`m2-sim/tests/n3_*_sim_it.rs`, 36 tests) |
 | **M2-D** — Availability | N4 | 30 / 41 | ✅ **complete** — the lane runs; serve, assurance and inclusion rows all proven by injected faults (`n4_sim_it.rs`, `n4_inclusion_sim_it.rs`, 14 tests) |
-| **M2-E** — Audit & preimages | N5, N6 | 41 / 41 | ◑ **half** — N6 complete and passing (2026-11-20, `n6_sim_it.rs`, 9 tests). **N5's CE 144 announce lane built 2026-12-03**, receive-only and format-independent, every row posed against a stand-in (`n5_sim_it.rs`, 8 faults); no live run yet. See below |
+| **M2-E** — Audit & preimages | N5, N6 | 41 / 41 | ◑ **half** — N6 complete and passing (2026-11-20, `n6_sim_it.rs`, 9 tests). **N5's CE 144 announce lane built 2026-12-03**, receive-only and format-independent, every row posed against a stand-in (`n5_sim_it.rs`, 8 faults) **and run live 2026-12-03** (`n5-live-1`): every duty row hard-passed, the format row the only N5 failure. See below |
 | **M2-F** — Adversarial | N7 | + fault matrix | ◑ **as far as it goes** — six of DESIGN §11 N7's nine rows built; the other three are blocked, not unstarted (§34–40 of `findings.md`). See below |
 | **M2-G** — Rollout | — | ecosystem-gated | ⏳ not started — one node has ever been graded |
 
@@ -780,7 +780,18 @@ revision. The superseded-shape run is asserted whole, against a node rather than
 every duty row passes and only the format row fails. Two rows turn out to be reachable
 *only* through the superseded shape -- a current initial announcement declares no cores, so
 there is nothing for them to read -- which DESIGN §11 N5 records as a property of the wire
-rather than a gap in the test. The lane still has **not** been run against a live node.
+rather than a gap in the test.
+
+**And the lane has now run against one** (`n5-live-1`, 2026-12-03, polkajam at the pinned
+`1e11eedfc`, index 5, 300 s). It graded 69 N5 rows and the assertion the lane was built on
+held on the wire: every duty row hard-passed and `n5_announcement_is_current_format` was the
+only N5 failure. Four blocks obliged the node and it announced about each to all five
+auditor peers -- twenty announcements, every one the superseded shape. The run's other four
+hard failures are pre-existing and known, so this adds a measurement and not a discovery:
+§32 already said what shape the node sends, and what was not established until now is that
+nothing else about its announcing is wrong. No harness defect came out of it, which every
+other lane's first live run produced -- N6 took four runs -- so it is the exception rather
+than a result to lean on. One run is not a verdict (§4.1): one node, one index, one seed.
 
 §32 also carried two warnings for whenever the lane was picked up, and both have now been
 discharged. The redesign makes N5 *harder* rather than easier, because the current format
@@ -967,7 +978,7 @@ Result: the node accepts every ticket the emulator offers. `invalid ticket signa
 | Crates | 7 (`jamnp-s`, `m2-oracle-proto`, `m2-reference`, `m2-emu`, `m2-scenario`, `m2-runner`, `m2-sim`) |
 | Rust | 46.1k lines under `crates/*/src`, 52.8k with the integration tests |
 | `cargo test --workspace` | **699 passed / 0 failed** (plus the oracle tree's own) |
-| Lanes implemented | N0, N1, N2, N3, N4, N6, and N7 — six of N7's nine rows, the other three blocked rather than unstarted. N5's CE 144 announce lane is built and selectable; its rows have unit coverage but no live run yet — see the ladder |
+| Lanes implemented | N0, N1, N2, N3, N4, N6, and N7 — six of N7's nine rows, the other three blocked rather than unstarted. N5's CE 144 announce lane is built, selectable and run live once (2026-12-03): duty rows pass, the format row fails against the node's superseded wire shape — see the ladder |
 | Fault injection | 78 named `SimFault` variants, 25 integration tests across 17 files, one per lane |
 | `cargo fmt --all --check` | clean |
 | `cargo clippy --workspace --all-targets` | 5 warnings, all pre-existing |

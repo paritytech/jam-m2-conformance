@@ -2737,6 +2737,55 @@ format leaves ungradeable rather than about the lane:
   but it took posing both shapes against a node to see that a list naming
   only one of them reads as a coverage gap in the other.
 
+**The lane ran against a node on 2026-12-03** (`n5-live-1`, polkajam at the
+pinned `1e11eedfc`, seed 1, validator index 5, 300 s of observation, lanes
+n0-n6). It graded 618 checks, 69 of them N5, and the prediction the lane was
+designed around held exactly: **every duty row hard-passed and the format row
+was the only N5 failure.**
+
+| row | result | count |
+|---|---|---|
+| `n5_announced_when_required` | HARD PASS | 4 |
+| `n5_announced_only_when_obliged` | HARD PASS | 20 |
+| `n5_report_announced_once` | HARD PASS | 20 |
+| `n5_announced_the_required_reports` | HARD PASS | 20 |
+| `n5_announced_to_every_auditor` | HARD PASS | 4 |
+| `n5_announcement_is_current_format` | **FAIL** | 1 |
+
+Four blocks obliged the node, and it announced about each of them to all five
+auditor peers: twenty announcements, every one of them the superseded shape.
+The run's other four hard failures are all pre-existing and all known --
+`ce129_boundary_parent_before_child`, `n2_unknown_epoch_reset_observed`,
+`n3_ce146_oversized_refused` (§4) and `n4_ce141_invalid_assurance_cost_a_block`
+-- so the format row is the only thing this run added to the ledger, and it
+adds a measurement rather than a discovery: §32 already said the node sends
+the shape `aa0e2b8` replaced, and the lane was built format-independent
+because of it. What was not established until now is that nothing *else*
+about the node's announcing is wrong.
+
+**The two findings from the sim work reproduced on the wire**, which is the
+part that could not be shown from a hand-built byte string. Because every
+announcement declared its cores, the run emitted `n5_report_announced_once`
+and `n5_announced_the_required_reports` and never emitted
+`n5_one_initial_announcement_per_block` -- the per-report branch of the
+"never twice" rule, and the two superseded-only rows, all three reachable
+here precisely because the node is on the old shape. When the redesign lands
+this run's row list changes shape without any row changing meaning, and that
+is worth expecting rather than reading as a regression.
+
+**No harness defect.** Every other lane's first live run found one -- N6 took
+four (`n6-1` through `n6-4`, below) -- so a clean first run is the exception
+and not evidence that it will stay clean: a single live run is not a verdict
+(§4.1), and this one exercised one node, one index and one seed.
+
+**One row cannot be seen when it passes.** `n5_announcement_decodes` is
+emitted only on failure, so a healthy run leaves no trace of it at all, where
+every other row in the lane reports both ways. That is defensible -- it reads
+an observation the emulator logs rather than a property of a decoded message
+-- but it means the report cannot distinguish "every frame decoded" from "the
+check did not run", which is the distinction the controls exist to make
+everywhere else in the lane.
+
 **What it does not do**, recorded so the lane is not read as more than it
 is. It does not send, so the receive-side faults in DESIGN's N5 table are
 still unimplemented. It does not grade the selection: at tiny `a_0` is every
