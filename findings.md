@@ -2653,6 +2653,47 @@ to act on a preimage no service had requested is the rule working.
 
 **Status:** open, but **not** the node finding it first looked like.
 
+### Re-checked 2026-12-03, on picking N5 back up — still not landed
+
+The park decision below turns on one event: the redesign reaching `main`.
+Ten days on it has not, and the gap has widened rather than closed.
+
+- `origin/main` at `e35d1b15b` still has no `crates/node/src/auditing/np.rs`,
+  and still answers nothing for `select_cores_to_audit` or
+  `later_tranche_from_entropy`. `auditing/mod.rs:202` is unchanged:
+  `AnnouncementMessage { initiator, tranche_index, announcement }`, carrying
+  declared cores and a 64-byte Ed25519 signature where `simple.md:778` asks
+  for a validator index, an intent byte and a 96-byte Bandersnatch
+  signature.
+- `feat/tranche-redesign` is now **50 ahead of `main` and 25 behind**
+  (`git rev-list --left-right --count origin/main...origin/feat/tranche-redesign`),
+  against 46/22 on 2026-11-22. Its newest commit is #1422, 2026-11-27, so
+  the branch is still being developed and has drifted further from the
+  trunk in both directions.
+- The announcement path is live on `main`, so the divergence is not
+  theoretical: `controller.rs:904` builds the announcement and `:1475`
+  sends it over CE 144 on every tranche with reports to audit.
+
+**What changed on this side, and what it is worth.** The announce row still
+cannot be written, but the quantity it would assert *can now be computed*.
+The harness generates the NUT's Bandersnatch secret and hands it over at
+launch, so it can evaluate `a_0` for the node's own key:
+`audit::required_initial_announcement` takes `q`, the secret and
+`banderout(H_vrfsig)` and returns the `(core, report)` pairs that validator
+is obliged to audit. The node's superseded message declares exactly those
+pairs, in `cores`. So the behavioural comparison -- *are the cores it
+announced the cores the protocol requires* -- is one decode away from being
+gradeable, against the format `main` actually sends, with no side taken on
+the tranche question.
+
+That does not reverse the park decision, which is a judgement about whether
+grading a format expected to disappear is worth the decoder it costs. It
+narrows it: what the decoder would buy is no longer "a shape check on a
+dying format" but the lane's strongest row, and the rest of that row --
+`q`, the entropy, the selection -- is already written and tested. The
+decision is now a smaller one than it was, and it is worth re-taking rather
+than inheriting.
+
 **One answer landed 2026-11-25** (issue #36) and it is a node-side bug for
 whenever N5 unparks: *"Yeah we should accept batched CE 144/145 messages.
 This was recently added to the spec so possibly just not implemented fully
