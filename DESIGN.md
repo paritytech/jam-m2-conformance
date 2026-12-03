@@ -740,14 +740,38 @@ which is the construction's point and is what the forty-core test pins; at
 tiny they do not, which is `findings.md` §48's caveat and is pinned as a test
 too, so the row is never read as stronger than it is.
 
-**What is still not written is the row**, and the reason is `findings.md`
-§32 rather than anything above. The node on `main` sends the pre-`aa0e2b8`
-CE 144 -- declared cores, declared tranche, an Ed25519 signature -- so an
-announcement cannot be matched against `simple.md`'s format at all. Re-checked
-2026-12-03: the redesign is still on a branch, now 50 ahead of `main` and 25
-behind. The computed requirement above would compare cleanly against the
-cores that message declares, which makes the parked decision a smaller one
-than when it was taken; it has not been re-taken here.
+**And the lane grades the duty, not the format.** The node on `main` sends
+the pre-`aa0e2b8` CE 144 -- declared cores, declared tranche, an Ed25519
+signature -- and the redesign that fixes it is still on a branch, 50 ahead of
+`main` and 25 behind as of 2026-12-03 (`findings.md` §32). A lane written
+against the current format alone would therefore fail every row for one
+cause, every run: true, and useless, because a lane whose every row fails
+stops being read.
+
+So the format lives in one place, `jamnp_s::codec::ce144_wire`, which reads
+either revision into a single `SeenAnnouncement`. Above that seam the lane
+mentions no format at all. What it asserts is what neither revision changed:
+announce when newly required (`:750-753`), never announce one report twice in
+the context of one block (`:755-756`), announce nothing for a block that made
+nothing available, broadcast to *every* auditor rather than one (`:750-751`),
+and -- where the arriving shape declares its reports -- announce the ones the
+computed requirement names and no others. The wire divergence then gets
+exactly one row of its own, which is what keeps the rest informative while it
+is outstanding.
+
+Both halves of the seam are checked rather than assumed. The two shapes share
+no encoded size below 1050 bytes, which nothing sends at any preset; both
+decode paths must consume their payload exactly, so a damaged announcement of
+one shape is refused instead of being read as a well-formed message of the
+other; and a test asserts that against the superseded format the five duty
+rows still pass while only the format row fails. When the redesign lands, the
+switch is a decode.
+
+**Two things this lane deliberately does not do.** It does not send: the
+faults in the table above -- a tranche byte or a core on an initial-tranche
+intent, an intent discriminator outside `{0,1}` -- are the harness
+*announcing* to the node, and are not implemented. And it does not grade the
+selection as such, for the reason the next paragraph gives.
 
 **What this lane still cannot assert, and why it is not the harness's
 fault.** The later-tranche rows. `simple.md:769-771` tells a recipient to

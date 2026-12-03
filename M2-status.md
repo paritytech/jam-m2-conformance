@@ -748,22 +748,36 @@ hidden it.
 | **M2-B** — Self-tested | N2 | 8 / 41 | ✅ **complete** — the N2 lane is complete, and the self-test mechanism now covers every implemented lane: 76 named faults, 24 integration tests, one file per lane. See below |
 | **M2-C** — Guaranteeing | N3 | 21 / 41 | ✅ **complete** — the lane runs against polkajam and every submission row is held to the fault bar (`m2-sim/tests/n3_*_sim_it.rs`, 36 tests) |
 | **M2-D** — Availability | N4 | 30 / 41 | ✅ **complete** — the lane runs; serve, assurance and inclusion rows all proven by injected faults (`n4_sim_it.rs`, `n4_inclusion_sim_it.rs`, 14 tests) |
-| **M2-E** — Audit & preimages | N5, N6 | 41 / 41 | ◑ **half** — N6 complete and passing (2026-11-20, `n6_sim_it.rs`, 9 tests). **N5 parked**, see below |
+| **M2-E** — Audit & preimages | N5, N6 | 41 / 41 | ◑ **half** — N6 complete and passing (2026-11-20, `n6_sim_it.rs`, 9 tests). **N5's CE 144 announce lane built 2026-12-03**, receive-only and format-independent; no live run yet. See below |
 | **M2-F** — Adversarial | N7 | + fault matrix | ◑ **as far as it goes** — six of DESIGN §11 N7's nine rows built; the other three are blocked, not unstarted (§34–40 of `findings.md`). See below |
 | **M2-G** — Rollout | — | ecosystem-gated | ⏳ not started — one node has ever been graded |
 
-**On N5, the one designed lane with no implementation.** Not blocked on effort. `jam-np`
-replaced the CE 144/145 wire format on 2026-10-26 (`aa0e2b8`); polkajam `main` still speaks
-the superseded one, and the replacement sits on an unmerged branch
-(`feat/tranche-redesign`). Grading a format that is about to be replaced would produce rows
-about a node nobody will run again, so the lane waits for the redesign to land.
-`findings.md` §32 records the decision and two things that are easy to forget by then: the
-redesign makes N5 *harder* rather than easier, because the current format derives the
-tranche and cores from a Bandersnatch VRF output instead of declaring them; and the two
-formats are separable by message length, if a tolerant reader is ever wanted.
+**On N5, the lane that was parked and is now partly built.** `jam-np` replaced the
+CE 144/145 wire format on 2026-10-26 (`aa0e2b8`); polkajam `main` still speaks the
+superseded one, and the replacement still sits on an unmerged branch
+(`feat/tranche-redesign`, 50 ahead of `main` and 25 behind as of 2026-12-03). The lane
+waited on that from 2026-11-23, on the reasoning that grading a format about to be replaced
+produces rows about a node nobody will run again.
 
-**The derivation half of that is now built, and the other half turned out not to be
-buildable.** `m2-reference/src/audit.rs` implements the initial tranche from the graypaper
+**That decision was re-taken on 2026-12-03** with the costs measured rather than assumed,
+and the answer changed: the decoder is ~15 lines and *none* of the lane around it is
+format-specific, so the two were separated instead of waiting. `jamnp_s::codec::ce144_wire`
+is the only place either shape exists and reads both into one `SeenAnnouncement`;
+`m2_scenario::scenarios::n5` grades the announce duty and names no format at all, with the
+divergence confined to one row of its own. A test asserts the property that makes the split
+worth having: against the superseded shape the five duty rows pass and only the format row
+fails. When the redesign lands, the switch is a decode. The lane is receive-only -- the
+harness does not announce, so DESIGN's N5 receive-side faults are unbuilt -- and it has unit
+coverage but has not yet been run against a live node. `findings.md` §32 records both
+decisions and the measurements each was taken on.
+
+§32 also carried two warnings for whenever the lane was picked up, and both have now been
+discharged. The redesign makes N5 *harder* rather than easier, because the current format
+derives the tranche and cores from a Bandersnatch VRF output instead of declaring them --
+that derivation is built, below. And the two formats are separable by message length if a
+tolerant reader is ever wanted -- one is, and the separability is a test rather than a note.
+
+**The derivation is built; the later-tranche half turned out not to be buildable.** `m2-reference/src/audit.rs` implements the initial tranche from the graypaper
 v0.8.1 -- the `jam_audit` VRF message, the Fisher-Yates shuffle, the ten-core selection
 $\mathbf{a}_0$, and signature verification -- so a row can hold an announcement to the
 selection its own signature implies. Eleven tests, including one that checks the graypaper's
@@ -940,13 +954,13 @@ Result: the node accepts every ticket the emulator offers. `invalid ticket signa
 | | |
 |---|---|
 | Crates | 7 (`jamnp-s`, `m2-oracle-proto`, `m2-reference`, `m2-emu`, `m2-scenario`, `m2-runner`, `m2-sim`) |
-| Rust | 44.6k lines under `crates/*/src`, 50.8k with the integration tests |
-| `cargo test --workspace` | **669 passed / 0 failed** (plus the oracle tree's own) |
-| Lanes implemented | N0, N1, N2, N3, N4, N6, and N7 — six of N7's nine rows, the other three blocked rather than unstarted. N5 parked — see the ladder |
+| Rust | 46.0k lines under `crates/*/src`, 52.2k with the integration tests |
+| `cargo test --workspace` | **698 passed / 0 failed** (plus the oracle tree's own) |
+| Lanes implemented | N0, N1, N2, N3, N4, N6, and N7 — six of N7's nine rows, the other three blocked rather than unstarted. N5's CE 144 announce lane is built and selectable; its rows have unit coverage but no live run yet — see the ladder |
 | Fault injection | 78 named `SimFault` variants, 25 integration tests across 17 files, one per lane |
 | `cargo fmt --all --check` | clean |
 | `cargo clippy --workspace --all-targets` | 5 warnings, all pre-existing |
-| Dry-run baseline | exits 0 — 137 rows, 122 hard and 15 soft, all passing |
+| Dry-run baseline | exits 0 — 138 rows, 122 hard and 16 soft, all passing (every lane selected; N5 contributes none, a dry run driving nothing to availability) |
 | Live run | exits 1 — correct; hard findings exist |
 | Spec pin | `jam-np/simple.md` @ `0657635` (2026-11-16), re-pinned 2026-12-02 from `aa0e2b8` (§49) |
 | Crate deps | `jam-types`, `jam-std-common`, `jam-bootstrap-service-common` from crates.io at `0.2.0`, diffed against the pin on every `prepare-nut.sh` (§6) |
@@ -1272,13 +1286,14 @@ result — confirm the checks were *exercised*, not merely *not failed*.
 
 ## 4. What is not covered yet
 
-Six of the seven designed lanes are implemented and one is parked, so what follows is a
-list of real gaps rather than of unstarted work.
+All seven designed lanes now have an implementation, N5's being the newest and the
+narrowest, so what follows is a list of real gaps rather than of unstarted work.
 
 - **Protocols asserted:** UP 0, CE 128, CE 129, CE 131, CE 132, CE 133, CE 134, CE 135,
-  CE 137–141, CE 142, CE 143, CE 146, CE 148. **Not asserted: CE 136, CE 144, CE 145, CE 147**
-  — the auditing and disputes protocols, which belong to the parked N5 lane. CE 136 and
-  CE 147 have codecs and no lane driving them.
+  CE 137–141, CE 142, CE 143, CE 146, CE 148, and **CE 144 receive-side** as of
+  2026-12-03. **Not asserted: CE 136, CE 145, CE 147**, and CE 144's send side — the
+  harness reads announcements but does not make them. CE 136 and CE 147 have codecs and no
+  lane driving them.
 - **Self-testing is built and used throughout.** M2-B's criterion is *transport and clock
   injectable, QUIC behaviour unchanged*, and all three pieces are built: `jamnp_s::transport`
   with a QUIC carrier and an in-process mock, `jamnp_s::clock` with the machine's clock and a
@@ -1850,7 +1865,7 @@ have been failed for it.
 ./scripts/prepare-nut.sh
 
 # Harness checks.
-cargo test --workspace            # 669 passed / 0 failed
+cargo test --workspace            # 698 passed / 0 failed
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets
 

@@ -73,6 +73,9 @@ pub(crate) struct RealRunData {
     pub(crate) preimage_requests: Arc<Mutex<Vec<m2_scenario::scenarios::n6::PreimageRequested>>>,
     /// CE 142 announcements the NUT made, by the peer that heard each.
     pub(crate) nut_announced_preimages: m2_scenario::scenarios::n6::HeardAnnouncements,
+    /// CE 144 audit announcements the NUT broadcast, by the peer that heard
+    /// each.
+    pub(crate) nut_announcements: m2_scenario::scenarios::n5::HeardAnnouncements,
     pub(crate) provocations: Arc<Mutex<Vec<m2_scenario::scenarios::n7::Provocation>>>,
     pub(crate) nut_alive_after: Arc<Mutex<Option<bool>>>,
     pub(crate) restart: Arc<Mutex<Option<m2_scenario::scenarios::n7::RestartFacts>>>,
@@ -280,12 +283,16 @@ pub(crate) fn build_real_run_ctx(
     let n4 = build_n4_ctx(data, &nut_blocks);
     crate::run::phase("ctx.build_n4", t);
     let n6 = build_n6_ctx(data, &nut_blocks, data.nut_index, &data.emu_indices);
+    let t = std::time::Instant::now();
+    let n5 = build_n5_ctx(data);
+    crate::run::phase("ctx.build_n5", t);
     Ok(RunCtx {
         n0,
         n1: Some(n1),
         n2: Some(n2),
         n3: Some(n3),
         n4: Some(n4),
+        n5: Some(n5),
         n6: Some(n6),
         // N7 only where the run provoked: an empty provocation list from a
         // run that never tried is not the same as a node that answered
@@ -293,6 +300,51 @@ pub(crate) fn build_real_run_ctx(
         // the second if it were handed a context either way.
         n7: build_n7_ctx(data),
     })
+}
+
+/// Build the N5 context: what the NUT announced, and what it owed.
+///
+/// The requirement is **computed**, not read off the node. For every block
+/// the reference chain holds, `required_announcement_at` gives the
+/// `(core, report)` pairs the NUT's own Bandersnatch key obliges it to
+/// audit -- `q` from ρ at the parent, entropy from the block's own header.
+/// The harness generates that key and hands it over at launch, so this is
+/// the node's actual obligation rather than an inference from its traffic.
+///
+/// A block whose parent state the chain cannot produce is skipped rather
+/// than recorded as obliging nothing: the lane distinguishes "this block
+/// obliged no audit" from "this run cannot say", and recording the second
+/// as the first would grade the harness's own gaps as node defects.
+fn build_n5_ctx(data: &RealRunData) -> m2_scenario::scenarios::n5::N5Ctx {
+    let secret = jam_std_common::SecretKeyset::trivial(data.nut_index as u32).bandersnatch;
+    let blocks = data
+        .ref_chain
+        .chain_blocks()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|block| {
+            let required = data
+                .ref_chain
+                .required_announcement_at(block, &secret)
+                .ok()
+                .flatten()?;
+            Some(m2_scenario::scenarios::n5::AuditableBlock {
+                header_hash: block.header.hash().0,
+                required: required.into_iter().map(|(core, r)| (core, r.0)).collect(),
+            })
+        })
+        .collect();
+    let heard = data
+        .nut_announcements
+        .lock()
+        .expect("the announcements")
+        .clone();
+    m2_scenario::scenarios::n5::N5Ctx {
+        heard,
+        blocks,
+        auditor_peers: data.emu_indices.iter().map(|&i| i as u16).collect(),
+        nut_index: data.nut_index as u16,
+    }
 }
 
 /// Build the N6 context from what the preimage announcer recorded.

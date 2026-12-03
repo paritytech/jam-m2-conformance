@@ -168,3 +168,21 @@ pub const NUT_SENT_142: u8 = 67;
 
 /// The NUT sent a CE 142 frame that would not decode.
 pub const NUT_SENT_BAD_142: u8 = 68;
+
+/// The NUT opened CE 144 and announced an intent to audit.
+///
+/// N5's codes start here. Recorded whichever revision's shape arrived: the
+/// code says an announcement was made, and [`NUT_SENT_SUPERSEDED_144`] says
+/// in which format, because those are different facts and `findings.md` §32
+/// is about the second.
+pub const NUT_SENT_144: u8 = 69;
+
+/// The announcement the NUT sent was in the CE 144 format `aa0e2b8`
+/// replaced.
+///
+/// Not a fault code. The node is self-consistent and the divergence belongs
+/// to one row of its own, not to every row that reads an announcement.
+pub const NUT_SENT_SUPERSEDED_144: u8 = 70;
+
+/// The NUT sent a CE 144 frame that would not decode as either revision.
+pub const NUT_SENT_BAD_144: u8 = 71;

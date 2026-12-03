@@ -6,6 +6,7 @@
 //! executes no core protocol logic.
 #![deny(unsafe_code)]
 
+pub mod audit_io;
 pub mod avail_io;
 pub mod emu;
 pub mod nut_block;

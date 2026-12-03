@@ -511,6 +511,7 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
             preimages_announced: Arc::clone(&shared.preimages_announced),
             preimage_requests: Arc::clone(&shared.preimage_requests),
             nut_announced_preimages: Arc::clone(&shared.nut_announced_preimages),
+            nut_announcements: Arc::clone(&shared.nut_announcements),
             provocations: Arc::clone(&shared.provocations),
             nut_alive_after: Arc::clone(&shared.nut_alive_after),
             restart: Arc::clone(&shared.restart),

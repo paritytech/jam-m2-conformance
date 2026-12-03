@@ -2686,13 +2686,45 @@ announced the cores the protocol requires* -- is one decode away from being
 gradeable, against the format `main` actually sends, with no side taken on
 the tranche question.
 
-That does not reverse the park decision, which is a judgement about whether
-grading a format expected to disappear is worth the decoder it costs. It
-narrows it: what the decoder would buy is no longer "a shape check on a
-dying format" but the lane's strongest row, and the rest of that row --
-`q`, the entropy, the selection -- is already written and tested. The
-decision is now a smaller one than it was, and it is worth re-taking rather
-than inheriting.
+### The decision was re-taken on 2026-12-03: scaffolding, not format
+
+The park held for ten days and the thing it waited on has not moved, so the
+question was re-asked with today's numbers rather than inherited. The answer
+is to build the lane and keep the format out of it.
+
+The costs came out differently than the park assumed. The decoder is two
+derive-only structs, ~15 lines, recoverable verbatim from `11e1de5^`; the
+lane around it is the expense, and **none of that lane is format-specific**.
+So the build splits along that line:
+
+- `jamnp_s::codec::ce144_wire` is the only place either shape exists. It
+  reads both into one `SeenAnnouncement`, and reports which it found.
+- `m2_scenario::scenarios::n5` grades the duty and names no format: announce
+  when newly required, never announce a report twice for one block, announce
+  nothing for a block that obliged nothing, broadcast to every auditor, and
+  announce the reports the computed requirement names. Six checks, fifteen
+  unit tests.
+- `m2_emu::audit_io` records what arrived, per peer, because `:750-751` asks
+  for a broadcast and a row counting messages could not tell that from a
+  node telling one neighbour.
+
+The format divergence is one row, and a test asserts the property that makes
+this worth doing: against the superseded shape the five duty rows pass and
+only the format row fails. Two more pin the seam -- the shapes share no
+encoded size below 1050 bytes, which nothing sends, and both paths consume
+their payload exactly, so a damaged announcement of one shape is refused
+rather than read as a well-formed message of the other.
+
+**What this buys when the redesign lands:** a decode. The lane, the
+recording, the context and the rows do not change.
+
+**What it does not do**, recorded so the lane is not read as more than it
+is. It does not send, so the receive-side faults in DESIGN's N5 table are
+still unimplemented. It does not grade the selection: at tiny `a_0` is every
+available report (§48), so what the cores row catches is a core announced
+with nothing on it or an available report left unannounced, not a wrong
+selection. And the later-tranche rows stay unwritten, which is §48 and not
+this.
 
 **One answer landed 2026-11-25** (issue #36) and it is a node-side bug for
 whenever N5 unparks: *"Yeah we should accept batched CE 144/145 messages.

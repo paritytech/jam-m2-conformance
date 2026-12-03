@@ -46,8 +46,12 @@ pub struct Cli {
     /// minutes to a run. N7 sends the node streams no conforming peer
     /// would send, and on an N7-only run it kills and restarts the node.
     ///
-    /// N5 is not implemented and is refused: it is parked until polkajam's
-    /// CE 144/145 redesign lands (`findings.md` §32).
+    /// N5 needs the same as N3 and N4 -- a package driven to availability,
+    /// since an auditor owes an announcement only once a report becomes
+    /// available -- and is opt-in for that reason rather than because it is
+    /// unimplemented. It grades the announce duty from whichever CE 144
+    /// shape arrives, and reports the wire divergence in one row of its own
+    /// (`findings.md` §32).
     #[arg(long, default_value = "n0,n1,n2", value_parser = LaneSet::parse)]
     pub lanes: LaneSet,
     /// Compare finished runs instead of making one: pass a session
@@ -82,6 +86,7 @@ pub struct LaneSet {
     pub n2: bool,
     pub n3: bool,
     pub n4: bool,
+    pub n5: bool,
     pub n6: bool,
     pub n7: bool,
 }
@@ -97,6 +102,7 @@ impl LaneSet {
             n2: false,
             n3: false,
             n4: false,
+            n5: false,
             n6: false,
             n7: false,
         };
@@ -107,16 +113,17 @@ impl LaneSet {
                 "n2" => set.n2 = true,
                 "n3" => set.n3 = true,
                 "n4" => set.n4 = true,
+                "n5" => set.n5 = true,
                 "n6" => set.n6 = true,
                 "n7" => set.n7 = true,
                 other => {
                     return Err(format!(
-                        "unknown lane {other:?}; implemented lanes are n0, n1, n2, n3, n4, n6, n7"
-                    ))
+                    "unknown lane {other:?}; implemented lanes are n0, n1, n2, n3, n4, n5, n6, n7"
+                ))
                 }
             }
         }
-        if !(set.n0 || set.n1 || set.n2 || set.n3 || set.n4 || set.n6 || set.n7) {
+        if !(set.n0 || set.n1 || set.n2 || set.n3 || set.n4 || set.n5 || set.n6 || set.n7) {
             return Err("no lanes selected".to_string());
         }
         Ok(set)
@@ -363,19 +370,22 @@ mod tests {
                 n2: true,
                 n3: false,
                 n4: false,
+                n5: false,
                 n6: false,
                 n7: false
             }
         );
-        // N5 is the unimplemented lane now that N7 exists: it is parked
-        // until polkajam's CE 144/145 redesign reaches `main`
-        // (`findings.md` §32). Asking for it must be refused rather than
-        // silently grading nothing.
+        // N5 is implemented as of the CE 144 announce lane: receive-only,
+        // and reading either revision's announcement shape because the node
+        // still sends the one `aa0e2b8` replaced (`findings.md` §32). It is
+        // opt-in like N3, N4, N6 and N7, for the same reason -- it needs a
+        // work package driven to availability.
+        assert!(LaneSet::parse("n5").is_ok(), "N5 is implemented");
         assert!(
-            Cli::try_parse_from(["m2-runner", "--lanes", "n5", "--session-dir", "/tmp/x"]).is_err()
+            Cli::try_parse_from(["m2-runner", "--lanes", "n5", "--session-dir", "/tmp/x"]).is_ok()
         );
-        assert!(LaneSet::parse("n5").is_err(), "N5 is not implemented");
-        assert!(LaneSet::parse("n7").is_ok(), "N7 is");
+        assert!(LaneSet::parse("n7").is_ok(), "N7 is too");
+        assert!(LaneSet::parse("n8").is_err(), "N8 is not a lane");
     }
 
     /// Only the ticket lanes need a plan, and proving one is the most
