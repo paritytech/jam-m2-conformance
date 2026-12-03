@@ -677,6 +677,12 @@ impl Emulator {
         Arc::clone(&self.assurances_seen)
     }
 
+    /// CE 144 audit announcements the NUT broadcast, with the peer each
+    /// reached.
+    pub fn nut_announcements(&self) -> m2_scenario::scenarios::n5::HeardAnnouncements {
+        Arc::clone(&self.nut_announcements)
+    }
+
     /// Connections that ended during the run, with the reason each gave.
     ///
     /// Read as a snapshot when the observation window closes, not at report

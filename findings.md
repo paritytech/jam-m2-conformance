@@ -2718,6 +2718,25 @@ rather than read as a well-formed message of the other.
 **What this buys when the redesign lands:** a decode. The lane, the
 recording, the context and the rows do not change.
 
+**The rows were posed against a node on 2026-12-03**
+(`m2-sim/tests/n5_sim_it.rs`), which the lane shipped without: every row had
+been shown to read a hand-built byte string and none had been shown to fire
+at a node. The stand-in now announces, and eight faults each cost exactly one
+row. Two findings came out of writing it, both about what the current wire
+format leaves ungradeable rather than about the lane:
+
+- **Two rows are reachable only through the superseded shape.** A
+  current-revision initial announcement declares no cores (`simple.md:762-764`),
+  so "announced the required reports" and "announced one report twice" have
+  nothing to read on one. Posing either therefore costs the format row as
+  well. They become independently reachable when the redesign lands and the
+  current shape declares its cores again.
+- **The "never twice" rule is two rows, not one**, and which one a run gets
+  depends on the shape: per report where the reports are on the wire, per
+  message where they are not. That was written into the lane deliberately,
+  but it took posing both shapes against a node to see that a list naming
+  only one of them reads as a coverage gap in the other.
+
 **What it does not do**, recorded so the lane is not read as more than it
 is. It does not send, so the receive-side faults in DESIGN's N5 table are
 still unimplemented. It does not grade the selection: at tiny `a_0` is every

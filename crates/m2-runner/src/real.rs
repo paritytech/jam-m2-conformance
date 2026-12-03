@@ -304,36 +304,10 @@ pub(crate) fn build_real_run_ctx(
 
 /// Build the N5 context: what the NUT announced, and what it owed.
 ///
-/// The requirement is **computed**, not read off the node. For every block
-/// the reference chain holds, `required_announcement_at` gives the
-/// `(core, report)` pairs the NUT's own Bandersnatch key obliges it to
-/// audit -- `q` from ρ at the parent, entropy from the block's own header.
-/// The harness generates that key and hands it over at launch, so this is
-/// the node's actual obligation rather than an inference from its traffic.
-///
-/// A block whose parent state the chain cannot produce is skipped rather
-/// than recorded as obliging nothing: the lane distinguishes "this block
-/// obliged no audit" from "this run cannot say", and recording the second
-/// as the first would grade the harness's own gaps as node defects.
+/// The owing half is [`auditable_blocks`], which is where the requirement is
+/// computed rather than read off the node.
 fn build_n5_ctx(data: &RealRunData) -> m2_scenario::scenarios::n5::N5Ctx {
-    let secret = jam_std_common::SecretKeyset::trivial(data.nut_index as u32).bandersnatch;
-    let blocks = data
-        .ref_chain
-        .chain_blocks()
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|block| {
-            let required = data
-                .ref_chain
-                .required_announcement_at(block, &secret)
-                .ok()
-                .flatten()?;
-            Some(m2_scenario::scenarios::n5::AuditableBlock {
-                header_hash: block.header.hash().0,
-                required: required.into_iter().map(|(core, r)| (core, r.0)).collect(),
-            })
-        })
-        .collect();
+    let blocks = auditable_blocks(&data.ref_chain, data.nut_index);
     let heard = data
         .nut_announcements
         .lock()
@@ -345,6 +319,46 @@ fn build_n5_ctx(data: &RealRunData) -> m2_scenario::scenarios::n5::N5Ctx {
         auditor_peers: data.emu_indices.iter().map(|&i| i as u16).collect(),
         nut_index: data.nut_index as u16,
     }
+}
+
+/// Every block the chain holds, with what it obliged validator `nut_index`
+/// to audit.
+///
+/// The requirement is **computed**, not read off the node.
+/// `required_announcement_at` gives the `(core, report)` pairs that
+/// validator's own Bandersnatch key obliges it to audit -- `q` from ρ at the
+/// parent, entropy from the block's own header. The harness generates the
+/// NUT's key and hands it over at launch, so this is the node's actual
+/// obligation rather than an inference from its traffic.
+///
+/// A block whose parent state the chain cannot produce is skipped rather
+/// than recorded as obliging nothing: the lane distinguishes "this block
+/// obliged no audit" from "this run cannot say", and recording the second
+/// as the first would grade the harness's own gaps as node defects.
+///
+/// Public so that a test grading a stand-in reaches the requirement through
+/// the same function a run does (`m2-sim/tests/n5_sim_it.rs`). A test with
+/// its own copy of this mapping would be grading itself.
+pub fn auditable_blocks(
+    chain: &m2_reference::chain::RefChain,
+    nut_index: usize,
+) -> Vec<m2_scenario::scenarios::n5::AuditableBlock> {
+    let secret = jam_std_common::SecretKeyset::trivial(nut_index as u32).bandersnatch;
+    chain
+        .chain_blocks()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|block| {
+            let required = chain
+                .required_announcement_at(block, &secret)
+                .ok()
+                .flatten()?;
+            Some(m2_scenario::scenarios::n5::AuditableBlock {
+                header_hash: block.header.hash().0,
+                required: required.into_iter().map(|(core, r)| (core, r.0)).collect(),
+            })
+        })
+        .collect()
 }
 
 /// Build the N6 context from what the preimage announcer recorded.

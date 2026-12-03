@@ -25,8 +25,8 @@ use std::time::Duration;
 
 use ed25519_consensus::SigningKey;
 use jam_std_common::{
-    bandersnatch::ring_vrf, Block, Extrinsic, ReportGuarantee, TicketEnvelope, ValSignature,
-    WorkReport,
+    bandersnatch::ring_vrf, Block, Extrinsic, ReportGuarantee, SecretKeyset, TicketEnvelope,
+    ValSignature, WorkReport,
 };
 use jam_types::{Decode, Encode, HeaderHash, WorkPackageHash};
 use jamnp_s::clock;
@@ -35,12 +35,16 @@ use jamnp_s::codec::ce128_129::{
 };
 use jamnp_s::codec::ce131_136::{self, GuaranteedWorkReport, Ticket, TicketDistribution};
 use jamnp_s::codec::ce137_148;
-use jamnp_s::codec::ce141_145::{Assurance, PreimageAnnouncement, PreimageRequest};
+use jamnp_s::codec::ce141_145::{
+    Announcement as AuditAnnouncement, Assurance, Intent as AuditIntent, PreimageAnnouncement,
+    PreimageRequest,
+};
+use jamnp_s::codec::ce144_wire::{SupersededAnnouncement, SupersededMessage};
 use jamnp_s::codec::up0::{Announcement, Final, Handshake};
 use jamnp_s::endpoint::{EndpointConfig, EndpointError};
 use jamnp_s::framing::{
     frame, frame_message, FrameReader, CE128, CE129, CE131, CE132, CE133, CE134, CE135, CE137,
-    CE138, CE139, CE140, CE141, CE142, CE143, CE146, CE148, UP,
+    CE138, CE139, CE140, CE141, CE142, CE143, CE144, CE146, CE148, UP,
 };
 use jamnp_s::transport::{Conn, RecvHalf, SendHalf, Transport};
 use m2_reference::chain::RefChain;
@@ -386,6 +390,49 @@ pub enum SimFault {
     /// one peer's load silences the node for every other connection too.
     /// After [`FLOOD_TOLERANCE`] streams this stand-in answers nobody.
     StopsServingUnderLoad,
+    /// Audit nothing: a block makes a work-report available and this node
+    /// announces no intent over CE 144 (`simple.md:750-753`).
+    AuditNeverAnnounces,
+    /// Announce an intent to audit in the context of a block that made
+    /// nothing available, which obliges nobody to audit anything.
+    ///
+    /// Announces about the obliging block's *parent*, read off the chain, so
+    /// the hash names a real block the run holds. A hash the run has never
+    /// seen would be graded by a different row -- the soft one that says the
+    /// harness cannot decide -- and would prove nothing about this one.
+    AuditAnnouncesQuietBlock,
+    /// Send the same initial-tranche announcement twice to every auditor.
+    ///
+    /// A current-revision initial announcement declares no cores
+    /// (`simple.md:762-764`), so the strongest reading available is that one
+    /// auditor sent one of them per block; this is what breaks it.
+    AuditAnnouncesTwice,
+    /// Tell one auditor rather than broadcasting to all of them
+    /// (`simple.md:750-751`).
+    AuditAnnouncesToOnePeer,
+    /// Announce in the CE 144 format `aa0e2b8` replaced, which is what the
+    /// pinned node sends (`findings.md` §32).
+    ///
+    /// The duty is performed correctly and only the shape is wrong, which is
+    /// the whole argument for grading the two apart: against this node the
+    /// duty rows pass and the format row fails.
+    AuditAnnouncesSupersededFormat,
+    /// Declare a core that had nothing available on it, in a shape that
+    /// declares its cores.
+    ///
+    /// Necessarily the superseded shape, because the current one declares no
+    /// cores at all -- so this fault costs the format row too, and the test
+    /// records that rather than hiding it.
+    AuditAnnouncesAnEmptyCore,
+    /// Announce the same work-report twice in the context of one block
+    /// (`simple.md:755-756`), in a shape that declares it.
+    ///
+    /// The declaring half of [`SimFault::AuditAnnouncesTwice`]: where the
+    /// cores are on the wire the rule can be read per report rather than per
+    /// message, and this is the fault that reaches that reading.
+    AuditRepeatsAReport,
+    /// Send a CE 144 frame that decodes as neither revision.
+    AuditAnnouncesUnreadableBytes,
 }
 
 /// Application error code the node resets a refused ticket stream with.
@@ -1999,6 +2046,118 @@ impl SimNode {
         }
     }
 
+    /// Broadcast an intent to audit over CE 144 (`simple.md:746-785`).
+    ///
+    /// `block` is the header hash of a block that made work-reports
+    /// available, `entropy` is [`m2_reference::audit::header_entropy`] of its
+    /// header, and `required` is what the protocol obliges *this* validator
+    /// to announce for it. All three are handed in rather than worked out
+    /// here, for the reason the module note gives: a stand-in that derived
+    /// its own duty would be grading the harness against its own arithmetic,
+    /// and the harness's arithmetic is the thing under test.
+    ///
+    /// The honest shape is the current revision's -- a validator index, an
+    /// initial-tranche intent and the 96-byte Bandersnatch signature that
+    /// selects the reports (`simple.md:778`). It declares no cores, so
+    /// `required` reaches the wire only through the faults that send the
+    /// shape `aa0e2b8` replaced.
+    pub async fn send_announcement(
+        &self,
+        block: [u8; 32],
+        entropy: &jam_std_common::Entropy,
+        required: &[(u16, [u8; 32])],
+    ) {
+        if self.fault == SimFault::AuditNeverAnnounces {
+            return;
+        }
+        let header_hash = match self.fault {
+            // The parent of a block that made something available is, in
+            // every run that reaches here, a block that did not: the
+            // assurances that crossed the threshold are in the child.
+            SimFault::AuditAnnouncesQuietBlock => {
+                let Some(parent) = self.chain.chain_blocks().ok().and_then(|blocks| {
+                    blocks
+                        .into_iter()
+                        .find(|b| b.header.hash().0 == block)
+                        .map(|b| b.header.parent.0)
+                }) else {
+                    return;
+                };
+                parent
+            }
+            _ => block,
+        };
+        let wire = match self.fault {
+            SimFault::AuditAnnouncesUnreadableBytes => {
+                // Not random bytes: a current announcement one byte short,
+                // which is what a node with an encoding bug would send and
+                // what the decoder has to refuse rather than read as the
+                // other shape.
+                let mut truncated = self.initial_announcement(header_hash, entropy);
+                truncated.pop();
+                frame(CE144, &truncated)
+            }
+            SimFault::AuditAnnouncesSupersededFormat | SimFault::AuditRepeatsAReport => {
+                frame(CE144, &superseded_announcement(header_hash, required))
+            }
+            SimFault::AuditAnnouncesAnEmptyCore => {
+                let mut declared = required.to_vec();
+                // A core with nothing available on it, carrying a report
+                // that is real elsewhere: only the core makes it wrong, so
+                // the row cannot pass by noticing a nonsense hash.
+                if let (Some(empty), Some((_, report))) = (
+                    (0..jam_types::core_count()).find(|c| !required.iter().any(|(r, _)| r == c)),
+                    required.first(),
+                ) {
+                    declared.push((empty, *report));
+                }
+                frame(CE144, &superseded_announcement(header_hash, &declared))
+            }
+            _ => frame(CE144, &self.initial_announcement(header_hash, entropy)),
+        };
+        let repeats = match self.fault {
+            SimFault::AuditAnnouncesTwice | SimFault::AuditRepeatsAReport => 2,
+            _ => 1,
+        };
+        let mut peers: Vec<Conn> = self
+            .peers
+            .lock()
+            .expect("sim peers")
+            .iter()
+            .map(|(_, conn)| conn.clone())
+            .collect();
+        if self.fault == SimFault::AuditAnnouncesToOnePeer {
+            peers.truncate(1);
+        }
+        for conn in peers {
+            for _ in 0..repeats {
+                let Ok((mut send, _recv)) = conn.open_bi().await else {
+                    continue;
+                };
+                if send.write_all(&wire).await.is_ok() {
+                    send.finish();
+                }
+            }
+        }
+    }
+
+    /// The current revision's initial-tranche announcement, signed with this
+    /// node's own Bandersnatch key.
+    fn initial_announcement(
+        &self,
+        header_hash: [u8; 32],
+        entropy: &jam_std_common::Entropy,
+    ) -> Vec<u8> {
+        let secret = SecretKeyset::trivial(self.index as u32).bandersnatch;
+        AuditAnnouncement {
+            header_hash: HeaderHash(header_hash),
+            validator_index: self.index as u16,
+            intent: AuditIntent::Initial,
+            signature: m2_reference::audit::sign_initial(&secret, entropy),
+        }
+        .encode()
+    }
+
     /// UP 0 is persistent: answer the handshake, then re-announce whatever
     /// the peer announces, for as long as it keeps the stream open.
     async fn serve_up0(&self, send: &mut SendHalf, reader: &mut StreamReader, first: &[u8]) {
@@ -2268,6 +2427,26 @@ impl SimNode {
         }
         send.finish();
     }
+}
+
+/// An announcement in the CE 144 format `aa0e2b8` replaced: a declared
+/// tranche, declared cores, and a 64-byte Ed25519 signature
+/// (`findings.md` §32).
+///
+/// The signature is `0xaa` repeated. No N5 row verifies it, and the scheme
+/// the pinned node signs under has not been established by the harness, so
+/// filling the field with a plausible-looking signature would be inventing a
+/// fact rather than reproducing one.
+fn superseded_announcement(header_hash: [u8; 32], declared: &[(u16, [u8; 32])]) -> Vec<u8> {
+    SupersededMessage {
+        header_hash: HeaderHash(header_hash),
+        tranche: 0,
+        announcement: SupersededAnnouncement {
+            entries: declared.to_vec(),
+            signature: [0xaa; 64],
+        },
+    }
+    .encode()
 }
 
 /// The Ed25519 public key validator `index` is known by, which is what the

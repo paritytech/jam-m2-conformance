@@ -767,11 +767,36 @@ other; and a test asserts that against the superseded format the five duty
 rows still pass while only the format row fails. When the redesign lands, the
 switch is a decode.
 
+**And the rows are posed against a node** (`m2-sim/tests/n5_sim_it.rs`),
+which is what they were missing: the lane
+landed with unit coverage over hand-built byte strings, and a row that has
+only ever read a literal is a row nobody has seen fire. The stand-in is an
+auditor here -- a package is guaranteed and assured to availability on the
+reference chain, and the block that made it so is what obliges the
+announcement -- and it is broken one named way at a time: silence; an
+announcement about a block that obliged nothing; the same intent sent twice;
+a broadcast that reaches one auditor; the superseded shape; a declared core
+with nothing available on it; a report declared twice; a frame that decodes
+as neither revision. Each costs exactly the row it should, and the
+superseded-shape run is asserted whole -- every duty row passing, only the
+format row failing -- against a node rather than a literal.
+
+Two of those faults are reachable **only** through the superseded shape, and
+that is a fact about the wire rather than a gap in the test: an initial
+announcement of the current revision declares no cores (`:762-764`), so
+"announced the required reports" and "announced one report twice" have
+nothing to read on it. They therefore cost the format row too, and the test
+records that rather than hiding it. When the redesign lands and the current
+shape declares its cores again, both become reachable without a format
+defect.
+
 **Two things this lane deliberately does not do.** It does not send: the
 faults in the table above -- a tranche byte or a core on an initial-tranche
 intent, an intent discriminator outside `{0,1}` -- are the harness
-*announcing* to the node, and are not implemented. And it does not grade the
-selection as such, for the reason the next paragraph gives.
+*announcing* to the node, and are not implemented. The encoding half of that
+now exists, because the stand-in announces; what is absent is the emulator
+doing so and a row grading what the NUT does with what it hears. And it does
+not grade the selection as such, for the reason the next paragraph gives.
 
 **What this lane still cannot assert, and why it is not the harness's
 fault.** The later-tranche rows. `simple.md:769-771` tells a recipient to
