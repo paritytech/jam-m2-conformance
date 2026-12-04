@@ -196,3 +196,12 @@ pub const NUT_SENT_BAD_144: u8 = 71;
 /// could not tell them apart would read a node that serves only shards as
 /// serving auditors too.
 pub const SERVED_BUNDLE: u8 = 72;
+
+/// The NUT sent a CE 145 frame that would not decode as `[Judgment]`.
+///
+/// CE 145's counterpart to [`NUT_SENT_BAD_144`], and deliberately without a
+/// counterpart to [`NUT_SENT_SUPERSEDED_144`]: there is one CE 145 shape.
+/// `aa0e2b8` rewrote the audit announcement and left the judgment alone
+/// (`findings.md` §51), so a frame that will not decode here is malformed
+/// rather than merely of another revision.
+pub const NUT_SENT_BAD_145: u8 = 73;

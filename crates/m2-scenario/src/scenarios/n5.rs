@@ -1,5 +1,5 @@
-//! N5 — audit announcements and bundle requests, CE 144 and CE 147
-//! (DESIGN.md §11).
+//! N5 — the auditor's protocols: CE 144 announcements, CE 147 bundle
+//! requests, CE 145 judgments (DESIGN.md §11).
 //!
 //! This lane grades a **duty**, not a wire format, and the distinction is
 //! deliberate. `simple.md` replaced CE 144 at `aa0e2b8` and polkajam's `main`
@@ -54,7 +54,43 @@
 //! — erasure-code what comes back and the root must be the root that was
 //! asked for.
 //!
-//! That last check needs a package that exported **no** segments, because an
+//! **What it asserts of CE 145** is the other half of the same auditor's
+//! work. An audit that is announced and never concluded is an audit that
+//! did not happen, so `simple.md:792-794` makes the judgment a duty of the
+//! announcement, and this lane grades it against the reports the *run*
+//! required rather than the ones the announcements declared. That choice
+//! matters: a current-revision initial-tranche announcement declares no
+//! cores at all (`simple.md:762-764`), so a judgment row reading `declared`
+//! would be grading CE 145 through whichever CE 144 shape arrived, and the
+//! known divergence above would leak into rows that have nothing to do with
+//! it.
+//!
+//! The judgment's signature is the one thing in this lane the harness can
+//! check outright rather than compare: `jam_valid ++ H(report)` under the
+//! auditor's Ed25519 key, which the run generated and so knows. What the
+//! signature does *not* cover is the epoch index and the validator index,
+//! and that is why the declared signer gets a row of its own -- it is the
+//! part of a judgment that can be wrong while every byte around it is right.
+//!
+//! - **The epoch index.** Declared, unsigned, and not asserted. `:821` says
+//!   the epoch the judging validator belongs to, and `:749-751` makes the
+//!   auditors of a block *"the prior validator set"*; a judgment published
+//!   now about a report from the epoch before has two defensible answers and
+//!   the two documents do not settle which. A row cannot assert a quantity
+//!   whose definition is ambiguous, so the field is recorded and left
+//!   ungraded (`findings.md` §51).
+//! - **Negative judgments.** `:807` requires the supporting guarantees
+//!   inside a negative judgment and bounds them at three. Nothing in these
+//!   runs provokes one -- the packages are honest and the harness publishes
+//!   no CE 145 of its own -- so the bound has no subject. The codec carries
+//!   it (`ce141_145::Validity`); the lane does not pretend to grade it.
+//! - **The forwarding duty.** `:800-806` has a node that *receives* a
+//!   negative judgment fetch the report, forward the judgment to its grid
+//!   neighbours and audit it. That is CE 145's receive side, and it needs
+//!   the harness to publish a credible negative judgment about a report the
+//!   node is responsible for. Reachable in principle, unwritten today.
+//!
+//! That bundle-root check needs a package that exported **no** segments, because an
 //! erasure root pairs each validator's bundle-shard hash with the root of its
 //! segment slices and the harness does not hold the node's segments. So a run
 //! asks the node for two bundles: the availability plan's, whose package
@@ -63,10 +99,12 @@
 //! [`serves_bundles_to_auditors`], the second
 //! [`serves_the_bundle_the_root_names`] (`findings.md` §50).
 
+use jam_std_common::ed25519;
+use jamnp_s::codec::ce141_145::{Judgment, Validity};
 use jamnp_s::codec::ce144_wire::{SeenAnnouncement, Shape};
 
 use crate::dsl::{check, log, Check, Control, ObsKind, ObsLog, Severity};
-use crate::scenarios::obs::NUT_SENT_BAD_144;
+use crate::scenarios::obs::{NUT_SENT_BAD_144, NUT_SENT_BAD_145};
 
 /// A `(core index, work-report hash)` pair: what an announcement names and
 /// what the protocol requires of an auditor, in the same terms so the two can
@@ -85,6 +123,26 @@ pub struct HeardAnnouncement {
 
 /// CE 144 announcements the NUT made, as the emulated validators heard them.
 pub type HeardAnnouncements = std::sync::Arc<std::sync::Mutex<Vec<HeardAnnouncement>>>;
+
+/// One judgment, as one emulated validator heard it.
+///
+/// Recorded per peer for the same reason an announcement is: `simple.md:795`
+/// asks for a broadcast, and a row counting judgments without their
+/// recipients could not tell one node publishing five times from a broadcast
+/// that reached five auditors.
+#[derive(Debug, Clone)]
+pub struct HeardJudgment {
+    /// The peer index it arrived on.
+    pub peer: u16,
+    /// Wall-clock receipt, so a row can put a judgment after the
+    /// announcement that obliged it.
+    pub at_wall_ms: u64,
+    /// The judgment as `simple.md:821` defines it.
+    pub judgment: Judgment,
+}
+
+/// CE 145 judgments the NUT published, as the emulated validators heard them.
+pub type HeardJudgments = std::sync::Arc<std::sync::Mutex<Vec<HeardJudgment>>>;
 
 /// A block the run drove to availability, and what it obliged.
 #[derive(Debug, Clone)]
@@ -114,6 +172,21 @@ pub struct N5Ctx {
     /// CE 147 bundle requests the harness made of the NUT, and what came
     /// back. Empty where the lane did not ask.
     pub bundles: Vec<BundleRequested>,
+    /// CE 145 judgments heard, across every emulated validator.
+    pub judgments: Vec<HeardJudgment>,
+    /// The NUT's own Ed25519 public key.
+    ///
+    /// A judgment's signature is checked against this and not against the
+    /// key at the index the judgment declares. Who sent it is a fact of the
+    /// connection, so verifying under the declared index would report a node
+    /// that signed correctly and mislabelled itself as one that signed
+    /// badly, and [`judgments_declare_their_signer`] would then have nothing
+    /// left to say. Two fields, two rows.
+    ///
+    /// `None` where the run did not supply it, which makes
+    /// [`judgments_are_signed`] report itself as unexercised instead of
+    /// grading against a key it does not have.
+    pub nut_ed25519: Option<[u8; 32]>,
 }
 
 impl N5Ctx {
@@ -122,6 +195,34 @@ impl N5Ctx {
         self.blocks
             .iter()
             .filter(|b| !b.required.is_empty())
+            .collect()
+    }
+
+    /// Every `(core, report)` the run required the NUT to audit.
+    ///
+    /// The basis for both CE 145 duty rows, and deliberately not the set the
+    /// announcements *declared*. A current-revision initial-tranche
+    /// announcement declares no cores at all (`simple.md:762-764`), so a row
+    /// reading `declared` would grade CE 145 against whichever CE 144 shape
+    /// happened to arrive and would go blank the day polkajam lands the
+    /// redesign. What the run computed is available either way.
+    fn required_reports(&self) -> Vec<CoreReport> {
+        let mut out: Vec<CoreReport> = Vec::new();
+        for block in &self.blocks {
+            for pair in &block.required {
+                if !out.contains(pair) {
+                    out.push(*pair);
+                }
+            }
+        }
+        out
+    }
+
+    /// Every judgment naming `report`, whoever heard it.
+    fn judgments_of(&self, report: &[u8; 32]) -> Vec<&HeardJudgment> {
+        self.judgments
+            .iter()
+            .filter(|j| &j.judgment.report_hash == report)
             .collect()
     }
 
@@ -727,12 +828,425 @@ pub fn refuses_a_bundle_it_does_not_hold(ctx: &N5Ctx) -> Check {
 /// Every N5 check, in the order a report reads best: the duties first, the
 /// format last.
 ///
-/// The order is the lane's argument. Against the pinned node the format row
-/// fails and the duty rows do not, and a reader who meets the format row
-/// first would take the whole lane as noise about a known divergence
-/// (`findings.md` §32). The CE 147 rows go above it for the same reason:
-/// they grade a different duty of the same auditor and have nothing to do
-/// with the divergence.
+/// Did every report the NUT owed an audit get a judgment?
+///
+/// The lane's reason to grade CE 145 at all. `simple.md:792-794`: an
+/// announcement declaring an intention to audit a work-report *"must be
+/// followed by a judgment, declaring the work-report to either be valid or
+/// invalid, as soon as this has been determined"*.
+///
+/// The subject is what the **run** required (`required_reports`), not what
+/// the announcements declared, so the duty chain reads
+/// required → announce ([`announces_when_required`]) → judge (here). A
+/// report that was required and neither announced nor judged fails both
+/// rows, which is right: those are two obligations and the node met
+/// neither.
+pub fn judges_what_it_was_required_to_audit(ctx: &N5Ctx) -> Check {
+    let ctx = ctx.clone();
+    check("n5_ce145_judgment", Severity::Hard, move |_obs: &ObsLog| {
+        let required = ctx.required_reports();
+        let control = Control::new(
+            "n5_nothing_to_judge",
+            "a report the run required the NUT to audit",
+            !required.is_empty(),
+        );
+        if !control.present() {
+            return vec![control.absent("n5_ce145_judgment")];
+        }
+        required
+            .iter()
+            .map(|(core, report)| {
+                let judged = !ctx.judgments_of(report).is_empty();
+                let (core, report) = (*core, *report);
+                log::check_detail(
+                    "n5_judged_a_required_report",
+                    judged,
+                    Severity::Hard,
+                    move || {
+                        format!(
+                            "the NUT {} a judgment for report {} on core {core}, which \
+                             the run required it to audit",
+                            if judged { "published" } else { "published no" },
+                            short(&report),
+                        )
+                    },
+                )
+            })
+            .collect()
+    })
+}
+
+/// Did every judgment name a report the NUT owed an audit?
+///
+/// The converse duty. A judgment is a signed claim that goes into a disputes
+/// extrinsic, so one naming a report the node was never required to audit is
+/// either an audit it did not announce (`simple.md:750-753` makes the
+/// announcement mandatory) or a claim about work that was not its to judge.
+///
+/// `simple.md:800-806` does describe a second route to a judgment -- a node
+/// that sees a *negative* judgment for a report it is responsible for should
+/// audit and publish its own. That route cannot open here: the harness never
+/// sends CE 145, so nothing the NUT judges in these runs can have been
+/// prompted by one. Hard on those grounds, and the moment the harness starts
+/// publishing judgments of its own this row needs the exception.
+pub fn judges_only_what_it_owed(ctx: &N5Ctx) -> Check {
+    let ctx = ctx.clone();
+    check(
+        "n5_ce145_unprompted",
+        Severity::Hard,
+        move |_obs: &ObsLog| {
+            let control = Control::new(
+                "n5_no_judgment_published",
+                "a judgment from the NUT",
+                !ctx.judgments.is_empty(),
+            );
+            if !control.present() {
+                return vec![control.absent("n5_ce145_unprompted")];
+            }
+            let required = ctx.required_reports();
+            let mut seen: Vec<[u8; 32]> = Vec::new();
+            let mut results = Vec::new();
+            for heard in &ctx.judgments {
+                let report = heard.judgment.report_hash;
+                // One row per report, not per message: the same judgment reaches
+                // every auditor, and a reader counting failures would otherwise
+                // read one unowed report as five.
+                if seen.contains(&report) {
+                    continue;
+                }
+                seen.push(report);
+                let owed = required.iter().any(|(_, r)| r == &report);
+                results.push(log::check_detail(
+                    "n5_judged_a_report_it_owed",
+                    owed,
+                    Severity::Hard,
+                    move || {
+                        format!(
+                            "the NUT published a judgment for report {}, which the run {} \
+                         require it to audit",
+                            short(&report),
+                            if owed { "did" } else { "did not" },
+                        )
+                    },
+                ));
+            }
+            results
+        },
+    )
+}
+
+/// Did the judgment reach every auditor, or only one?
+///
+/// `simple.md:795-799` asks for judgments to be broadcast *"to the validator
+/// set(s) succeeding the relevant auditor set(s)"*, so that every block
+/// author able to include one in a disputes extrinsic has it.
+///
+/// The same sentence allows a positive judgment's broadcast to be *deferred*
+/// until a negative judgment is observed. That is a licence to delay, not to
+/// tell one neighbour: a node that published to some auditors and not others
+/// has not deferred anything, it has made the judgment unevenly available,
+/// which is the condition the sentence exists to prevent. So the row grades
+/// the reach of what was actually sent, and a node that published nothing at
+/// all is answered by [`judges_what_it_was_required_to_audit`] rather than
+/// here.
+pub fn broadcasts_every_judgment(ctx: &N5Ctx) -> Check {
+    let ctx = ctx.clone();
+    check(
+        "n5_ce145_broadcast",
+        Severity::Hard,
+        move |_obs: &ObsLog| {
+            let control = Control::new(
+                "n5_judgment_broadcast_not_exercised",
+                "two or more connected auditors and a judgment from the NUT",
+                ctx.auditor_peers.len() > 1 && !ctx.judgments.is_empty(),
+            );
+            if !control.present() {
+                return vec![control.absent("n5_ce145_broadcast")];
+            }
+            let mut seen: Vec<[u8; 32]> = Vec::new();
+            let mut results = Vec::new();
+            for heard in &ctx.judgments {
+                let report = heard.judgment.report_hash;
+                if seen.contains(&report) {
+                    continue;
+                }
+                seen.push(report);
+                let reached = ctx
+                    .auditor_peers
+                    .iter()
+                    .filter(|peer| {
+                        ctx.judgments
+                            .iter()
+                            .any(|j| j.peer == **peer && j.judgment.report_hash == report)
+                    })
+                    .count();
+                let total = ctx.auditor_peers.len();
+                results.push(log::check_detail(
+                    "n5_judgment_reached_every_auditor",
+                    reached == total,
+                    Severity::Hard,
+                    move || {
+                        format!(
+                            "the judgment for report {} reached {reached} of {total} \
+                         connected auditors",
+                            short(&report),
+                        )
+                    },
+                ));
+            }
+            results
+        },
+    )
+}
+
+/// Does the judgment's signature verify?
+///
+/// The strongest row CE 145 has, because it checks a commitment rather than
+/// a field: `jam_valid ++ H(report)` for a positive judgment and
+/// `jam_invalid ++ H(report)` for a negative one, signed with the auditor's
+/// Ed25519 key. A judgment whose signature does not verify cannot go into a
+/// disputes extrinsic, so a node that published one has published nothing
+/// usable however well-formed the message was.
+///
+/// Verified against the NUT's own key, which the run generated and therefore
+/// knows, rather than against the key at the index the judgment declares --
+/// see [`N5Ctx::nut_ed25519`] for why those are deliberately two rows.
+///
+/// Note what the signature does **not** cover: the epoch index and the
+/// validator index are outside it, which is exactly why
+/// [`judgments_declare_their_signer`] is worth having and is not implied by
+/// this row.
+pub fn judgments_are_signed(ctx: &N5Ctx) -> Check {
+    let ctx = ctx.clone();
+    check(
+        "n5_ce145_signature",
+        Severity::Hard,
+        move |_obs: &ObsLog| {
+            let control = Control::new(
+                "n5_no_judgment_to_verify",
+                "a judgment from the NUT and the key it signs with",
+                !ctx.judgments.is_empty() && ctx.nut_ed25519.is_some(),
+            );
+            if !control.present() {
+                return vec![control.absent("n5_ce145_signature")];
+            }
+            let key = ed25519::Public::from(ctx.nut_ed25519.expect("the control holds the key"));
+            let mut seen: Vec<([u8; 32], bool)> = Vec::new();
+            let mut results = Vec::new();
+            for heard in &ctx.judgments {
+                let valid = matches!(heard.judgment.validity, Validity::Valid);
+                let report = heard.judgment.report_hash;
+                if seen.contains(&(report, valid)) {
+                    continue;
+                }
+                seen.push((report, valid));
+                let verifies = verify_judgment(&key, valid, &report, &heard.judgment.signature);
+                results.push(log::check_detail(
+                    "n5_judgment_signature_verifies",
+                    verifies,
+                    Severity::Hard,
+                    move || {
+                        format!(
+                            "the {} judgment for report {} {} under `{}` against the NUT's \
+                         Ed25519 key",
+                            if valid { "positive" } else { "negative" },
+                            short(&report),
+                            if verifies {
+                                "verifies"
+                            } else {
+                                "does not verify"
+                            },
+                            if valid { "jam_valid" } else { "jam_invalid" },
+                        )
+                    },
+                ));
+            }
+            results
+        },
+    )
+}
+
+/// Does the judgment declare the validator that signed it?
+///
+/// `simple.md:821` puts a validator index in the judgment, and the signature
+/// does not cover it. A receiver uses that index to pick the key it verifies
+/// against, so a judgment carrying someone else's index verifies against
+/// nobody and is dropped -- the node would have audited, signed and
+/// published, and still have nothing included.
+///
+/// Its own row for that reason: the field is unattested, so it is the one
+/// part of a judgment that can be wrong while every byte around it is right.
+pub fn judgments_declare_their_signer(ctx: &N5Ctx) -> Check {
+    let ctx = ctx.clone();
+    check("n5_ce145_signer", Severity::Hard, move |_obs: &ObsLog| {
+        let control = Control::new(
+            "n5_no_judgment_published",
+            "a judgment from the NUT",
+            !ctx.judgments.is_empty(),
+        );
+        if !control.present() {
+            return vec![control.absent("n5_ce145_signer")];
+        }
+        let mut seen: Vec<u16> = Vec::new();
+        let mut results = Vec::new();
+        let nut = ctx.nut_index;
+        for heard in &ctx.judgments {
+            let declared = heard.judgment.validator_index;
+            if seen.contains(&declared) {
+                continue;
+            }
+            seen.push(declared);
+            results.push(log::check_detail(
+                "n5_judgment_declares_the_signer",
+                declared == nut,
+                Severity::Hard,
+                move || {
+                    format!(
+                        "the NUT published judgments declaring validator index \
+                         {declared}; it is validator {nut}"
+                    )
+                },
+            ));
+        }
+        results
+    })
+}
+
+/// Did the node judge the run's own honest work valid?
+///
+/// Every report the NUT audits in these runs came from a package the harness
+/// submitted and the reference engine executed successfully. A negative
+/// judgment means the node and the reference disagree about the result of
+/// the same work.
+///
+/// **Soft**, and the severity is the whole point of the row. A disagreement
+/// here is not a protocol defect and the harness is not the arbiter of which
+/// side is right -- the node may have found something the reference missed.
+/// What the row is for is that such a disagreement is otherwise invisible:
+/// a negative judgment is as well-formed, as well-signed and as well
+/// broadcast as a positive one, and every other row in this lane would pass
+/// on it.
+pub fn judges_honest_work_valid(ctx: &N5Ctx) -> Check {
+    let ctx = ctx.clone();
+    check("n5_ce145_verdict", Severity::Soft, move |_obs: &ObsLog| {
+        let control = Control::new(
+            "n5_no_judgment_published",
+            "a judgment from the NUT",
+            !ctx.judgments.is_empty(),
+        );
+        if !control.present() {
+            return vec![control.absent("n5_ce145_verdict")];
+        }
+        let mut seen: Vec<[u8; 32]> = Vec::new();
+        let mut results = Vec::new();
+        for heard in &ctx.judgments {
+            let report = heard.judgment.report_hash;
+            if seen.contains(&report) {
+                continue;
+            }
+            seen.push(report);
+            let valid = matches!(heard.judgment.validity, Validity::Valid);
+            results.push(log::check_detail(
+                "n5_judged_honest_work_valid",
+                valid,
+                Severity::Soft,
+                move || {
+                    format!(
+                        "the NUT judged report {} {}; the run submitted only packages \
+                         the reference engine executed successfully",
+                        short(&report),
+                        if valid { "valid" } else { "INVALID" },
+                    )
+                },
+            ));
+        }
+        results
+    })
+}
+
+/// Did the CE 145 frames decode as the pinned revision's `[Judgment]`?
+///
+/// CE 144's format row exists because `aa0e2b8` replaced that protocol and
+/// the node still speaks what it replaced (`findings.md` §32). CE 145 has no
+/// such split -- the same commit left the judgment alone -- so this row is
+/// not about a revision but about the bare-sequence framing that
+/// `simple.md:148-152` and `:825` ask for: items concatenated with no `len++`
+/// in front, each self-delimiting through its `Validity` byte. A node that
+/// wrote `Vec`'s own length prefix, or batched judgments some other way,
+/// fails here and nowhere else (`findings.md` §33 is what that costs).
+pub fn judgments_decode(ctx: &N5Ctx) -> Check {
+    let ctx = ctx.clone();
+    check("n5_ce145_format", Severity::Hard, move |obs: &ObsLog| {
+        // From the log, not the context: a frame that will not decode leaves
+        // no judgment to hang the row on.
+        let undecodable = obs
+            .events()
+            .iter()
+            .any(|(_, e)| matches!(e.kind, ObsKind::Other(code) if code == NUT_SENT_BAD_145));
+        let control = Control::new(
+            "n5_no_judgment_frame",
+            "a CE 145 frame from the NUT",
+            !ctx.judgments.is_empty() || undecodable,
+        );
+        if !control.present() {
+            return vec![control.absent("n5_ce145_format")];
+        }
+        vec![log::check_detail(
+            "n5_judgment_decodes",
+            !undecodable,
+            Severity::Hard,
+            move || {
+                if undecodable {
+                    "the NUT sent a CE 145 frame that does not decode as the bare \
+                     `[Judgment]` sequence `simple.md:825` asks for"
+                        .to_string()
+                } else {
+                    "every CE 145 frame decoded as a bare `[Judgment]` sequence".to_string()
+                }
+            },
+        )]
+    })
+}
+
+/// Verify one judgment's Ed25519 signature.
+///
+/// The signed message is the context string and the report hash and nothing
+/// else -- `jam_valid` for a positive judgment, `jam_invalid` for a negative
+/// one. Neither the epoch nor the validator index is inside it.
+fn verify_judgment(
+    key: &ed25519::Public,
+    valid: bool,
+    report: &[u8; 32],
+    signature: &[u8; 64],
+) -> bool {
+    // Through `Decode` rather than the signature crate's own constructor,
+    // so the lane does not take a dependency on which one the engine wraps.
+    // Any 64 bytes are a well-formed signature, so this never fails for a
+    // judgment that got this far; verification is what separates them.
+    let Ok(signature) = <ed25519::Signature as jam_types::Decode>::decode(&mut &signature[..])
+    else {
+        return false;
+    };
+    key.verify(
+        &ed25519::Message::Judgement(valid, jam_types::WorkReportHash(*report)),
+        &signature,
+    )
+    .is_ok()
+}
+
+/// The order is the lane's argument. Against the pinned node the CE 144
+/// format row fails and the duty rows do not, and a reader who meets the
+/// format row first would take the whole lane as noise about a known
+/// divergence (`findings.md` §32). The CE 147 and CE 145 rows go above it
+/// for the same reason: they grade different duties of the same auditor and
+/// have nothing to do with the divergence.
+///
+/// [`judgments_decode`] sits last, below the row it would otherwise be
+/// confused with. The two read alike and mean opposite things: CE 144's
+/// format row fails because the node speaks a revision the harness is not
+/// pinned to, and CE 145's would fail only because a frame is malformed.
+/// Putting them adjacent invited the reading that CE 145 diverges too, which
+/// `findings.md` §51 measured and it does not.
 pub fn all(ctx: &N5Ctx) -> Vec<Check> {
     vec![
         announces_when_required(ctx),
@@ -743,7 +1257,14 @@ pub fn all(ctx: &N5Ctx) -> Vec<Check> {
         serves_bundles_to_auditors(ctx),
         serves_the_bundle_the_root_names(ctx),
         refuses_a_bundle_it_does_not_hold(ctx),
+        judges_what_it_was_required_to_audit(ctx),
+        judges_only_what_it_owed(ctx),
+        broadcasts_every_judgment(ctx),
+        judgments_are_signed(ctx),
+        judgments_declare_their_signer(ctx),
+        judges_honest_work_valid(ctx),
         announces_in_the_current_format(ctx),
+        judgments_decode(ctx),
     ]
 }
 
@@ -1170,5 +1691,303 @@ mod ce147_tests {
             run(refuses_a_bundle_it_does_not_hold(&ctx)),
             vec![("n5_refused_a_bundle_it_does_not_hold".to_string(), true)]
         );
+    }
+}
+
+#[cfg(test)]
+mod ce145_tests {
+    use super::*;
+    use crate::dsl::Outcome;
+
+    /// The lane's shared helpers are per-module in this file, so the CE 145
+    /// tests carry their own rather than widening `tests`'s surface.
+    fn run(check: Check) -> Vec<(String, bool)> {
+        (check.run)(&ObsLog::default())
+            .into_iter()
+            .map(|r| (r.name.to_string(), matches!(r.outcome, Outcome::Pass)))
+            .collect()
+    }
+
+    fn block(byte: u8, required: Vec<CoreReport>) -> AuditableBlock {
+        AuditableBlock {
+            header_hash: [byte; 32],
+            required,
+        }
+    }
+
+    /// A run in which one block obliged an audit of report 9 on core 0, with
+    /// two connected auditors to broadcast to.
+    fn one_available() -> N5Ctx {
+        N5Ctx {
+            blocks: vec![block(1, vec![]), block(2, vec![(0, [9u8; 32])])],
+            auditor_peers: vec![1, 2],
+            ..Default::default()
+        }
+    }
+
+    // --- CE 145 -------------------------------------------------------
+    //
+    // A real key, because the signature row is the one thing in this lane
+    // that cannot be faked with a placeholder: the tests sign with the same
+    // derivation a run gives the node, so a row that passed on a stub would
+    // be caught here rather than four hundred lines downstream.
+
+    const NUT: u32 = 2;
+
+    fn nut_secret() -> ed25519::Secret {
+        jam_std_common::SecretKeyset::trivial(NUT).ed25519
+    }
+
+    fn nut_public() -> [u8; 32] {
+        nut_secret().public().to_bytes()
+    }
+
+    fn judgment(report: u8, valid: bool) -> Judgment {
+        signed_judgment(report, valid, valid)
+    }
+
+    /// A judgment whose verdict and signed claim can differ, which is the
+    /// only way to produce a well-formed judgment that does not verify.
+    fn signed_judgment(report: u8, valid: bool, signed_as: bool) -> Judgment {
+        let signature = nut_secret().sign(&ed25519::Message::Judgement(
+            signed_as,
+            jam_types::WorkReportHash([report; 32]),
+        ));
+        Judgment {
+            epoch_index: 0,
+            validator_index: NUT as u16,
+            validity: if valid {
+                Validity::Valid
+            } else {
+                Validity::Invalid(jamnp_s::codec::ce141_145::Guarantee {
+                    slot: 0,
+                    signatures: Vec::new(),
+                })
+            },
+            report_hash: [report; 32],
+            signature: signature.0.to_bytes(),
+        }
+    }
+
+    fn judged(peer: u16, judgment: Judgment) -> HeardJudgment {
+        HeardJudgment {
+            peer,
+            at_wall_ms: 0,
+            judgment,
+        }
+    }
+
+    /// One required report, judged to both connected auditors.
+    fn one_judged() -> N5Ctx {
+        N5Ctx {
+            judgments: vec![judged(1, judgment(9, true)), judged(2, judgment(9, true))],
+            nut_index: NUT as u16,
+            nut_ed25519: Some(nut_public()),
+            ..one_available()
+        }
+    }
+
+    #[test]
+    fn a_required_report_left_unjudged_fails() {
+        let results = run(judges_what_it_was_required_to_audit(&one_available()));
+        assert_eq!(
+            results,
+            vec![("n5_judged_a_required_report".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn judging_the_required_report_passes() {
+        let results = run(judges_what_it_was_required_to_audit(&one_judged()));
+        assert_eq!(
+            results,
+            vec![("n5_judged_a_required_report".to_string(), true)]
+        );
+    }
+
+    /// A run that obliged no audit has nothing to say about judgments, and
+    /// must say that rather than pass.
+    #[test]
+    fn a_run_that_obliged_no_audit_reports_no_coverage() {
+        let ctx = N5Ctx {
+            blocks: vec![block(1, vec![])],
+            ..Default::default()
+        };
+        let results = run(judges_what_it_was_required_to_audit(&ctx));
+        assert_eq!(results, vec![("n5_nothing_to_judge".to_string(), false)]);
+    }
+
+    #[test]
+    fn a_judgment_for_a_report_nothing_required_fails() {
+        let mut ctx = one_judged();
+        ctx.judgments.push(judged(1, judgment(7, true)));
+        let results = run(judges_only_what_it_owed(&ctx));
+        assert_eq!(
+            results,
+            vec![
+                ("n5_judged_a_report_it_owed".to_string(), true),
+                ("n5_judged_a_report_it_owed".to_string(), false),
+            ]
+        );
+    }
+
+    /// One report, five auditors told: the row reports once, not five times.
+    /// A reader counting failures would otherwise read one unowed report as
+    /// a node that published five bad ones.
+    #[test]
+    fn the_same_judgment_heard_twice_is_graded_once() {
+        let results = run(judges_only_what_it_owed(&one_judged()));
+        assert_eq!(
+            results,
+            vec![("n5_judged_a_report_it_owed".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn a_judgment_that_reached_one_auditor_of_two_fails() {
+        let mut ctx = one_judged();
+        ctx.judgments.truncate(1);
+        let results = run(broadcasts_every_judgment(&ctx));
+        assert_eq!(
+            results,
+            vec![("n5_judgment_reached_every_auditor".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn a_judgment_that_reached_every_auditor_passes() {
+        let results = run(broadcasts_every_judgment(&one_judged()));
+        assert_eq!(
+            results,
+            vec![("n5_judgment_reached_every_auditor".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn a_real_signature_verifies() {
+        let results = run(judgments_are_signed(&one_judged()));
+        assert_eq!(
+            results,
+            vec![("n5_judgment_signature_verifies".to_string(), true)]
+        );
+    }
+
+    /// Signed by the right key over the right report under the *other*
+    /// verdict's context string. Every byte is a real signature and the row
+    /// must still refuse it: the context is what binds the signature to the
+    /// claim.
+    #[test]
+    fn a_signature_over_the_other_verdict_does_not_verify() {
+        let mut ctx = one_judged();
+        ctx.judgments = vec![judged(1, signed_judgment(9, true, false))];
+        let results = run(judgments_are_signed(&ctx));
+        assert_eq!(
+            results,
+            vec![("n5_judgment_signature_verifies".to_string(), false)]
+        );
+    }
+
+    /// A negative judgment signs under `jam_invalid`, so the row has to pick
+    /// the context from the verdict rather than assume the positive one.
+    #[test]
+    fn a_negative_judgment_verifies_under_its_own_context() {
+        let mut ctx = one_judged();
+        ctx.judgments = vec![judged(1, judgment(9, false))];
+        let results = run(judgments_are_signed(&ctx));
+        assert_eq!(
+            results,
+            vec![("n5_judgment_signature_verifies".to_string(), true)]
+        );
+    }
+
+    /// Without the key the row cannot grade, and must say so rather than
+    /// report every judgment as badly signed.
+    #[test]
+    fn no_key_leaves_the_signature_row_unexercised() {
+        let mut ctx = one_judged();
+        ctx.nut_ed25519 = None;
+        let results = run(judgments_are_signed(&ctx));
+        assert_eq!(
+            results,
+            vec![("n5_no_judgment_to_verify".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn a_judgment_declaring_another_validator_fails() {
+        let mut ctx = one_judged();
+        ctx.judgments = vec![judged(
+            1,
+            Judgment {
+                validator_index: NUT as u16 + 1,
+                ..judgment(9, true)
+            },
+        )];
+        let results = run(judgments_declare_their_signer(&ctx));
+        assert_eq!(
+            results,
+            vec![("n5_judgment_declares_the_signer".to_string(), false)]
+        );
+    }
+
+    /// The two rows are independent on purpose: the index is outside the
+    /// signature, so a mislabelled judgment is still correctly signed.
+    #[test]
+    fn a_mislabelled_judgment_still_verifies() {
+        let mut ctx = one_judged();
+        ctx.judgments = vec![judged(
+            1,
+            Judgment {
+                validator_index: NUT as u16 + 1,
+                ..judgment(9, true)
+            },
+        )];
+        let results = run(judgments_are_signed(&ctx));
+        assert_eq!(
+            results,
+            vec![("n5_judgment_signature_verifies".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn a_negative_judgment_on_honest_work_is_reported_softly() {
+        let mut ctx = one_judged();
+        ctx.judgments = vec![judged(1, judgment(9, false))];
+        let rows = (judges_honest_work_valid(&ctx).run)(&ObsLog::default());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "n5_judged_honest_work_valid");
+        assert_eq!(rows[0].outcome, Outcome::Fail(Severity::Soft));
+    }
+
+    #[test]
+    fn an_undecodable_frame_fails_the_format_row() {
+        let mut obs = ObsLog::default();
+        obs.push(
+            0,
+            crate::dsl::Obs {
+                peer: 1,
+                kind: ObsKind::Other(NUT_SENT_BAD_145),
+                at_ms: 0,
+            },
+        );
+        let rows = (judgments_decode(&one_judged()).run)(&obs);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "n5_judgment_decodes");
+        assert!(matches!(rows[0].outcome, Outcome::Fail(_)));
+    }
+
+    #[test]
+    fn frames_that_all_decoded_pass_the_format_row() {
+        let results = run(judgments_decode(&one_judged()));
+        assert_eq!(results, vec![("n5_judgment_decodes".to_string(), true)]);
+    }
+
+    /// A run in which the node published nothing at all leaves the format
+    /// row with no subject, and it must report that rather than pass: a
+    /// silent node is the business of the duty rows above.
+    #[test]
+    fn no_frame_at_all_leaves_the_format_row_unexercised() {
+        let results = run(judgments_decode(&one_available()));
+        assert_eq!(results, vec![("n5_no_judgment_frame".to_string(), false)]);
     }
 }

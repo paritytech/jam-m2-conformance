@@ -25,8 +25,8 @@ use std::time::Duration;
 
 use ed25519_consensus::SigningKey;
 use jam_std_common::{
-    bandersnatch::ring_vrf, Block, Extrinsic, ReportGuarantee, SecretKeyset, TicketEnvelope,
-    ValSignature, WorkReport,
+    bandersnatch::ring_vrf, ed25519, Block, Extrinsic, ReportGuarantee, SecretKeyset,
+    TicketEnvelope, ValSignature, WorkReport,
 };
 use jam_types::{Decode, Encode, HeaderHash, WorkPackageHash};
 use jamnp_s::clock;
@@ -36,15 +36,15 @@ use jamnp_s::codec::ce128_129::{
 use jamnp_s::codec::ce131_136::{self, GuaranteedWorkReport, Ticket, TicketDistribution};
 use jamnp_s::codec::ce137_148;
 use jamnp_s::codec::ce141_145::{
-    Announcement as AuditAnnouncement, Assurance, Intent as AuditIntent, PreimageAnnouncement,
-    PreimageRequest,
+    Announcement as AuditAnnouncement, Assurance, Guarantee, GuaranteeSignature,
+    Intent as AuditIntent, Judgment, PreimageAnnouncement, PreimageRequest, Validity,
 };
 use jamnp_s::codec::ce144_wire::{SupersededAnnouncement, SupersededMessage};
 use jamnp_s::codec::up0::{Announcement, Final, Handshake};
 use jamnp_s::endpoint::{EndpointConfig, EndpointError};
 use jamnp_s::framing::{
     frame, frame_message, FrameReader, CE128, CE129, CE131, CE132, CE133, CE134, CE135, CE137,
-    CE138, CE139, CE140, CE141, CE142, CE143, CE144, CE146, CE147, CE148, UP,
+    CE138, CE139, CE140, CE141, CE142, CE143, CE144, CE145, CE146, CE147, CE148, UP,
 };
 use jamnp_s::transport::{Conn, RecvHalf, SendHalf, Transport};
 use m2_reference::chain::RefChain;
@@ -433,6 +433,55 @@ pub enum SimFault {
     AuditRepeatsAReport,
     /// Send a CE 144 frame that decodes as neither revision.
     AuditAnnouncesUnreadableBytes,
+
+    /// Announce an intent to audit and never publish the judgment
+    /// (`simple.md:792-794`).
+    ///
+    /// The CE 145 counterpart of [`SimFault::AuditNeverAnnounces`], and the
+    /// more interesting of the two: this node does the visible half of an
+    /// auditor's work correctly, so every CE 144 row passes and only the
+    /// judgment rows report it. An audit that is announced and never
+    /// concluded is an audit that did not happen.
+    AuditNeverJudges,
+    /// Publish a judgment for a work-report nothing required this node to
+    /// audit.
+    ///
+    /// Not a nonsense hash: a report that is real on the chain but was not
+    /// in this node's `a₀`, so the row cannot pass by noticing the hash
+    /// names nothing.
+    AuditJudgesAReportItDoesNotOwe,
+    /// Tell one auditor rather than broadcasting (`simple.md:795-799`).
+    AuditJudgesToOnePeer,
+    /// Publish a judgment whose Ed25519 signature does not verify.
+    ///
+    /// Signed over the *other* verdict's context string -- `jam_invalid` for
+    /// a positive judgment -- rather than corrupted at random. The bytes are
+    /// a real signature by the right key over the right report, which is the
+    /// nearest miss a signing bug actually produces, and the row has to
+    /// refuse it.
+    AuditSignsJudgmentBadly,
+    /// Publish a judgment declaring another validator's index.
+    ///
+    /// The index is outside the signature, so this node signs correctly and
+    /// labels itself wrongly: the signature row passes and only the signer
+    /// row reports it. That separation is why they are two rows.
+    AuditJudgmentDeclaresAnotherValidator,
+    /// Judge invalid a work-report the reference executed successfully.
+    ///
+    /// Signed as a negative judgment, with the guarantees `simple.md:807`
+    /// requires inside it, so the message is correct in every way but its
+    /// verdict -- which is the only shape in which a disagreement about the
+    /// work itself is reportable.
+    AuditJudgesHonestWorkInvalid,
+    /// Send a CE 145 frame that does not decode as `[Judgment]`.
+    AuditJudgmentUnreadableBytes,
+    /// Write the batch with `Vec`'s own compact length in front of it.
+    ///
+    /// `simple.md:148-152` asks for a bare sequence and a derived codec
+    /// writes a prefix; `findings.md` §33 is what that cost the harness
+    /// itself. The frame is otherwise perfect, so this fault reaches the
+    /// format row and nothing else.
+    AuditJudgmentLengthPrefixed,
 
     /// Refuse a CE 147 bundle request for a root this node holds.
     ///
@@ -2223,6 +2272,122 @@ impl SimNode {
                     send.finish();
                 }
             }
+        }
+    }
+
+    /// Publish a CE 145 judgment for each report this node was required to
+    /// audit (`simple.md:792-794`).
+    ///
+    /// One judgment per message rather than a batch, which is what the
+    /// pinned node does: `:813-815` permits batching and requires nothing,
+    /// and `judgment_io`'s own tests are where the batch shapes are pinned.
+    pub async fn send_judgment(&self, required: &[(u16, [u8; 32])]) {
+        if self.fault == SimFault::AuditNeverJudges {
+            return;
+        }
+        let reports: Vec<[u8; 32]> = match self.fault {
+            // A hash naming no report at all, which at the tiny preset is
+            // the only unowed report there is: |kappa| = 6 puts two active
+            // cores against a ten-core sample, so a_0 is every report the
+            // block made available and nothing real is left outside it
+            // (`findings.md` §48). A preset with enough validators to split
+            // the sample would let this fault name a real report another
+            // auditor owed, which is the sharper version of it.
+            //
+            // Published *beside* the owed judgments, not instead of them,
+            // so the fault costs one row: a node that judged nothing but
+            // this would fail the "judged what it owed" row as well and
+            // leave it unclear which row caught which.
+            SimFault::AuditJudgesAReportItDoesNotOwe => required
+                .iter()
+                .map(|(_, report)| *report)
+                .chain(std::iter::once([0xa0; 32]))
+                .collect(),
+            _ => required.iter().map(|(_, report)| *report).collect(),
+        };
+        let mut peers: Vec<Conn> = self
+            .peers
+            .lock()
+            .expect("sim peers")
+            .iter()
+            .map(|(_, conn)| conn.clone())
+            .collect();
+        if self.fault == SimFault::AuditJudgesToOnePeer {
+            peers.truncate(1);
+        }
+        for report in reports {
+            let wire = self.judgment_frame(report);
+            for conn in &peers {
+                let Ok((mut send, _recv)) = conn.open_bi().await else {
+                    continue;
+                };
+                if send.write_all(&wire).await.is_ok() {
+                    send.finish();
+                }
+            }
+        }
+    }
+
+    /// One CE 145 frame, in whatever shape this node's fault asks for.
+    fn judgment_frame(&self, report: [u8; 32]) -> Vec<u8> {
+        if self.fault == SimFault::AuditJudgmentUnreadableBytes {
+            // A judgment one byte short, not random bytes: what an encoding
+            // bug produces, and what the bare-sequence decoder has to refuse
+            // rather than read as far as it can.
+            let mut truncated = self.judgment(report).encode();
+            truncated.pop();
+            return frame(CE145, &truncated);
+        }
+        if self.fault == SimFault::AuditJudgmentLengthPrefixed {
+            return frame(CE145, &vec![self.judgment(report)].encode());
+        }
+        frame(CE145, &self.judgment(report).encode())
+    }
+
+    /// This node's judgment of one report, signed with its own Ed25519 key.
+    fn judgment(&self, report: [u8; 32]) -> Judgment {
+        let valid = self.fault != SimFault::AuditJudgesHonestWorkInvalid;
+        // The signature covers the verdict and the report hash and nothing
+        // else, so signing under the wrong context is the whole of
+        // `AuditSignsJudgmentBadly`: right key, right report, wrong claim.
+        let signed_as = match self.fault {
+            SimFault::AuditSignsJudgmentBadly => !valid,
+            _ => valid,
+        };
+        let secret = SecretKeyset::trivial(self.index as u32).ed25519;
+        let signature = secret.sign(&ed25519::Message::Judgement(
+            signed_as,
+            jam_types::WorkReportHash(report),
+        ));
+        let validity = if valid {
+            Validity::Valid
+        } else {
+            // `simple.md:807`: a negative judgment carries the guarantees
+            // that backed the report. Two signatures, within the bound of
+            // three, so the fault is the verdict and not the shape.
+            Validity::Invalid(Guarantee {
+                slot: 0,
+                signatures: (0..2)
+                    .map(|i| GuaranteeSignature {
+                        validator_index: i,
+                        signature: [0u8; 64],
+                    })
+                    .collect(),
+            })
+        };
+        Judgment {
+            // Not graded: `simple.md:821` and `:749-751` compute the epoch a
+            // judging validator belongs to differently for a report from the
+            // epoch before, so N5 records the field and asserts nothing of
+            // it (`findings.md` §51).
+            epoch_index: 0,
+            validator_index: match self.fault {
+                SimFault::AuditJudgmentDeclaresAnotherValidator => self.index as u16 + 1,
+                _ => self.index as u16,
+            },
+            validity,
+            report_hash: report,
+            signature: signature.0.to_bytes(),
         }
     }
 

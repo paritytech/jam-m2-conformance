@@ -22,7 +22,7 @@ use jamnp_s::{
     endpoint::{EndpointConfig, EndpointError},
     framing::{
         frame, frame_message, FrameReader, CE128, CE129, CE131, CE132, CE134, CE135, CE141, CE142,
-        CE144, UP,
+        CE144, CE145, UP,
     },
     trace::{mono_ts, wall_ts, Direction as TraceDir, Trace, TraceRecord},
     transport::{
@@ -165,6 +165,7 @@ pub struct Emulator {
     flood: Arc<Mutex<Option<m2_scenario::scenarios::n7::FloodFacts>>>,
     nut_announced_preimages: m2_scenario::scenarios::n6::HeardAnnouncements,
     nut_announcements: m2_scenario::scenarios::n5::HeardAnnouncements,
+    nut_judgments: m2_scenario::scenarios::n5::HeardJudgments,
     sync_probe_pending: Arc<AtomicBool>,
     /// Highest finalized slot the NUT has advertised over UP 0; see
     /// [`EmuShared::nut_final_slot`].
@@ -332,6 +333,10 @@ pub struct EmuShared {
     /// each one. N5 grades *which* auditors heard a broadcast, not merely
     /// that one was sent.
     pub nut_announcements: m2_scenario::scenarios::n5::HeardAnnouncements,
+    /// CE 145 judgments the NUT published, by the peer that heard each one.
+    /// Recorded per peer for the same reason announcements are:
+    /// `simple.md:795-799` asks for a broadcast.
+    pub nut_judgments: m2_scenario::scenarios::n5::HeardJudgments,
     /// Cleared by whichever connection runs the sync probes, so they run once
     /// per run rather than once per peer.
     pub sync_probe_pending: Arc<AtomicBool>,
@@ -565,6 +570,7 @@ impl Emulator {
             flood: Arc::new(Mutex::new(None)),
             nut_announced_preimages: Arc::new(Mutex::new(Vec::new())),
             nut_announcements: Arc::new(Mutex::new(Vec::new())),
+            nut_judgments: Arc::new(Mutex::new(Vec::new())),
             sync_probe_pending: Arc::new(AtomicBool::new(true)),
             nut_final_slot: Arc::new(AtomicU32::new(NO_ADVERTISED_FINAL)),
             announce: broadcast::Sender::new(ANNOUNCE_BUFFER),
@@ -730,6 +736,11 @@ impl Emulator {
         Arc::clone(&self.nut_announcements)
     }
 
+    /// CE 145 judgments the NUT published, with the peer each reached.
+    pub fn nut_judgments(&self) -> m2_scenario::scenarios::n5::HeardJudgments {
+        Arc::clone(&self.nut_judgments)
+    }
+
     /// Connections that ended during the run, with the reason each gave.
     ///
     /// Read as a snapshot when the observation window closes, not at report
@@ -791,6 +802,7 @@ impl Emulator {
             flood: Arc::clone(&self.flood),
             nut_announced_preimages: Arc::clone(&self.nut_announced_preimages),
             nut_announcements: Arc::clone(&self.nut_announcements),
+            nut_judgments: Arc::clone(&self.nut_judgments),
             sync_probe_pending: Arc::clone(&self.sync_probe_pending),
             nut_final_slot: Arc::clone(&self.nut_final_slot),
             // Every validator but one is emulated, so the node under test
@@ -1580,6 +1592,24 @@ async fn handle_stream(
                 wall_ts(),
                 obs,
                 &shared.nut_announcements,
+            );
+        }
+        // The NUT publishing the judgment its announcement promised
+        // (`simple.md:787-828`). Read, not refused: this arm did not exist
+        // until 2026-12-04 and CE 145 fell through to the stream refusal
+        // below, so a node auditing correctly had every judgment reset and
+        // N5 graded none of it (`findings.md` §51).
+        //
+        // Recorded per peer, because `:795-799` asks for a broadcast and a
+        // row counting judgments without their recipients could not tell a
+        // broadcast from one neighbour told five times.
+        CE145 => {
+            crate::judgment_io::handle_inbound_judgment(
+                &content,
+                peer_index,
+                wall_ts(),
+                obs,
+                &shared.nut_judgments,
             );
         }
         // Spec-known kinds outside this subset: reset rather than drop, so the

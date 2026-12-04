@@ -18,16 +18,22 @@ All eight run against a live node in one session as of 2026-12-04. See
 [DESIGN.md](DESIGN.md) for the design; this README documents the current implementation
 state.
 
-**N5 is the partial one.** It grades the CE 144 announce duty and the CE 147 serve duty, and
-not the format those announcements are in: polkajam implements a superseded CE 144/145 wire
-shape, so the lane asserts *what* the node announced and leaves *how* to a single row that
-reports the divergence (`findings.md` §32). Two designed duties are missing for different
-reasons, and the lane says which. CE 147's **request** side is unreachable, not unwritten:
-the node guarantees every report it audits, so it never needs to ask anyone for a bundle
-(§50). CE 145's judgments are simply not read yet — twenty arrive in every run and nothing
-grades them.
+**N5 is the partial one.** It grades three of the auditor's four protocols: the CE 144
+announce duty, the CE 147 serve duty and, as of 2026-12-04, the CE 145 judgment that
+concludes an announced audit. It does not grade the *format* an announcement arrives in:
+polkajam implements a superseded CE 144 wire shape, so the lane asserts *what* the node
+announced and leaves *how* to a single row that reports the divergence (`findings.md` §32).
+That divergence is CE 144's alone — the same node sends the pinned spec's CE 145, and the
+judgment rows grade against what the run required rather than what an announcement declared,
+so the two never mix (§51).
 
-- Workspace: `cargo build --workspace` ✓, `cargo test --workspace` **715 passed / 0 failed** ✓,
+What is missing is missing for two different reasons, and the lane says which. CE 147's
+**request** side is unreachable, not unwritten: the node guarantees every report it audits,
+so it never needs to ask anyone for a bundle (§50). CE 145's **receive** side — fetch the
+report, forward the judgment, publish your own on seeing a negative one — is unwritten but
+reachable, blocked by a scenario rather than a format, and is the lane's next work.
+
+- Workspace: `cargo build --workspace` ✓, `cargo test --workspace` **739 passed / 0 failed** ✓,
   `cargo fmt --all --check` ✓, no `unwrap`/`panic`/`expect`/`todo!` in non-test code.
 - Dry-run baseline: `cargo run -p m2-runner -- --preset mock --dry-run --session-dir /tmp/x`
   exits 0 — the harness's own expectations are satisfiable. Over every lane
@@ -45,8 +51,8 @@ grades them.
 | `m2-oracle-proto` | The wire protocol between the harness and the reference oracle: a 4-byte length prefix and a JAM-codec message, with the fuzz protocol's own tags kept where they were. |
 | `m2-reference` | Client of the reference oracle: `RefChain` (tiny 6-validator chain, deterministic authoring of emulated slots), NUT-block import + state diff (`import.rs`/`state.rs`), ticket generation/planning/verification (`tickets.rs`), work packages and guaranteed reports (`reports.rs`), erasure-coded bundles and segment justifications (`availability.rs`). Holds a connection and a session id; the engine itself is in `oracle/`. |
 | `oracle/` | **Outside the workspace.** The reference engine, behind a unix socket: the one crate that depends on polkajam's `jam-node` and its `hazmat` feature. Built by `scripts/prepare-nut.sh` from the same revision as the node under test, which is what makes its answers a standard to grade that node by. |
-| `m2-emu` | Five emulated validators (skeletons — no core logic; all values/decisions injected from `m2-reference`): UP 0 announce, CE 128/129 serve, NUT-block fetch (N1), CE 131/132 ticket send/receive (N2), CE 133/146 submission and CE 134/135 share and report receive (N3), CE 137–140 and CE 148 fetch with CE 141 assurances (N4), CE 142/143 preimage announce and serve (N6), CE 144 announcements received and CE 147 bundle requests made (N5), and `robustness.rs` — the one module that speaks the protocol *wrongly* on purpose, for N7. |
-| `m2-scenario` | The §5 DSL (`check`/`expect_subseq`/`log::check`) + hard-coded lanes: `n0.rs` (10 checks), `n1.rs` (6), `n2.rs` (8), `n3.rs` (6), `n4.rs` (6), `n5.rs` (9), `n6.rs` (3), `n7.rs` (7). A check reports one row per thing it graded, so a run's row count is far larger than its check count. |
+| `m2-emu` | Five emulated validators (skeletons — no core logic; all values/decisions injected from `m2-reference`): UP 0 announce, CE 128/129 serve, NUT-block fetch (N1), CE 131/132 ticket send/receive (N2), CE 133/146 submission and CE 134/135 share and report receive (N3), CE 137–140 and CE 148 fetch with CE 141 assurances (N4), CE 142/143 preimage announce and serve (N6), CE 144 announcements and CE 145 judgments received and CE 147 bundle requests made (N5), and `robustness.rs` — the one module that speaks the protocol *wrongly* on purpose, for N7. |
+| `m2-scenario` | The §5 DSL (`check`/`expect_subseq`/`log::check`) + hard-coded lanes: `n0.rs` (10 checks), `n1.rs` (6), `n2.rs` (8), `n3.rs` (6), `n4.rs` (6), `n5.rs` (16), `n6.rs` (3), `n7.rs` (7). A check reports one row per thing it graded, so a run's row count is far larger than its check count. |
 | `m2-runner` | CLI: keygen → spec → NUT launch (docker/polkajam presets) → connectivity → scenario (N0–N7) → `report.md`/`findings.json`/trace → exit code. For N7 it also drives the provocations and, on an N7-only run, the kill-and-restart. |
 | `m2-sim` | A simulated node the harness can grade in-process: honest, or broken in one named way, so a check can be shown to fail when it should. |
 
@@ -96,9 +102,9 @@ report (`sessions/<id>/report/{report.md,findings.json}`, `traces/jamnp.{bin,jso
 `M2-status.md` records the milestone evidence in full, and how to point the suite at a
 third-party node.
 
-Latest run, `sessions/ce147-root-2` (2026-12-04, polkajam `1e11eedfc`, GP 0.8.1), carrying
-**all eight lanes** over a 300 s window: **637 rows — 443 hard passes, 36 soft passes, 5
-hard findings** (N0 49, N1 66, N2 146, N3 91, N4 190, N5 75, N6 5, N7 15).
+Latest run, `sessions/ce145-1` (2026-12-04, polkajam `1e11eedfc`, GP 0.8.1), carrying
+**all eight lanes** over a 300 s window: **673 rows — 465 hard passes, 41 soft passes, 7
+hard findings** (N0 51, N1 77, N2 130, N3 93, N4 206, N5 96, N6 5, N7 15).
 None of them is the harness's:
 
 | row | what it is |
@@ -107,24 +113,28 @@ None of them is the harness's:
 | `n2_unknown_epoch_reset_observed` | a node defect: a ticket for an epoch past the node's horizon is rejected, but by closing the connection rather than resetting the stream (`findings.md` §3, §45) |
 | `n3_ce146_oversized_refused` | `findings.md` §4 — the node applies the work-package size cap on CE 133 and not on CE 146. polkajam confirmed this a bug 2026-11-25: it should reject oversized packages on both |
 | `n5_announcement_is_current_format` | the node announces in polkajam's superseded CE 144 wire shape (`findings.md` §32). The lane keeps this to one row on purpose, so the announce duties it grades stay readable |
-| `n4_ce141_invalid_assurance_cost_a_block` | `findings.md` §22 — a peer sending one signature-valid assurance claiming an unengaged core costs the node a slot it owned. **Intermittent**: it grades a slot the node actually lost, and a run that contains no such slot does not emit the row at all. It did not fire in `ce147-live-1` the day before, on the same pin and seed |
+| `n4_ce141_invalid_assurance_cost_a_block` | `findings.md` §22 — a peer sending one signature-valid assurance claiming an unengaged core costs the node a slot it owned. **Intermittent**: it grades a slot the node actually lost, and a run that contains no such slot does not emit the row at all. It did not fire in `ce147-live-1`, on the same pin and seed |
+| `n2_proxy_duty_forwarded` ×2 | `findings.md` §45, §47 — the node closes the whole connection on a bad ticket rather than resetting the stream, so the honest deliveries queued behind the fault on that connection are lost. This run closed validator 0's connection three times and the forwarding row for that peer failed. **Intermittent** for the same reason: it fires only where a close happened to land in front of a delivery |
 
-Four of the five are standing node-side divergences with a `findings.md` section each. The
-fifth is the intermittent one, and the distinction matters when reading a single report: a
-row that does not appear is not a row that passed.
+Five of the seven are standing node-side divergences with a `findings.md` section each. Two
+are intermittent, and the distinction matters when reading a single report: a row that does
+not appear is not a row that passed.
 
-This is also the first run to grade all three of CE 147's rows at once. The node served
-four auditors the bundles they asked for, served 2 259 bytes for an erasure root that
-erasure-code back to exactly that root, and refused a root no guarantor produced
-(`findings.md` §50).
+**CE 145 is graded for the first time in this run, and every row passes.** The node judged
+all four reports it was required to audit and no others, reached all five auditors with each,
+declared its own validator index, and signed every judgment so that it verifies under
+`jam_valid ++ H(report)` against the Ed25519 key the run generated for it. A second run on
+the same pin and seed (`sessions/ce145-2`) reports the seven CE 145 rows **identically** —
+which is worth saying, because that run's N4 fetch rows and CE 147 serve row diverged from
+this one's. Run-to-run variance is real here and the judgment rows were not touched by it.
 
-**The 153 soft findings are mostly one thing.** 85 are
+**The 160 soft findings are mostly one thing.** 91 are
 `n4_ce141_inclusion_not_exercised` — a control the run did not reach, which
-reports itself rather than crediting the node — and 20 are
-`n4_ce141_sent_before_the_slot`. 22 are `rejection_keeps_the_connection`,
+reports itself rather than crediting the node — and 25 are
+`n4_ce141_sent_before_the_slot`. 24 are `rejection_keeps_the_connection`,
 which is `findings.md` §30 seen passively; `n2_refusal_keeps_the_connection`
 reports 5 of the same shape with the ticket named (§45), and N7, which
-provokes the behaviour deliberately, 6 more across two rows. A soft row is
+provokes the behaviour deliberately, 10 more across two rows. A soft row is
 a report, not a verdict, and an `_not_exercised` row is neither: it is the
 harness declining to grade something it did not exercise.
 
@@ -197,11 +207,16 @@ a ceiling rather than a baseline.
   rather than infers from the node's traffic. Over CE 147 it serves the bundle an auditor
   asks for, and the bytes it serves erasure-code to exactly the root they were asked for —
   the row that checks rather than counts, and the reason the lane exists (§50). It also
-  refuses a root no guarantor produced. One hard row fails: the announcements are
+  refuses a root no guarantor produced. Over CE 145 it publishes the judgment its
+  announcement promised: for every report the run required an audit of and no other, to
+  every auditor, declaring its own validator index, under a signature the harness verifies
+  outright against the node's Ed25519 key. One hard row fails: the announcements are
   in polkajam's superseded wire shape (§32), which the lane reports as a single row and
-  otherwise keeps out of the duty rows. Two designed duties are missing for different
-  reasons and the lane says which — CE 147's request side is unreachable (§50), and CE
-  145's judgments arrive in every run and are not yet read.
+  otherwise keeps out of the duty rows — the judgments are in the pinned spec's shape, and
+  the judgment rows read what the run required rather than what an announcement declared, so
+  the divergence reaches neither (§51). What is missing is missing for two different reasons
+  and the lane says which — CE 147's request side is unreachable (§50), and CE 145's receive
+  side is unwritten but reachable.
 - Runner exits 1 (correct — hard failures exist).
 
 **Most hard failures the harness has ever reported against this node were its own.** In N0
@@ -365,7 +380,7 @@ and pins `PvmBackend::Interpreter`.
 | P0 | `jamnp-s`, runner skeleton, N0 | ✅ implemented |
 | P1 | `m2-reference` (now an oracle client), N1 authoring, N2 tickets | ✅ implemented |
 | P2 | N3 guaranteeing, N4 availability | ✅ implemented — graded by name (`--lanes n0,n1,n2,n3,n4`), not by default; see below |
-| P3 | N5 auditing/disputes, N6 preimages | ◑ — **N6 implemented** 2026-11-20 and passing against polkajam. **N5 part-built** 2026-12-03/04 after a ten-day park: the CE 144 announce duty and the CE 147 serve duty are graded against the format polkajam actually sends, with the divergence from the pinned spec reported by one row of its own rather than failing the duty rows (`findings.md` §32). Unbuilt and unreachable rather than unstarted: CE 147's request side (§50), CE 145's judgments, and the later-tranche rows (§48). Disputes not started |
+| P3 | N5 auditing/disputes, N6 preimages | ◑ — **N6 implemented** 2026-11-20 and passing against polkajam. **N5 part-built** 2026-12-03/04 after a ten-day park: the CE 144 announce duty, the CE 147 serve duty and the CE 145 judgment are graded against the formats polkajam actually sends, with CE 144's divergence from the pinned spec reported by one row of its own rather than failing the duty rows (`findings.md` §32, §51). Unbuilt and unreachable rather than unstarted: CE 147's request side (§50) and the later-tranche rows (§48). CE 145's receive side is unbuilt but reachable. Disputes not started |
 | P4 | N7 adversarial, index rotation, IPv6, web UI | ◑ — **N7 as far as it goes** 2026-11-25: six of DESIGN §11 N7's nine rows built, including index rotation (`findings.md` §34–37, §39). The other three are **blocked, not unstarted** — §38 and §40. IPv6 and the web UI not started |
 
 **Why N3 and N4 are not in the default lane set.** A check nobody has seen
@@ -438,14 +453,24 @@ simulated node could have caught, because the test held exactly as many
 segments as it asked for.
 
 **N5 is held to the same bar.** `m2-sim/tests/n5_sim_it.rs` drives a
-simulated auditor through the announce rows and
-`m2-sim/tests/n5_ce147_sim_it.rs` through the bundle rows: a guarantor that
-refuses a bundle it holds, one that serves other bytes, one that serves half
-of them, and one that answers for any root at all. Each costs exactly one
+simulated auditor through the announce *and* judgment rows — the same
+stand-in does both, because a judgment is the conclusion of an announcement
+and a node that announced an audit it never finished has to be catchable —
+and `m2-sim/tests/n5_ce147_sim_it.rs` through the bundle rows: a guarantor
+that refuses a bundle it holds, one that serves other bytes, one that serves
+half of them, and one that answers for any root at all. Each costs exactly one
 row, which is the property worth testing — a fault that breaks two rows is a
 lane that can no longer say which defect it found, and the fourth of those
 faults found exactly that defect in the root check while it was being
 written.
+
+The judgment faults add a claim the other lanes do not make: two of them are
+asserted to be *independent*. A judgment declaring another validator's index
+must fail the signer row and leave the signature row passing, and one signed
+under the wrong verdict's context must do the reverse. The validator index is
+outside the signature, so a harness that verified against the key a judgment
+declares would collapse the two and report a mislabelled judgment as a badly
+signed one (§51).
 
 So the coverage reason for keeping N3 and N4 out of the default set is
 gone twice over, and what is left is a judgement rather than a gap:

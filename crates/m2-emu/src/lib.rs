@@ -9,6 +9,7 @@
 pub mod audit_io;
 pub mod avail_io;
 pub mod emu;
+pub mod judgment_io;
 pub mod nut_block;
 pub mod preimage_io;
 pub mod report_io;

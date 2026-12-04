@@ -698,8 +698,8 @@ are properties a lane must assert rather than infer:
 | CE 144 initial tranche `:746-785` | per block with newly available reports: `[Announcement]`, each `HeaderHash ++ ValIdx ++ 0 ++ s₀(96)`; no core declared `:762-764`; **must** broadcast whenever newly required `:750-753`; none announced twice `:755-756`; nothing for reports audited because of a negative judgment `:752-753` | an announcement carrying a tranche byte, or a core on an initial-tranche intent → the node must not act on it |
 | CE 144 later tranche `:765-766` | one work-report per announcement, `1 ++ Core Index` and `S(r)`; the tranche derivable from the signature and matching the one the harness forced | an intent discriminator outside {0,1} → reset |
 | CE 147 `:585-598` | **serves own bundles — built 2026-12-04**: answers an auditor for a root it guaranteed, the bytes code to that root (asked of a second, non-exporting package, so the root is recomputable), and a root it never held is refused. Requesting the bundle from a guarantor first and falling back to 138 `:590` is **not** built — see below | serves nothing, serves other bytes, serves half of it, serves anything for any root |
-| CE 145 `:787-828` | `[Judgment]`, each `Epoch ++ ValIdx ++ Validity ++ WRHash ++ Sig`; positive within 8 s *(soft)*; `Validity = 1` for valid and `0 ++ Guarantee` for invalid, **the guarantee inside the discriminator and so before the report hash** `:820-821`; also to the succeeding set `:796-799` | a judgment with the guarantee appended after the signature → undecodable, and the row says so rather than reporting silence |
-| Negative judgment | emulated guarantors include an invalid report (two emulated signatures) and serve the real bundle → NUT publishes `Validity = 0 ++ Guarantee`; forwards received negative judgments to grid neighbours `:805-807`; disputes extrinsic in its next block | emulated negative judgment on a valid report → NUT publishes `Validity = 1`; fault recorded |
+| CE 145 `:787-828` | **built 2026-12-04**: every report the run required an audit of is judged `:792-794`, no report it did not is `:750-753`, each judgment reaches every connected auditor `:795-799`, its Ed25519 signature verifies under `jam_valid`/`jam_invalid ++ WRHash`, it declares its own validator index `:821`, the frame is a bare `[Judgment]` `:825`, and a negative verdict on the reference's own work is reported *(soft)*. The epoch index is recorded and **not** asserted — `:821` and `:749-751` compute it differently for a report from the epoch before (`findings.md` §51) | eight in `m2-sim`: never judges, judges an unowed report, tells one peer, signs under the other verdict's context, declares another validator, judges honest work invalid, a truncated frame, a length-prefixed batch |
+| Negative judgment — **not built** | emulated guarantors include an invalid report (two emulated signatures) and serve the real bundle → NUT publishes `Validity = 0 ++ Guarantee`; forwards received negative judgments to grid neighbours `:805-807`; disputes extrinsic in its next block. This is CE 145's *receive* side and the lane's next reachable work: unlike CE 144's receive side it is blocked by no format question, only by the scenario (`findings.md` §51) | emulated negative judgment on a valid report → NUT publishes `Validity = 1`; fault recorded |
 | Batching | a CE 145 message carrying judgments from two auditors on two reports in two epochs is accepted whole `:814-815`; a CE 144 message carrying two announcements likewise `:773` | a vector whose compact length overstates its contents → reset |
 | CE 136 `:487-504` | serves held reports; on an unknown negatively-judged report requests it from the judging peer `:494-495` | — |
 
@@ -740,6 +740,29 @@ produced, and the 2 259 bytes it serves for the exportless root code back to
 that root. `findings.md` §50 holds all of it, including a claim the harness
 spends once per run and did not give back, which cost the run before it the
 refusal row.
+
+**And the judgment is graded too, as of 2026-12-04.** Until then the
+emulator had no CE 145 arm at all, so every judgment the node published fell
+through to the stream refusal and was reset — not a gap in the grading but a
+rejection of correct work (`findings.md` §51). The seven rows grade what
+`:792-794` makes the conclusion of an announcement: a judgment for every
+report the *run* required an audit of, no judgment for a report it did not,
+a broadcast rather than one neighbour told, a signature that verifies, and
+the declared signer beside it.
+
+The signature and the signer are two rows because the signature covers the
+verdict and the report hash and nothing else — the epoch index and the
+validator index ride outside it. Verification therefore runs against the
+NUT's own key, since who sent a frame is a fact of the connection, and a
+node that signs correctly and labels itself as its neighbour fails exactly
+one row rather than both.
+
+What the lane leaves alone is the epoch index, which `:821` and `:749-751`
+compute differently for a report from the epoch before, and the negative
+judgment's guarantee bound, which has no subject while the packages are
+honest. Against polkajam the shape question turned out not to arise at all:
+the node sends the **current** revision on CE 145 while sending the
+superseded one on CE 144, in the same run (`findings.md` §51).
 
 **The initial tranche is computable, and now computed.**
 `m2-reference/src/audit.rs` implements it from the graypaper (v0.8.1,
