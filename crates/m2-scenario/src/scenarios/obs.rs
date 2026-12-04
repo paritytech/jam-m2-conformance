@@ -186,3 +186,13 @@ pub const NUT_SENT_SUPERSEDED_144: u8 = 70;
 
 /// The NUT sent a CE 144 frame that would not decode as either revision.
 pub const NUT_SENT_BAD_144: u8 = 71;
+
+/// The NUT answered a CE 147 bundle request.
+///
+/// Its own code rather than [`SERVED_BUNDLE_SHARD`]: CE 138 serves one
+/// erasure-coded shard of a bundle and CE 147 serves the whole bundle, and
+/// they are asked by different peers for different reasons -- an assurer
+/// checking its piece, an auditor reconstructing the work. A lane that
+/// could not tell them apart would read a node that serves only shards as
+/// serving auditors too.
+pub const SERVED_BUNDLE: u8 = 72;

@@ -697,11 +697,38 @@ are properties a lane must assert rather than infer:
 |---|---|---|
 | CE 144 initial tranche `:746-785` | per block with newly available reports: `[Announcement]`, each `HeaderHash ++ ValIdx ++ 0 ++ s₀(96)`; no core declared `:762-764`; **must** broadcast whenever newly required `:750-753`; none announced twice `:755-756`; nothing for reports audited because of a negative judgment `:752-753` | an announcement carrying a tranche byte, or a core on an initial-tranche intent → the node must not act on it |
 | CE 144 later tranche `:765-766` | one work-report per announcement, `1 ++ Core Index` and `S(r)`; the tranche derivable from the signature and matching the one the harness forced | an intent discriminator outside {0,1} → reset |
-| CE 147 `:585-598` | requests the bundle from a guarantor first, falls back to 138 `:590`; serves own bundles | corrupt bundle → reconstruct via 138, still judges |
+| CE 147 `:585-598` | **serves own bundles — built 2026-12-04**: answers an auditor for a root it guaranteed, the bytes code to that root, and a root it never held is refused. Requesting the bundle from a guarantor first and falling back to 138 `:590` is **not** built — see below | serves nothing, serves other bytes, serves half of it, serves anything for any root |
 | CE 145 `:787-828` | `[Judgment]`, each `Epoch ++ ValIdx ++ Validity ++ WRHash ++ Sig`; positive within 8 s *(soft)*; `Validity = 1` for valid and `0 ++ Guarantee` for invalid, **the guarantee inside the discriminator and so before the report hash** `:820-821`; also to the succeeding set `:796-799` | a judgment with the guarantee appended after the signature → undecodable, and the row says so rather than reporting silence |
 | Negative judgment | emulated guarantors include an invalid report (two emulated signatures) and serve the real bundle → NUT publishes `Validity = 0 ++ Guarantee`; forwards received negative judgments to grid neighbours `:805-807`; disputes extrinsic in its next block | emulated negative judgment on a valid report → NUT publishes `Validity = 1`; fault recorded |
 | Batching | a CE 145 message carrying judgments from two auditors on two reports in two epochs is accepted whole `:814-815`; a CE 144 message carrying two announcements likewise `:773` | a vector whose compact length overstates its contents → reset |
 | CE 136 `:487-504` | serves held reports; on an unknown negatively-judged report requests it from the judging peer `:494-495` | — |
+
+**The CE 147 serve side is built; the request side cannot be reached yet.**
+A guarantor owes an auditor the bundle (`simple.md:589-590`), and the NUT is a
+guarantor in every run, so the harness asks it for a bundle it published a
+report for and grades three things: that it answered, that what came back
+erasure-codes to the root that was asked for, and that a root nobody
+guaranteed is refused. The middle row is the one worth having and it needs no
+prediction of the bundle — the node built that, and refining the package a
+second time to guess at it would be calling the harness's own answer
+authoritative, which is the position CE 137/138's shard rows already take. It
+works only where the package exported no segments, because an erasure root
+pairs each validator's bundle-shard hash with the root of its segment slices
+and the harness does not hold the node's segments; with exports the lane
+reports the root as not recomputed rather than guessing.
+
+The *request* side — the node asking a guarantor before falling back to CE
+138 — is unreachable rather than unwritten. The node audits and judges in
+these runs, but every report it audits is one it guaranteed itself, so it
+holds the bundle and has nothing to ask for: the first live N5 run carried
+twenty CE 144 announcements, twenty CE 145 judgments and **no** CE 147
+request at all. Reaching that row needs a report the NUT did not guarantee
+driven to availability, which is a run shape the harness does not produce.
+
+Against polkajam (`ce147-live-1`, 2026-12-04) the serve and refusal rows
+hard-passed and the root row reported itself not recomputed, because the
+run's package exports four segments. `findings.md` §50 holds both halves and
+what it would take to close the second.
 
 **The initial tranche is computable, and now computed.**
 `m2-reference/src/audit.rs` implements it from the graypaper (v0.8.1,

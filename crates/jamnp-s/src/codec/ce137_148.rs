@@ -185,6 +185,14 @@ pub struct BundleRequest {
 }
 
 /// CE 147 response: `Work-Package Bundle` (`simple.md:596`).
+///
+/// **Not the wire shape.** The reply is one framed message whose whole
+/// payload is the bundle; this type's SCALE encoding puts a compact length
+/// in front of those bytes, which is a second prefix the stream already
+/// carries. It is kept for the round-trip tests and for callers that want a
+/// typed value, and `m2-emu::avail_io::request_bundle` reads the payload by
+/// position instead -- the same reason CE 137/138's responses are read that
+/// way (`findings.md` §11).
 #[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
 pub struct BundleResponse {
     /// The encoded work-package bundle.

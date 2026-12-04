@@ -1,4 +1,5 @@
-//! N5 — audit announcements, CE 144 (DESIGN.md §11).
+//! N5 — audit announcements and bundle requests, CE 144 and CE 147
+//! (DESIGN.md §11).
 //!
 //! This lane grades a **duty**, not a wire format, and the distinction is
 //! deliberate. `simple.md` replaced CE 144 at `aa0e2b8` and polkajam's `main`
@@ -33,11 +34,25 @@
 //!   the message instead (`findings.md` §48). A row cannot assert a quantity
 //!   the two documents compute differently. At tiny no later tranche arises
 //!   under either reading, so nothing is lost here.
-//! - **The receive side.** The faults in DESIGN's N5 table — a tranche byte
-//!   or a core on an initial-tranche intent, an intent discriminator outside
-//!   `{0, 1}` — are the harness *sending* announcements, which this lane does
-//!   not do. Receive-only, because the announce duty is what the computed
-//!   requirement makes gradeable today.
+//! - **The receive side of CE 144.** The faults in DESIGN's N5 table — a
+//!   tranche byte or a core on an initial-tranche intent, an intent
+//!   discriminator outside `{0, 1}` — are the harness *sending* announcements,
+//!   which this lane does not do. They are malformations of fields the current
+//!   revision defines, and the pinned node speaks the revision it replaced,
+//!   where there is no intent byte to malform: the receive side is not merely
+//!   unwritten but ungradeable until the redesign lands (`findings.md` §32).
+//! - **The CE 147 request side.** `simple.md:589-590` has an auditor ask a
+//!   guarantor for the bundle. The node is an auditor in these runs — it
+//!   announces, and it judges — but every report it audits is one it
+//!   guaranteed itself, so it holds the bundle and has nothing to ask for.
+//!   Reaching that row needs a report the NUT did *not* guarantee driven to
+//!   availability, which is a run shape the harness does not yet produce.
+//!
+//! **What it does assert of CE 147** is the serve side, which is reachable
+//! today: the node guarantees reports in every run, so an auditor can ask it
+//! for a bundle it holds, and the answer can be checked without predicting it
+//! — erasure-code what comes back and the root must be the root that was
+//! asked for.
 
 use jamnp_s::codec::ce144_wire::{SeenAnnouncement, Shape};
 
@@ -87,6 +102,9 @@ pub struct N5Ctx {
     pub auditor_peers: Vec<u16>,
     /// The NUT's validator index, for the shapes that declare one.
     pub nut_index: u16,
+    /// CE 147 bundle requests the harness made of the NUT, and what came
+    /// back. Empty where the lane did not ask.
+    pub bundles: Vec<BundleRequested>,
 }
 
 impl N5Ctx {
@@ -499,13 +517,196 @@ pub fn announces_in_the_current_format(ctx: &N5Ctx) -> Check {
     })
 }
 
-/// Every N5 check, in the order a report reads best: the duty first, the
+/// One CE 147 bundle request the harness made, and what came back.
+///
+/// The auditor's side of `simple.md:585-598`: *"auditors [request]
+/// work-package bundles from guarantors for auditing"*. The harness asks as
+/// an auditor; the node answers as the guarantor it was when it put the
+/// report on the wire.
+#[derive(Debug, Clone)]
+pub struct BundleRequested {
+    /// The emulated validator that asked, so a refusal can be attributed.
+    pub peer: u16,
+    /// The erasure root asked for.
+    pub erasure_root: [u8; 32],
+    /// Whether the NUT guaranteed the report this root came from, and so
+    /// holds the bundle.
+    ///
+    /// The root is read off a report the node itself distributed over CE
+    /// 135, which is the only way the harness can know a node holds a
+    /// bundle: a root the *harness* guaranteed is one the node is right to
+    /// answer `NoData` for, and asking for it would grade a correct refusal
+    /// as a failure to serve.
+    pub nut_guaranteed: bool,
+    /// The bundle bytes, empty where nothing came back.
+    pub bundle: Vec<u8>,
+    /// The node reset the stream or sent nothing before it ended.
+    pub refused: bool,
+    /// The erasure root the served bundle codes to.
+    ///
+    /// Filled by the caller, which can reach the reference engine; this
+    /// module deliberately cannot. `None` where the engine was not asked or
+    /// could not answer, which is a gap in the evidence and not a failure
+    /// of the node.
+    pub recoded_root: Option<[u8; 32]>,
+}
+
+/// Did the node serve a bundle it guaranteed, when an auditor asked?
+///
+/// `simple.md:589-590` makes CE 147 the auditor's first move and CE 138
+/// reconstruction the fallback *"in case the guarantor fails to provide the
+/// valid bundle"*. A guarantor that serves nothing forces every auditor of
+/// its reports onto the expensive path, which is the behaviour this row
+/// exists to name.
+pub fn serves_bundles_to_auditors(ctx: &N5Ctx) -> Check {
+    let ctx = ctx.clone();
+    check("n5_ce147_serve", Severity::Hard, move |_obs: &ObsLog| {
+        let asked: Vec<&BundleRequested> =
+            ctx.bundles.iter().filter(|b| b.nut_guaranteed).collect();
+        let control = Control::new(
+            "n5_no_bundle_asked_of_the_nut",
+            "a bundle request for a report the NUT guaranteed",
+            !asked.is_empty(),
+        );
+        if !control.present() {
+            return vec![control.absent("n5_ce147_serve")];
+        }
+        asked
+            .iter()
+            .map(|b| {
+                let (root, peer, refused, len) =
+                    (b.erasure_root, b.peer, b.refused, b.bundle.len());
+                log::check_detail(
+                    "n5_served_the_bundle_to_an_auditor",
+                    !refused && !b.bundle.is_empty(),
+                    Severity::Hard,
+                    move || {
+                        if refused {
+                            format!(
+                                "validator {peer} asked for the bundle at erasure root {} -- \
+                                 one the NUT guaranteed -- and the NUT refused the stream",
+                                short(&root),
+                            )
+                        } else {
+                            format!(
+                                "validator {peer} asked for the bundle at erasure root {} and \
+                                 the NUT answered with {len} byte(s)",
+                                short(&root),
+                            )
+                        }
+                    },
+                )
+            })
+            .collect()
+    })
+}
+
+/// Was the bundle it served the one that root names?
+///
+/// The bytes cannot be predicted -- the node built the bundle, not the
+/// harness, and refining the package a second time to guess at it would be
+/// calling the harness's own answer authoritative. But they can be
+/// *checked*: erasure-code what came back and the root must be the root that
+/// was asked for. That is self-certifying, and it is the difference between
+/// a node that serves the work and one that serves something.
+pub fn serves_the_bundle_the_root_names(ctx: &N5Ctx) -> Check {
+    let ctx = ctx.clone();
+    check("n5_ce147_bundle", Severity::Hard, move |_obs: &ObsLog| {
+        // Only the bundles the node was supposed to hold. A root it never
+        // guaranteed has no right answer in bytes -- a node that refuses
+        // has nothing to code, and one that answers anyway is already
+        // caught by [`refuses_a_bundle_it_does_not_hold`]. Reading those
+        // here cost that fault a second row, which is how a lane stops
+        // being able to say which defect it found.
+        let coded: Vec<&BundleRequested> = ctx
+            .bundles
+            .iter()
+            .filter(|b| b.nut_guaranteed && b.recoded_root.is_some())
+            .collect();
+        let control = Control::new(
+            "n5_bundle_root_not_recomputed",
+            "a served bundle the engine could erasure-code",
+            !coded.is_empty(),
+        );
+        if !control.present() {
+            return vec![control.absent("n5_ce147_bundle")];
+        }
+        coded
+            .iter()
+            .map(|b| {
+                let asked = b.erasure_root;
+                let got = b.recoded_root.unwrap_or_default();
+                let len = b.bundle.len();
+                log::check_detail(
+                    "n5_bundle_codes_to_the_root_asked_for",
+                    got == asked,
+                    Severity::Hard,
+                    move || {
+                        format!(
+                            "the {len} byte(s) the NUT served for erasure root {} code to {} \
+                             instead",
+                            short(&asked),
+                            short(&got),
+                        )
+                    },
+                )
+            })
+            .collect()
+    })
+}
+
+/// Does it refuse a bundle it never had?
+///
+/// The control on the row above, and the reason it means anything. A node
+/// that answered every request with bytes would pass "served the bundle"
+/// without holding anything, so the lane asks for a root nobody guaranteed
+/// and requires a refusal. polkajam kills the stream with `NoData` here,
+/// which is the shape of answer `simple.md` leaves to the implementation:
+/// what the row asserts is that *something* was refused, not which code
+/// said so.
+pub fn refuses_a_bundle_it_does_not_hold(ctx: &N5Ctx) -> Check {
+    let ctx = ctx.clone();
+    check("n5_ce147_unknown", Severity::Hard, move |_obs: &ObsLog| {
+        let unknown: Vec<&BundleRequested> =
+            ctx.bundles.iter().filter(|b| !b.nut_guaranteed).collect();
+        let control = Control::new(
+            "n5_no_unknown_root_asked",
+            "a bundle request for a root the NUT never guaranteed",
+            !unknown.is_empty(),
+        );
+        if !control.present() {
+            return vec![control.absent("n5_ce147_unknown")];
+        }
+        unknown
+            .iter()
+            .map(|b| {
+                let (root, len) = (b.erasure_root, b.bundle.len());
+                log::check_detail(
+                    "n5_refused_a_bundle_it_does_not_hold",
+                    b.refused || b.bundle.is_empty(),
+                    Severity::Hard,
+                    move || {
+                        format!(
+                            "asked for erasure root {}, which no guarantor in this run \
+                             produced, the NUT answered with {len} byte(s)",
+                            short(&root),
+                        )
+                    },
+                )
+            })
+            .collect()
+    })
+}
+
+/// Every N5 check, in the order a report reads best: the duties first, the
 /// format last.
 ///
 /// The order is the lane's argument. Against the pinned node the format row
 /// fails and the duty rows do not, and a reader who meets the format row
 /// first would take the whole lane as noise about a known divergence
-/// (`findings.md` §32).
+/// (`findings.md` §32). The CE 147 rows go above it for the same reason:
+/// they grade a different duty of the same auditor and have nothing to do
+/// with the divergence.
 pub fn all(ctx: &N5Ctx) -> Vec<Check> {
     vec![
         announces_when_required(ctx),
@@ -513,6 +714,9 @@ pub fn all(ctx: &N5Ctx) -> Vec<Check> {
         never_announces_a_report_twice(ctx),
         announces_what_was_required(ctx),
         broadcasts_to_every_auditor(ctx),
+        serves_bundles_to_auditors(ctx),
+        serves_the_bundle_the_root_names(ctx),
+        refuses_a_bundle_it_does_not_hold(ctx),
         announces_in_the_current_format(ctx),
     ]
 }
@@ -776,6 +980,165 @@ mod tests {
         assert_eq!(
             results,
             vec![("n5_announcement_decodes".to_string(), false)]
+        );
+    }
+}
+
+#[cfg(test)]
+mod ce147_tests {
+    use super::*;
+    use crate::dsl::Outcome;
+
+    fn run(check: Check) -> Vec<(String, bool)> {
+        (check.run)(&ObsLog::default())
+            .into_iter()
+            .map(|r| (r.name.to_string(), matches!(r.outcome, Outcome::Pass)))
+            .collect()
+    }
+
+    fn requested(nut_guaranteed: bool) -> BundleRequested {
+        BundleRequested {
+            peer: 1,
+            erasure_root: [0x11; 32],
+            nut_guaranteed,
+            bundle: vec![0xaa; 16],
+            refused: false,
+            recoded_root: Some([0x11; 32]),
+        }
+    }
+
+    fn ctx(bundles: Vec<BundleRequested>) -> N5Ctx {
+        N5Ctx {
+            bundles,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_guarantor_that_serves_the_bundle_passes() {
+        assert_eq!(
+            run(serves_bundles_to_auditors(&ctx(vec![requested(true)]))),
+            vec![("n5_served_the_bundle_to_an_auditor".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn a_guarantor_that_refuses_its_own_bundle_fails() {
+        let mut b = requested(true);
+        b.refused = true;
+        b.bundle.clear();
+        assert_eq!(
+            run(serves_bundles_to_auditors(&ctx(vec![b]))),
+            vec![("n5_served_the_bundle_to_an_auditor".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn an_empty_answer_is_not_a_served_bundle() {
+        let mut b = requested(true);
+        b.bundle.clear();
+        assert_eq!(
+            run(serves_bundles_to_auditors(&ctx(vec![b]))),
+            vec![("n5_served_the_bundle_to_an_auditor".to_string(), false)]
+        );
+    }
+
+    /// A request for a root the node never guaranteed is not evidence about
+    /// serving, so the serve check must not read it as silence.
+    #[test]
+    fn only_the_unknown_root_asked_leaves_the_serve_row_unexercised() {
+        assert_eq!(
+            run(serves_bundles_to_auditors(&ctx(vec![requested(false)]))),
+            vec![("n5_no_bundle_asked_of_the_nut".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn a_bundle_that_codes_to_the_root_asked_for_passes() {
+        assert_eq!(
+            run(serves_the_bundle_the_root_names(&ctx(vec![requested(
+                true
+            )]))),
+            vec![("n5_bundle_codes_to_the_root_asked_for".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn a_bundle_that_codes_to_another_root_fails() {
+        let mut b = requested(true);
+        b.recoded_root = Some([0x22; 32]);
+        assert_eq!(
+            run(serves_the_bundle_the_root_names(&ctx(vec![b]))),
+            vec![("n5_bundle_codes_to_the_root_asked_for".to_string(), false)]
+        );
+    }
+
+    /// The engine not having been asked is a gap in the evidence, not a
+    /// defect in the node, and the control says so instead of the row.
+    #[test]
+    fn a_bundle_the_engine_did_not_code_leaves_the_row_unexercised() {
+        let mut b = requested(true);
+        b.recoded_root = None;
+        assert_eq!(
+            run(serves_the_bundle_the_root_names(&ctx(vec![b]))),
+            vec![("n5_bundle_root_not_recomputed".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn refusing_a_root_it_never_held_passes() {
+        let mut b = requested(false);
+        b.refused = true;
+        b.bundle.clear();
+        assert_eq!(
+            run(refuses_a_bundle_it_does_not_hold(&ctx(vec![b]))),
+            vec![("n5_refused_a_bundle_it_does_not_hold".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn answering_a_root_it_never_held_fails() {
+        assert_eq!(
+            run(refuses_a_bundle_it_does_not_hold(&ctx(vec![requested(
+                false
+            )]))),
+            vec![("n5_refused_a_bundle_it_does_not_hold".to_string(), false)]
+        );
+    }
+
+    /// A node that answers a root it never held must cost one row, not
+    /// two. The bytes it invents code to something, and reading them as a
+    /// mismatched bundle would fail the root row as well.
+    #[test]
+    fn answering_an_unknown_root_does_not_also_fail_the_root_row() {
+        let mut unknown = requested(false);
+        unknown.recoded_root = Some([0x11; 32]);
+        let ctx = ctx(vec![requested(true), unknown]);
+        assert_eq!(
+            run(serves_the_bundle_the_root_names(&ctx)),
+            vec![("n5_bundle_codes_to_the_root_asked_for".to_string(), true)]
+        );
+        assert_eq!(
+            run(refuses_a_bundle_it_does_not_hold(&ctx)),
+            vec![("n5_refused_a_bundle_it_does_not_hold".to_string(), false)]
+        );
+    }
+
+    /// Each row reads only the requests it is about: a run that asked for
+    /// both must not let the held bundle answer the unknown-root question.
+    #[test]
+    fn the_two_requests_are_graded_apart() {
+        let mut unknown = requested(false);
+        unknown.refused = true;
+        unknown.bundle.clear();
+        let ctx = ctx(vec![requested(true), unknown]);
+        assert_eq!(
+            run(serves_bundles_to_auditors(&ctx)),
+            vec![("n5_served_the_bundle_to_an_auditor".to_string(), true)]
+        );
+        assert_eq!(
+            run(refuses_a_bundle_it_does_not_hold(&ctx)),
+            vec![("n5_refused_a_bundle_it_does_not_hold".to_string(), true)]
         );
     }
 }

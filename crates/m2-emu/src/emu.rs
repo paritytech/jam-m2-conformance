@@ -121,6 +121,12 @@ pub struct Emulator {
     /// Last anchor each validator assured; see [`EmuShared::last_assured`].
     last_assured: Arc<Mutex<std::collections::HashMap<u16, [u8; 32]>>>,
     shards_served: Arc<Mutex<Vec<m2_scenario::scenarios::n4::ShardServed>>>,
+    /// CE 147 bundle requests made of the NUT, graded by N5.
+    bundles_requested: Arc<Mutex<Vec<m2_scenario::scenarios::n5::BundleRequested>>>,
+    /// Claimed once a validator has asked for a root the NUT never
+    /// guaranteed, so the negative control costs one request and not five
+    /// identical ones.
+    asked_unknown_bundle: Arc<Mutex<bool>>,
     segment_shards_served: Arc<Mutex<Vec<m2_scenario::scenarios::n4::SegmentShardsServed>>>,
     segments_served: Arc<Mutex<Vec<m2_scenario::scenarios::n4::SegmentsServed>>>,
     assurances_offered: Arc<Mutex<Vec<m2_scenario::scenarios::n4::AssuranceOffered>>>,
@@ -259,6 +265,8 @@ pub struct EmuShared {
     pub last_assured: Arc<Mutex<std::collections::HashMap<u16, [u8; 32]>>>,
     /// CE 137/138 replies the NUT served.
     pub shards_served: Arc<Mutex<Vec<m2_scenario::scenarios::n4::ShardServed>>>,
+    pub bundles_requested: Arc<Mutex<Vec<m2_scenario::scenarios::n5::BundleRequested>>>,
+    pub asked_unknown_bundle: Arc<Mutex<bool>>,
     /// CE 139/140 replies the NUT served.
     pub segment_shards_served: Arc<Mutex<Vec<m2_scenario::scenarios::n4::SegmentShardsServed>>>,
     /// CE 148 replies the NUT served.
@@ -518,6 +526,8 @@ impl Emulator {
             fetched_shards: Arc::new(Mutex::new(std::collections::HashSet::new())),
             last_assured: Arc::new(Mutex::new(std::collections::HashMap::new())),
             shards_served: Arc::new(Mutex::new(Vec::new())),
+            bundles_requested: Arc::new(Mutex::new(Vec::new())),
+            asked_unknown_bundle: Arc::new(Mutex::new(false)),
             segment_shards_served: Arc::new(Mutex::new(Vec::new())),
             segments_served: Arc::new(Mutex::new(Vec::new())),
             assurances_offered: Arc::new(Mutex::new(Vec::new())),
@@ -629,6 +639,12 @@ impl Emulator {
     }
 
     /// CE 137/138 replies the NUT served.
+    pub fn bundles_requested(
+        &self,
+    ) -> Arc<Mutex<Vec<m2_scenario::scenarios::n5::BundleRequested>>> {
+        Arc::clone(&self.bundles_requested)
+    }
+
     pub fn shards_served(&self) -> Arc<Mutex<Vec<m2_scenario::scenarios::n4::ShardServed>>> {
         Arc::clone(&self.shards_served)
     }
@@ -719,6 +735,8 @@ impl Emulator {
             last_assured: Arc::clone(&self.last_assured),
             avail_set: self.avail_set.subscribe(),
             shards_served: Arc::clone(&self.shards_served),
+            bundles_requested: Arc::clone(&self.bundles_requested),
+            asked_unknown_bundle: Arc::clone(&self.asked_unknown_bundle),
             segment_shards_served: Arc::clone(&self.segment_shards_served),
             segments_served: Arc::clone(&self.segments_served),
             assurances_offered: Arc::clone(&self.assurances_offered),
@@ -1098,6 +1116,11 @@ fn start_availability(connection: &Conn, peer: u16, shared: &EmuShared) {
         // to the first request would cost that validator its fetch for the
         // whole run.
         let fetch_shards = lock(&shared.fetched_shards).insert(peer);
+        // One validator asks for a root nobody guaranteed, not all five: the
+        // refusal is the same answer whoever asks, and five identical rows
+        // would say no more than one while making the report longer.
+        let ask_unknown_bundle =
+            fetch_shards && !std::mem::replace(&mut lock(&shared.asked_unknown_bundle), true);
         let ref_chain = Arc::clone(&shared.ref_chain);
         let reached = crate::avail_io::drive_availability(
             &connection,
@@ -1107,6 +1130,8 @@ fn start_availability(connection: &Conn, peer: u16, shared: &EmuShared) {
             &shared.trace,
             &shared.obs,
             &shared.shards_served,
+            &shared.bundles_requested,
+            ask_unknown_bundle,
             &shared.segment_shards_served,
             &shared.segments_served,
             &shared.assurances_offered,

@@ -745,10 +745,10 @@ hidden it.
 | Milestone | Lanes | Coverage | Status |
 |---|---|---|---|
 | **M2-A** — Foundations live | N0, N1 | 6 / 41 | ✅ **complete** — §1 |
-| **M2-B** — Self-tested | N2 | 8 / 41 | ✅ **complete** — the N2 lane is complete, and the self-test mechanism now covers every implemented lane: 85 named faults, 26 integration tests, one file per lane. See below |
+| **M2-B** — Self-tested | N2 | 8 / 41 | ✅ **complete** — the N2 lane is complete, and the self-test mechanism now covers every implemented lane: 89 named faults, 27 integration tests, one file per lane. See below |
 | **M2-C** — Guaranteeing | N3 | 21 / 41 | ✅ **complete** — the lane runs against polkajam and every submission row is held to the fault bar (`m2-sim/tests/n3_*_sim_it.rs`, 36 tests) |
 | **M2-D** — Availability | N4 | 30 / 41 | ✅ **complete** — the lane runs; serve, assurance and inclusion rows all proven by injected faults (`n4_sim_it.rs`, `n4_inclusion_sim_it.rs`, 14 tests) |
-| **M2-E** — Audit & preimages | N5, N6 | 41 / 41 | ◑ **half** — N6 complete and passing (2026-11-20, `n6_sim_it.rs`, 9 tests). **N5's CE 144 announce lane built 2026-12-03**, receive-only and format-independent, every row posed against a stand-in (`n5_sim_it.rs`, 8 faults) **and run live 2026-12-03** (`n5-live-1`): every duty row hard-passed, the format row the only N5 failure. See below |
+| **M2-E** — Audit & preimages | N5, N6 | 41 / 41 | ◑ **half** — N6 complete and passing (2026-11-20, `n6_sim_it.rs`, 9 tests). **N5's CE 144 announce lane built 2026-12-03**, receive-only and format-independent, every row posed against a stand-in (`n5_sim_it.rs`, 8 faults) **and run live 2026-12-03** (`n5-live-1`): every duty row hard-passed, the format row the only N5 failure. **CE 147's serve side added 2026-12-04** (`n5_ce147_sim_it.rs`, 4 faults) and run live: the node serves bundles to auditors and refuses one it never held. Still half, because the CE 147 request side, CE 145 and the receive side are unbuilt — two of the three for reasons §32 and §50 record. See below |
 | **M2-F** — Adversarial | N7 | + fault matrix | ◑ **as far as it goes** — six of DESIGN §11 N7's nine rows built; the other three are blocked, not unstarted (§34–40 of `findings.md`). See below |
 | **M2-G** — Rollout | — | ecosystem-gated | ⏳ not started — one node has ever been graded |
 
@@ -792,6 +792,28 @@ hard failures are pre-existing and known, so this adds a measurement and not a d
 nothing else about its announcing is wrong. No harness defect came out of it, which every
 other lane's first live run produced -- N6 took four runs -- so it is the exception rather
 than a result to lean on. One run is not a verdict (§4.1): one node, one index, one seed.
+
+**CE 147 joined the lane on 2026-12-04**, and it is the auditor's other protocol: a
+guarantor owes an auditor the whole work-package bundle (`simple.md:585-598`), with CE 138
+reconstruction as the fallback. Three rows -- the node answered, what came back
+erasure-codes to the root it was asked for, and a root nobody guaranteed is refused -- and
+four faults in `n5_ce147_sim_it.rs`, each costing exactly one of them. Against polkajam
+(`ce147-live-1`) the serve and refusal rows hard-passed: four auditors asked for a bundle
+it had guaranteed and it served all four, and it refused the root no guarantor produced.
+
+**The strong row went unexercised live, and that is recorded rather than smoothed over.**
+`n5_bundle_codes_to_the_root_asked_for` needs no prediction of the bundle -- the node built
+it, and guessing would mean refining the package again and calling the harness's answer
+authoritative -- but it can only be computed where the package exported nothing, because an
+erasure root pairs each validator's bundle-shard hash with the root of its segment slices.
+The run's package exports four, so the lane reported the root as not recomputed. The sim
+proves the row works; `findings.md` §50 holds what it would take to reach it live.
+
+**And the CE 147 request side is unreachable, not unwritten.** The node audits and judges --
+twenty announcements and twenty judgments in `n5-live-1` -- and opened **no** CE 147 stream
+at all, because every report it audits is one it guaranteed itself and it already holds the
+bundle. That row needs a report the NUT did not guarantee driven to availability, which no
+run shape produces today (§50).
 
 §32 also carried two warnings for whenever the lane was picked up, and both have now been
 discharged. The redesign makes N5 *harder* rather than easier, because the current format
@@ -871,7 +893,7 @@ assertable for a fault delivered over CE 132. DESIGN §10 and §11 N2 record eac
 
 *Proven by deliberately faulty simulated clients* now **holds across every implemented
 lane**. The machinery — an in-process transport, a virtual clock and `m2-sim`, a node-shaped
-stand-in that can be broken in one named way at a time — carries 85 named faults and 26
+stand-in that can be broken in one named way at a time — carries 89 named faults and 27
 integration tests, one file per lane: each row is shown to pass against an honest simulated
 node and to *fail, present in the report*, against one that gets exactly that thing wrong.
 
@@ -977,7 +999,7 @@ Result: the node accepts every ticket the emulator offers. `invalid ticket signa
 |---|---|
 | Crates | 7 (`jamnp-s`, `m2-oracle-proto`, `m2-reference`, `m2-emu`, `m2-scenario`, `m2-runner`, `m2-sim`) |
 | Rust | 46.1k lines under `crates/*/src`, 52.8k with the integration tests |
-| `cargo test --workspace` | **699 passed / 0 failed** (plus the oracle tree's own) |
+| `cargo test --workspace` | **711 passed / 0 failed** (plus the oracle tree's own) |
 | Lanes implemented | N0, N1, N2, N3, N4, N6, and N7 — six of N7's nine rows, the other three blocked rather than unstarted. N5's CE 144 announce lane is built, selectable and run live once (2026-12-03): duty rows pass, the format row fails against the node's superseded wire shape — see the ladder |
 | Fault injection | 78 named `SimFault` variants, 25 integration tests across 17 files, one per lane |
 | `cargo fmt --all --check` | clean |
@@ -1327,11 +1349,11 @@ narrowest, so what follows is a list of real gaps rather than of unstarted work.
   N1 and N2 were the only lanes and they count 65 rows, of which 38 were then proven. That
   arithmetic no longer describes anything: four more lanes have landed, each with its own
   fault file. Rather than invent a new total, the current state is the per-lane files
-  themselves — `crates/m2-sim/tests/`, 18 of them, 26 tests, 85 named faults. The two
+  themselves — `crates/m2-sim/tests/`, 19 of them, 27 tests, 89 named faults. The two
   sections are kept for the method they describe and the ten rows they rule out of scope,
   not for their totals.
 - **Negative testing now exists in every implemented lane.** 85 named `SimFault` variants
-  and 26 integration tests, one file per lane, each showing a row passing against an honest
+  and 27 integration tests, one file per lane, each showing a row passing against an honest
   stand-in and failing against one broken in exactly that way. The exception is N7's two
   restart rows and its liveness row, which cannot be covered this way: `m2-sim` runs in the
   test process, so there is no process to kill and no stand-in that can pose "came back but
@@ -1887,7 +1909,7 @@ have been failed for it.
 ./scripts/prepare-nut.sh
 
 # Harness checks.
-cargo test --workspace            # 699 passed / 0 failed
+cargo test --workspace            # 711 passed / 0 failed
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets
 
