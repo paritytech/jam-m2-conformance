@@ -492,7 +492,6 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
         let assurances_seen = emu.assurances_seen();
         let assurances_offered = emu.assurances_offered();
         let avail_shard_count = Arc::new(Mutex::new(None));
-        let avail_segment_count = Arc::new(Mutex::new(None));
         if cli.lanes.needs_availability() {
             // The one plan that cannot be written before the run. Its
             // erasure root is the one the NUT published in a report it
@@ -501,11 +500,15 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
             // be one the node is right to answer `NoData` for.
             let reports = Arc::clone(&reports_seen);
             let shard_count = Arc::clone(&avail_shard_count);
-            let segment_count = Arc::clone(&avail_segment_count);
             let planner = emu.avail_planner();
             let budget = cli.observe_secs;
+            // Published to the emulator rather than put in the plan: the
+            // packages that export nothing are submitted after the one the
+            // plan is built from, so this root does not exist yet when the
+            // plan does (`findings.md` §50).
+            let exportless = emu.exportless_root();
             dial_tasks.push(tokio::spawn(async move {
-                plan_availability(reports, shard_count, segment_count, planner, budget).await;
+                plan_availability(reports, shard_count, planner, exportless, budget).await;
             }));
         }
         let real_run = RealRunData {
@@ -539,7 +542,6 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
             assurances_seen,
             assurances_offered,
             avail_shard_count,
-            avail_segment_count,
             bundles_requested: emu.bundles_requested(),
             lost_slots: Arc::clone(&lost_slots),
         };
@@ -1633,8 +1635,11 @@ async fn wait_for<T>(slots: u32, mut f: impl FnMut() -> Option<T>) -> Option<T> 
 async fn plan_availability(
     reports: Arc<Mutex<Vec<m2_scenario::scenarios::n3::ReportSeen>>>,
     shard_count: Arc<Mutex<Option<u16>>>,
-    segment_count: Arc<Mutex<Option<u32>>>,
     planner: m2_emu::emu::AvailPlanner,
+    // Where to publish an erasure root whose package exported nothing, once
+    // the node has guaranteed one. Filled after the plan, not with it; see
+    // the tail of this function.
+    exportless_root: Arc<Mutex<Option<[u8; 32]>>>,
     budget_secs: u64,
 ) {
     let deadline = jamnp_s::clock::current().wall_ms() + budget_secs * 1000;
@@ -1705,8 +1710,64 @@ async fn plan_availability(
         plan.segment_indices.len()
     );
     *lock(&shard_count) = Some(plan.shard_count);
-    *lock(&segment_count) = Some(plan.segment_count);
     planner.set(plan);
+
+    // The plan is laid; now wait for a second root of a different shape.
+    //
+    // N5's CE 147 row checks a served bundle by erasure-coding it and
+    // comparing roots, which works only where the package exported no
+    // segments: the root pairs each validator's bundle-shard hash with the
+    // root of its segment slices, and the harness does not hold the node's
+    // segments. The plan's package exports four, deliberately, so that CE
+    // 139/140/148 have something to ask for -- so the row needs a *different*
+    // package, and the run already submits two that export nothing: the
+    // importing submission and the soliciting one (`findings.md` §50).
+    //
+    // Here rather than in a task of its own because this function already
+    // holds the reports, already has the budget, and has nothing left to do.
+    loop {
+        if let Some(root) = exportless_package_root(&reports) {
+            eprintln!(
+                "[availability] CE 147 can check a bundle against root {}: \
+                 its package exported nothing",
+                hex8(&root)
+            );
+            *lock(&exportless_root) = Some(root);
+            return;
+        }
+        if jamnp_s::clock::current().wall_ms() >= deadline {
+            // Said out loud, because the row this feeds reports itself as
+            // "not recomputed" either way, and a reader needs to be able to
+            // tell a node that served the wrong bytes from a run that never
+            // had a root it could check.
+            eprintln!(
+                "[availability] no package the NUT guaranteed exported nothing; \
+                 N5's CE 147 bundle-root row has no subject this run"
+            );
+            return;
+        }
+        jamnp_s::clock::current()
+            .sleep(Duration::from_millis(m2_scenario::ctx::SLOT_PERIOD_MS))
+            .await;
+    }
+}
+
+/// The erasure root of the first report the NUT guaranteed whose package
+/// exported no segments.
+///
+/// Not the first report: that one is the availability plan's, and it
+/// exports. The importing and soliciting submissions both export nothing
+/// and are guaranteed on their own cores several slots later, which is why
+/// this is looked for over time rather than read once.
+fn exportless_package_root(
+    reports: &Arc<Mutex<Vec<m2_scenario::scenarios::n3::ReportSeen>>>,
+) -> Option<[u8; 32]> {
+    let seen = lock(reports);
+    seen.iter().find_map(|report| {
+        let mut input: &[u8] = &report.encoded_report;
+        let decoded = <jam_std_common::WorkReport as jam_types::Decode>::decode(&mut input).ok()?;
+        (decoded.package_spec.exports_count == 0).then_some(decoded.package_spec.erasure_root.0)
+    })
 }
 
 /// Slots left unassured at the end of the window.
@@ -3439,6 +3500,71 @@ mod tests {
         assert!(
             sub.package().is_err(),
             "trailing bytes after the package must be rejected"
+        );
+        Ok(())
+    }
+
+    /// The exportless lookup skips the plan's package and finds the one
+    /// behind it.
+    ///
+    /// Both halves matter, and the first is the one that would break
+    /// silently. `first_package_spec` reads `seen.first()`, and that report
+    /// is the availability plan's -- it exports, by construction, so that CE
+    /// 139/140/148 have something to ask for. A lookup that read the first
+    /// report here too would hand CE 147 a root it cannot recompute and the
+    /// bundle row would report itself not recomputed every run, which reads
+    /// on a report exactly like a node that served nothing checkable
+    /// (`findings.md` §50).
+    ///
+    /// The reports are real: refined and guaranteed by the engine, encoded
+    /// as they go on the wire, and decoded back out by the function under
+    /// test. A fixture with a hand-set `exports_count` would be asserting
+    /// the test's own arithmetic.
+    #[test]
+    fn the_exportless_root_skips_the_exporting_package(
+    ) -> Result<(), m2_reference::chain::ChainError> {
+        let chain = anchored_chain(45200)?;
+        let exporting = chain.guarantee_work(
+            vec![m2_reference::reports::work_item_that_exports(2, [3u8; 32])],
+            0,
+        )?;
+        let plain = chain.guarantee_work(
+            vec![m2_reference::reports::work_item_with_payload(
+                b"exports nothing".to_vec(),
+            )],
+            0,
+        )?;
+        assert_ne!(
+            exporting.report.package_spec.exports_count, 0,
+            "the leading package must export, or this test has no subject"
+        );
+        assert_eq!(
+            plain.report.package_spec.exports_count, 0,
+            "the second package must export nothing, or neither does the lookup"
+        );
+
+        let seen = |report: &jam_std_common::WorkReport| m2_scenario::scenarios::n3::ReportSeen {
+            peer: 1,
+            report_hash: [0u8; 32],
+            slot: 0,
+            signatures: Vec::new(),
+            encoded_report: jam_types::Encode::encode(report),
+            at_wall_ms: 0,
+        };
+
+        // Nothing to find while the run has only the plan's package.
+        let reports = Arc::new(Mutex::new(vec![seen(&exporting.report)]));
+        assert_eq!(
+            exportless_package_root(&reports),
+            None,
+            "a run that has guaranteed only an exporting package has no checkable root yet"
+        );
+
+        lock(&reports).push(seen(&plain.report));
+        assert_eq!(
+            exportless_package_root(&reports),
+            Some(plain.report.package_spec.erasure_root.0),
+            "the lookup must reach past the exporting report to the one behind it"
         );
         Ok(())
     }

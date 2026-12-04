@@ -114,7 +114,7 @@ async fn grade(fault: SimFault) -> Vec<(&'static str, Outcome)> {
         .expect("the bundle requests")
         .clone();
     let bundles =
-        m2_runner::real::recoded_bundle_roots(&harness_chain, Some(SHARD_COUNT), Some(0), requests);
+        m2_runner::real::recoded_bundle_roots(&harness_chain, Some(SHARD_COUNT), requests);
 
     let ctx = N5Ctx {
         bundles,

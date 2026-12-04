@@ -76,9 +76,10 @@ a section of `findings.md` behind it; the last is the CE 144 wire format
 A fifth, `n4_ce141_invalid_assurance_cost_a_block`, appears in some runs and
 not others — it grades a slot the node owned and lost to a false assurance,
 and whether a run contains one depends on where the node's authoring turns
-fall. Two runs a day apart, same pin and seed, differed on it (§50). An
-intermittent row is not a flaky harness; it is a row whose subject a run
-may or may not produce, and the absence is reported as an absence.
+fall. Three runs on the same pin and seed have now split on it: present,
+absent, present (§50). An intermittent row is not a flaky harness; it is a
+row whose subject a run may or may not produce, and the absence is reported
+as an absence.
 
 ---
 
@@ -137,7 +138,7 @@ P-256 id, then filler; IPv4 loopback is written IPv4-mapped
 
 | Flag | What it does |
 |---|---|
-| `--lanes` | which lanes to grade; default `n0,n1,n2`. N3, N4, N6 and N7 are opt-in by name. N5 is refused — it is parked on polkajam's CE 144/145 redesign (`findings.md` §32) |
+| `--lanes` | which lanes to grade; default `n0,n1,n2`. N3, N4, N5, N6 and N7 are opt-in by name |
 | `--observe-secs` | the observation window. 90 is the floor; 300 is what a full run wants. Too short and rules go unexercised and report soft *not exercised* rows instead of verdicts |
 | `--validator-index` | which validator index the node takes. Default 5, **not 0**: index 0 is degenerate for the preferred-initiator rule, so N0's initiation rows can never fire there |
 | `--base-port` | validator `i` listens on `base + i`, so the node is on `base + validator_index` and the five emulated validators take the rest of `base ..= base + 5`. Six UDP ports, all free |
@@ -228,7 +229,11 @@ file rather than from you. This is how `findings.md` §39 was found.
   failure (§1 above).
 - **There is no capability handshake**, so the report cannot tell *not attempted*
   from *not exercised*.
-- **N5 is not implemented** and is refused rather than silently skipped.
+- **N5 grades two of its four protocols.** CE 144's announce duty and CE 147's
+  serve duty are graded; CE 145's judgments arrive and are not read, and CE
+  147's request side cannot be reached at all, because a node that guarantees
+  every report it audits never needs to ask anyone for a bundle
+  (`findings.md` §50). Disputes are not built.
 - **Three of N7's nine rows are blocked** on things the reference engine cannot
   do — author a fork, follow a validator-set change (`findings.md` §38, §40).
 

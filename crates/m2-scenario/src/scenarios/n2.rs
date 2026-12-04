@@ -359,7 +359,9 @@ pub fn n2_proxy_duty(ctx: &N2Ctx) -> Check {
                     Severity::Soft,
                     || {
                         format!(
-                            "a ticket whose proof does not verify was proxied to the NUT                              in slot {arrived_in}; it must refuse it by resetting the                              stream, and it did not"
+                            "a ticket whose proof does not verify was proxied to the NUT \
+                             in slot {arrived_in}; it must refuse it by resetting the \
+                             stream, and it did not"
                         )
                     },
                 ));

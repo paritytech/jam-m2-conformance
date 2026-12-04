@@ -4626,7 +4626,7 @@ and could not land it. That is evidence that the intended target is not
 recoverable from the published text, which is the argument for asking rather
 than for reading harder. §48 holds the question.
 
-## 50. CE 147's serve side is gradeable against a node; its request side is not, and the row that matters needs a package that exports nothing
+## 50. CE 147's serve side is gradeable against a node; its request side is not, and the row that matters needed a package that exports nothing
 
 **Status:** open, harness finding, found 2026-12-04 while building the CE 147
 lane. Two halves, both measured rather than reasoned: one says what a run
@@ -4694,17 +4694,127 @@ The sim proves the other side of it: `n5_ce147_sim_it.rs` holds a bundle with
 no exports, and the row catches a guarantor that serves other bytes and one
 that serves half of them.
 
-**Two ways to close it**, neither taken yet:
+**Two ways to close it**, of which the second turned out to be much cheaper
+than it looked:
 
 - **Reach the coded segment set.** It is the exports *plus* their
   import-proof pages (§26), and `import_proof_pages` lives in `jam-node`.
   The harness can count the pages (`segment_tree_len`) and cannot build
   them; an oracle message exposing the construction would make the root
-  recomputable for any package. That is the general fix.
-- **Ask about a package that exports nothing.** Cheaper, and it conflicts
-  with the availability plan as written: N4 deliberately wants exports so
-  that CE 139/140/148 have something to ask for, and there is one plan per
-  run.
+  recomputable for any package. That is the general fix, and it is still
+  unbuilt.
+- **Ask about a package that exports nothing.** Taken 2026-12-04; see below.
+
+### Closed 2026-12-04: the run already had a package of the right shape
+
+The sentence above -- *"it conflicts with the availability plan as written:
+N4 deliberately wants exports, and there is one plan per run"* -- was true
+about the plan and wrong about the run. There is one availability plan, and
+there are **seven or eight submissions**. Two of the honest ones export
+nothing, and say so in their own comments in `m2-reference/src/reports.rs`:
+
+- the importing submission -- *"imports and exports nothing ... a package
+  that also exported would give the run a second root to confuse that
+  with"*;
+- the soliciting submission -- *"It exports nothing: a second exporting
+  package would give the run a second segments root to confuse the
+  availability plan's with"*.
+
+Both are honest, both are guaranteed by the NUT, and both are therefore
+reports whose erasure root the node must serve a bundle for. Neither is the
+plan's. So the row did not need the plan changed, nor a new oracle message:
+it needed a **second root**, asked for alongside the first.
+
+**What that cost.** The ask could not be hung off the plan, because the
+packages that export nothing are submitted *after* the one the plan is
+built from -- at planning time the root does not exist. So
+`plan_availability` keeps looking after it has laid the plan, publishes the
+first exportless root it finds to the emulator, and the assurance loop --
+which already re-reads chain state every slot, for the anchor and the
+engaged cores -- picks it up and asks. One validator asks, claimed under a
+flag and given back if the stream never opened, for the same reason only
+one asks for the unheld root: the bytes code to the same answer whoever
+asked.
+
+**One thing it fixed on the way.** The gate on recomputation was a
+*run-wide* segment count, set from the plan. With two roots in play that is
+the wrong shape -- it would have answered the same for both -- so it moved
+onto the request itself as `BundleRequested::exports_nothing`, set from
+`plan.segment_count == 0` for the plan's root and `true` for the exportless
+one. The run-wide count had exactly one reader and is gone.
+
+**What is still open here.** The request side, above, is untouched and
+remains unreachable. And the general fix is still worth having: this one
+works because the harness controls what it submits, so it cannot grade a
+node whose own packages all export.
+
+### The row is live. `ce147-root-1`, 2026-12-04
+
+Same pin, seed and index; 300 s; the first run to carry **all eight lanes**
+(636 checks, 444 hard passes, 36 soft passes, 5 hard findings).
+
+```
+[availability] planning against root a75f8a02 coded into 6 shards, 4 segment(s)
+[availability] CE 147 can check a bundle against root a3f41055: its package exported nothing
+```
+
+Two different roots, as intended. The trace carries four CE 147 exchanges:
+three validators asked for the plan's root and were served 280 bytes each,
+and one asked for `a3f41055` and was served **2 259 bytes** that
+erasure-code to `a3f41055`.
+
+| row | result | count |
+|---|---|---|
+| `n5_bundle_codes_to_the_root_asked_for` | **HARD PASS** | 1 |
+| `n5_served_the_bundle_to_an_auditor` | HARD PASS | 4 |
+| `n5_no_unknown_root_asked` | SOFT (control) | 1 |
+
+The first of those is the row this section exists for, and it had never been
+exercised against a node before. polkajam serves a bundle whose bytes are
+the bundle the root names.
+
+### What the same run then cost, and the defect it exposed
+
+`n5_refused_a_bundle_it_does_not_hold` **did not fire**, where it hard-passed
+in `ce147-live-1` the day before. The control said so rather than the row
+passing quietly, which is the control working -- but the cause was a harness
+defect, not a run that happened to miss.
+
+The unknown-root request was gated on a `bool` the caller computed:
+`fetch_shards && !replace(asked_unknown_bundle, true)`. The claim was spent
+*before* the request and never given back. In this run the first validator
+to claim it could not open the stream -- `request_bundle` returned `None`,
+which is a connection dying rather than the node answering -- so no trace
+record exists, no other validator asked, and the row lost its subject for
+the whole run.
+
+Fixed by giving the claim back, the way the exportless claim already did:
+both now go through `claim_once`, and both write `false` back when the
+stream never opened. `claim_once` has a test of its own, and so does the
+give-back.
+
+`ce147-root-2`, the next run on the same pin and seed, has **all three CE
+147 rows graded in one run** for the first time:
+
+| row | result | count |
+|---|---|---|
+| `n5_served_the_bundle_to_an_auditor` | HARD PASS | 4 |
+| `n5_bundle_codes_to_the_root_asked_for` | HARD PASS | 1 |
+| `n5_refused_a_bundle_it_does_not_hold` | HARD PASS | 1 |
+
+Its trace shows the shape the lane was built for: five CE 147 requests, of
+which three ask the plan's root and are served 280 bytes each, one asks a
+root no guarantor produced and gets nothing back, and one asks the
+exportless root and is served 2 259 bytes that code to it. One validator
+carries all three questions, which is what the claims are for.
+
+Worth recording for its shape rather than its size. Claim-before-use is
+right -- two peers in one slot must not both ask -- and it is the *give-back*
+that is easy to leave out, because its absence costs nothing on every run
+where the first claimant succeeds. The harness already knew this: the
+shard-fetch claim beside it has carried a give-back since §24's fix, with a
+comment saying why. The CE 147 claim was written next to it and did not copy
+it, which is the ordinary way a known lesson fails to travel one line.
 
 ### One thing the two runs together already show
 
