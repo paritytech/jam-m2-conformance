@@ -53,6 +53,15 @@
 //! for a bundle it holds, and the answer can be checked without predicting it
 //! — erasure-code what comes back and the root must be the root that was
 //! asked for.
+//!
+//! That last check needs a package that exported **no** segments, because an
+//! erasure root pairs each validator's bundle-shard hash with the root of its
+//! segment slices and the harness does not hold the node's segments. So a run
+//! asks the node for two bundles: the availability plan's, whose package
+//! exports four on purpose so that CE 139/140/148 have something to ask for,
+//! and one from a later submission that exports nothing. The first feeds
+//! [`serves_bundles_to_auditors`], the second
+//! [`serves_the_bundle_the_root_names`] (`findings.md` §50).
 
 use jamnp_s::codec::ce144_wire::{SeenAnnouncement, Shape};
 
@@ -538,6 +547,17 @@ pub struct BundleRequested {
     /// answer `NoData` for, and asking for it would grade a correct refusal
     /// as a failure to serve.
     pub nut_guaranteed: bool,
+    /// Whether the package this root names exported no segments.
+    ///
+    /// An erasure root pairs each validator's bundle-shard hash with the
+    /// root of its *segment* slices, so recomputing one needs the coded
+    /// segment set as well as the bundle -- and the harness does not hold
+    /// the node's. Where the package exported nothing that half is empty
+    /// and the root is the bundle's shards alone, which the harness can
+    /// code for itself. It is the one condition that makes
+    /// [`serves_the_bundle_the_root_names`] gradeable at all
+    /// (`findings.md` §50).
+    pub exports_nothing: bool,
     /// The bundle bytes, empty where nothing came back.
     pub bundle: Vec<u8>,
     /// The node reset the stream or sent nothing before it ended.
@@ -609,6 +629,12 @@ pub fn serves_bundles_to_auditors(ctx: &N5Ctx) -> Check {
 /// *checked*: erasure-code what came back and the root must be the root that
 /// was asked for. That is self-certifying, and it is the difference between
 /// a node that serves the work and one that serves something.
+///
+/// It grades only the requests whose package exported nothing, which is why
+/// a run asks about a second root beside the availability plan's: with
+/// exports in the tree the erasure root is not the bundle's shards alone,
+/// and recoding against one would report a serving node as a lying one
+/// (`findings.md` §50).
 pub fn serves_the_bundle_the_root_names(ctx: &N5Ctx) -> Check {
     let ctx = ctx.clone();
     check("n5_ce147_bundle", Severity::Hard, move |_obs: &ObsLog| {
@@ -1001,6 +1027,10 @@ mod ce147_tests {
             peer: 1,
             erasure_root: [0x11; 32],
             nut_guaranteed,
+            // The unit tests are about which row a fact reaches, not about
+            // whether the engine could code it: `recoded_root` is filled in
+            // below, which is what this flag gates in a run.
+            exports_nothing: nut_guaranteed,
             bundle: vec![0xaa; 16],
             refused: false,
             recoded_root: Some([0x11; 32]),

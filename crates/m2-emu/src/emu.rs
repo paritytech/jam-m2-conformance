@@ -127,6 +127,19 @@ pub struct Emulator {
     /// guaranteed, so the negative control costs one request and not five
     /// identical ones.
     asked_unknown_bundle: Arc<Mutex<bool>>,
+    /// The erasure root of a package the NUT guaranteed that exported no
+    /// segments, published by the runner once the run has one.
+    ///
+    /// The only root whose bundle the harness can check rather than count:
+    /// with no segments in the tree the erasure root is the bundle's shards
+    /// alone (`findings.md` §50). Absent until a package of that shape has
+    /// been submitted, refined and distributed, which is several slots
+    /// after the availability plan is laid.
+    exportless_root: Arc<Mutex<Option<[u8; 32]>>>,
+    /// Claimed once a validator has asked for [`Self::exportless_root`],
+    /// for the same reason as [`Self::asked_unknown_bundle`]: the bytes
+    /// code to the same root whoever asked.
+    asked_exportless_bundle: Arc<Mutex<bool>>,
     segment_shards_served: Arc<Mutex<Vec<m2_scenario::scenarios::n4::SegmentShardsServed>>>,
     segments_served: Arc<Mutex<Vec<m2_scenario::scenarios::n4::SegmentsServed>>>,
     assurances_offered: Arc<Mutex<Vec<m2_scenario::scenarios::n4::AssuranceOffered>>>,
@@ -267,6 +280,8 @@ pub struct EmuShared {
     pub shards_served: Arc<Mutex<Vec<m2_scenario::scenarios::n4::ShardServed>>>,
     pub bundles_requested: Arc<Mutex<Vec<m2_scenario::scenarios::n5::BundleRequested>>>,
     pub asked_unknown_bundle: Arc<Mutex<bool>>,
+    pub exportless_root: Arc<Mutex<Option<[u8; 32]>>>,
+    pub asked_exportless_bundle: Arc<Mutex<bool>>,
     /// CE 139/140 replies the NUT served.
     pub segment_shards_served: Arc<Mutex<Vec<m2_scenario::scenarios::n4::SegmentShardsServed>>>,
     /// CE 148 replies the NUT served.
@@ -528,6 +543,8 @@ impl Emulator {
             shards_served: Arc::new(Mutex::new(Vec::new())),
             bundles_requested: Arc::new(Mutex::new(Vec::new())),
             asked_unknown_bundle: Arc::new(Mutex::new(false)),
+            exportless_root: Arc::new(Mutex::new(None)),
+            asked_exportless_bundle: Arc::new(Mutex::new(false)),
             segment_shards_served: Arc::new(Mutex::new(Vec::new())),
             segments_served: Arc::new(Mutex::new(Vec::new())),
             assurances_offered: Arc::new(Mutex::new(Vec::new())),
@@ -638,11 +655,25 @@ impl Emulator {
         }
     }
 
-    /// CE 137/138 replies the NUT served.
+    /// CE 147 bundle requests the harness made of the NUT, and what came
+    /// back.
     pub fn bundles_requested(
         &self,
     ) -> Arc<Mutex<Vec<m2_scenario::scenarios::n5::BundleRequested>>> {
         Arc::clone(&self.bundles_requested)
+    }
+
+    /// Where to publish the erasure root of a package the NUT guaranteed
+    /// that exported nothing, for CE 147 to ask about.
+    ///
+    /// A slot the runner fills rather than a field of the plan, and filled
+    /// late: the packages of that shape go out after the one the
+    /// availability plan is built from, so the root does not exist when the
+    /// plan does (`findings.md` §50). Writing it twice is harmless -- the
+    /// second root is simply the one asked for if no validator has got
+    /// there yet.
+    pub fn exportless_root(&self) -> Arc<Mutex<Option<[u8; 32]>>> {
+        Arc::clone(&self.exportless_root)
     }
 
     pub fn shards_served(&self) -> Arc<Mutex<Vec<m2_scenario::scenarios::n4::ShardServed>>> {
@@ -737,6 +768,8 @@ impl Emulator {
             shards_served: Arc::clone(&self.shards_served),
             bundles_requested: Arc::clone(&self.bundles_requested),
             asked_unknown_bundle: Arc::clone(&self.asked_unknown_bundle),
+            exportless_root: Arc::clone(&self.exportless_root),
+            asked_exportless_bundle: Arc::clone(&self.asked_exportless_bundle),
             segment_shards_served: Arc::clone(&self.segment_shards_served),
             segments_served: Arc::clone(&self.segments_served),
             assurances_offered: Arc::clone(&self.assurances_offered),
@@ -1116,11 +1149,6 @@ fn start_availability(connection: &Conn, peer: u16, shared: &EmuShared) {
         // to the first request would cost that validator its fetch for the
         // whole run.
         let fetch_shards = lock(&shared.fetched_shards).insert(peer);
-        // One validator asks for a root nobody guaranteed, not all five: the
-        // refusal is the same answer whoever asks, and five identical rows
-        // would say no more than one while making the report longer.
-        let ask_unknown_bundle =
-            fetch_shards && !std::mem::replace(&mut lock(&shared.asked_unknown_bundle), true);
         let ref_chain = Arc::clone(&shared.ref_chain);
         let reached = crate::avail_io::drive_availability(
             &connection,
@@ -1131,7 +1159,14 @@ fn start_availability(connection: &Conn, peer: u16, shared: &EmuShared) {
             &shared.obs,
             &shared.shards_served,
             &shared.bundles_requested,
-            ask_unknown_bundle,
+            // One validator asks for a root nobody guaranteed, not all
+            // five: the refusal is the same answer whoever asks, and five
+            // identical rows would say no more than one while making the
+            // report longer. Claimed in the driver, which is where it can
+            // also be given back.
+            &shared.asked_unknown_bundle,
+            &shared.exportless_root,
+            &shared.asked_exportless_bundle,
             &shared.segment_shards_served,
             &shared.segments_served,
             &shared.assurances_offered,

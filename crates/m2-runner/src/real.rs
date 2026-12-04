@@ -65,14 +65,6 @@ pub(crate) struct RealRunData {
     /// Shard count the availability plan was built for, or `None` where no
     /// plan was ever set.
     pub(crate) avail_shard_count: Arc<Mutex<Option<u16>>>,
-    /// Segments the planned package coded into, or `None` where no plan was
-    /// ever set.
-    ///
-    /// Kept because N5 can only recompute a served bundle's erasure root
-    /// where the package exported nothing: the root pairs each validator's
-    /// bundle shard with the root of its segment slices, and the harness
-    /// does not hold the node's segments to supply the second half.
-    pub(crate) avail_segment_count: Arc<Mutex<Option<u32>>>,
     /// CE 147 bundle requests the harness made of the NUT.
     pub(crate) bundles_requested: Arc<Mutex<Vec<m2_scenario::scenarios::n5::BundleRequested>>>,
     /// Whether a block was seen carrying N6's solicit.
@@ -343,16 +335,22 @@ fn build_n5_ctx(data: &RealRunData) -> m2_scenario::scenarios::n5::N5Ctx {
 ///
 /// Left `None`, and so reported as not recomputed rather than as a failure,
 /// in three cases: nothing came back, no plan was ever set, or the package
-/// exported segments. The last is the subtle one. An erasure root pairs each
-/// validator's bundle-shard hash with the root of its *segment* slices, and
-/// the harness does not hold the node's segments; recoding the bundle alone
-/// against a package that exported some would compute a root that was never
-/// supposed to match, and report a serving node as a lying one.
+/// the root names exported segments. The last is the subtle one. An erasure
+/// root pairs each validator's bundle-shard hash with the root of its
+/// *segment* slices, and the harness does not hold the node's segments;
+/// recoding the bundle alone against a package that exported some would
+/// compute a root that was never supposed to match, and report a serving
+/// node as a lying one.
+///
+/// So a run asks about two roots. The availability plan's package exports
+/// four segments for N4's sake and its bundle can only be counted; a
+/// package that exported nothing -- the importing and soliciting
+/// submissions both do -- gives the same node's bundle a root the harness
+/// can check (`findings.md` §50).
 fn bundles_with_roots(data: &RealRunData) -> Vec<m2_scenario::scenarios::n5::BundleRequested> {
     recoded_bundle_roots(
         &data.ref_chain,
         *lock(&data.avail_shard_count),
-        *lock(&data.avail_segment_count),
         data.bundles_requested.lock().expect("the bundles").clone(),
     )
 }
@@ -366,11 +364,16 @@ fn bundles_with_roots(data: &RealRunData) -> Vec<m2_scenario::scenarios::n5::Bun
 pub fn recoded_bundle_roots(
     chain: &m2_reference::chain::RefChain,
     shard_count: Option<u16>,
-    segment_count: Option<u32>,
     mut requests: Vec<m2_scenario::scenarios::n5::BundleRequested>,
 ) -> Vec<m2_scenario::scenarios::n5::BundleRequested> {
     for request in &mut requests {
-        if request.bundle.is_empty() || segment_count != Some(0) {
+        // Per request, not per run. A run asks about two roots -- the
+        // availability plan's, whose package exports, and one from a
+        // package that exported nothing -- and only the second can be
+        // recomputed. This was a run-wide segment count read off the plan
+        // until 2026-12-04, which answered the same for both and so could
+        // not have told them apart once the second root existed.
+        if request.bundle.is_empty() || !request.exports_nothing {
             continue;
         }
         let Some(shard_count) = shard_count else {

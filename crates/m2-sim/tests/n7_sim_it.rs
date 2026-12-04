@@ -398,7 +398,8 @@ async fn the_flood_row_measures_bystanders_not_the_flooder() {
         assert_eq!(
             outcomes_of(&rows, "n7_flood_serves_bystander_after"),
             [&expected],
-            "with {fault:?} the recovery row must reach that verdict too: this stand-in counts              streams over its whole life, so once past tolerance it never comes back"
+            "with {fault:?} the recovery row must reach that verdict too: this stand-in counts \
+             streams over its whole life, so once past tolerance it never comes back"
         );
         assert!(
             outcomes_of(&rows, "n7_flood_bystander_not_measured").is_empty(),

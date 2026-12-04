@@ -117,7 +117,8 @@ fn reports() -> &'static (WorkReport, WorkReport) {
             .count();
         assert!(
             authored > 1,
-            "the reference chain must reach the current epoch and leave a recent anchor              behind it before it can refine; it authored {authored} block(s)"
+            "the reference chain must reach the current epoch and leave a recent anchor \
+             behind it before it can refine; it authored {authored} block(s)"
         );
         let honest = chain
             .guarantee_work(vec![work_item_with_payload(b"n3-ce135".to_vec())], CORE)

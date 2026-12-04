@@ -314,6 +314,31 @@ pub async fn request_segments(
     Some(served)
 }
 
+/// Take a once-per-run claim, if no validator has taken it yet.
+///
+/// Claimed before the request rather than after it, so two peers in the same
+/// slot cannot both ask. The caller gives it back -- by writing `false` --
+/// if the request never reached the node, because a claim spent on a dying
+/// connection would otherwise cost the run the whole row.
+fn claim_once(asked: &Arc<Mutex<bool>>) -> bool {
+    let mut asked = lock(asked);
+    if *asked {
+        return false;
+    }
+    *asked = true;
+    true
+}
+
+/// Take the exportless root, if the run has one and no validator has asked
+/// for it yet.
+fn claim_exportless(
+    root: &Arc<Mutex<Option<[u8; 32]>>>,
+    asked: &Arc<Mutex<bool>>,
+) -> Option<[u8; 32]> {
+    let root = (*lock(root))?;
+    claim_once(asked).then_some(root)
+}
+
 /// An erasure root no guarantor produces, for the refusal control.
 ///
 /// Not random: a run that asked for a different root each time would make a
@@ -337,11 +362,15 @@ pub const UNHELD_ERASURE_ROOT: [u8; 32] = [0xd5; 32];
 /// `nut_guaranteed` travels with the request because the answer cannot be
 /// judged without it: a refusal is a defect for a bundle the node holds and
 /// the correct answer for one it never had, and the two requests are
-/// otherwise identical on the wire.
+/// otherwise identical on the wire. `exports_nothing` travels with it for
+/// the same reason -- whether the served bytes can be checked against the
+/// root is a property of the package the root names, not of the reply.
+#[allow(clippy::too_many_arguments)]
 pub async fn request_bundle(
     connection: &Conn,
     erasure_root: [u8; 32],
     nut_guaranteed: bool,
+    exports_nothing: bool,
     peer: u16,
     trace: &Arc<Mutex<Trace>>,
     obs: &Arc<Mutex<ObsLog>>,
@@ -353,6 +382,7 @@ pub async fn request_bundle(
         peer,
         erasure_root,
         nut_guaranteed,
+        exports_nothing,
         bundle: Vec::new(),
         refused: false,
         // Filled by the caller, which can reach the reference engine; this
@@ -502,7 +532,24 @@ pub async fn drive_availability(
     bundles_requested: &Arc<Mutex<Vec<BundleRequested>>>,
     // Whether this validator is the one asking for a root nobody
     // guaranteed. One per run: the refusal says the same thing whoever asks.
-    ask_unknown_bundle: bool,
+    // Claimed by the first validator to reach its one-off fetch, for the
+    // same reason as `asked_exportless` below. An `Arc` rather than a
+    // `bool` so the claim can be given back: a run on 2026-12-04 spent it
+    // on a peer whose stream would not open, asked no one else, and the
+    // refusal control reported itself unexercised for the whole run.
+    asked_unknown: &Arc<Mutex<bool>>,
+    // The erasure root of a package the NUT guaranteed that exported
+    // nothing, once the run has one. Read every slot rather than taken from
+    // the plan: the packages of that shape are submitted *after* the one
+    // the plan is built from, so at planning time it does not exist yet and
+    // a value captured then would always be absent (`findings.md` §50).
+    exportless_root: &Arc<Mutex<Option<[u8; 32]>>>,
+    // Claimed by the first validator to find a root there. One per run, for
+    // the same reason as `asked_unknown`: the bytes code to the same root
+    // whoever asked, so five identical rows would say no more than one.
+    // The moment to claim it is not known until the root exists, which is
+    // several slots into the run.
+    asked_exportless: &Arc<Mutex<bool>>,
     segment_shards_served: &Arc<Mutex<Vec<SegmentShardsServed>>>,
     segments_served: &Arc<Mutex<Vec<SegmentsServed>>>,
     assurances_offered: &Arc<Mutex<Vec<AssuranceOffered>>>,
@@ -572,20 +619,51 @@ pub async fn drive_availability(
         // auditor needs; a node that serves shards but not bundles sends
         // every auditor of its reports down the reconstruction path
         // (`simple.md:589-590`).
-        if let Some(requested) =
-            request_bundle(connection, plan.erasure_root, true, peer, trace, obs).await
+        // Read off the plan rather than assumed. A run's plan is built from
+        // a package that exports four segments on purpose, so in practice
+        // this is false and the request feeds the serve row alone -- but
+        // that is the runner's submission schedule talking, and the
+        // condition that actually matters is whether anything was coded
+        // beside the bundle.
+        if let Some(requested) = request_bundle(
+            connection,
+            plan.erasure_root,
+            true,
+            plan.segment_count == 0,
+            peer,
+            trace,
+            obs,
+        )
+        .await
         {
             reached = true;
             lock(bundles_requested).push(requested);
         }
-        if ask_unknown_bundle {
+        if claim_once(asked_unknown) {
             // A root no guarantor in this run produced. The node must refuse
             // it, and without that row "served the bundle" would pass for a
             // node that answers every request with bytes.
-            if let Some(requested) =
-                request_bundle(connection, UNHELD_ERASURE_ROOT, false, peer, trace, obs).await
+            // Not recodable whatever comes back: there is no package
+            // behind this root, so there is no right answer in bytes to
+            // check against. A node that answers anyway is caught by
+            // `n5_refused_a_bundle_it_does_not_hold`, and letting it reach
+            // the root row as well would cost that fault a second row.
+            match request_bundle(
+                connection,
+                UNHELD_ERASURE_ROOT,
+                false,
+                false,
+                peer,
+                trace,
+                obs,
+            )
+            .await
             {
-                lock(bundles_requested).push(requested);
+                Some(requested) => lock(bundles_requested).push(requested),
+                // Give the claim back. The stream never opened, which is
+                // this connection dying rather than the node answering, and
+                // a spent claim costs the run the whole control.
+                None => *lock(asked_unknown) = false,
             }
         }
 
@@ -644,6 +722,21 @@ pub async fn drive_availability(
             continue;
         }
         sleep_until_lead(slot).await;
+        // CE 147 again, for the one root whose answer can be checked rather
+        // than only counted. The package the availability plan is built
+        // from exports segments, so its erasure root cannot be recomputed
+        // from the bundle alone; a package that exported nothing can be,
+        // and the run submits two of those after it (`findings.md` §50).
+        if let Some(root) = claim_exportless(exportless_root, asked_exportless) {
+            match request_bundle(connection, root, true, true, peer, trace, obs).await {
+                Some(requested) => lock(bundles_requested).push(requested),
+                // The stream never opened, which is this connection dying
+                // rather than the node answering. Give the claim back, or a
+                // peer that lost its connection at the wrong moment costs
+                // the run its only checkable bundle.
+                None => *lock(asked_exportless) = false,
+            }
+        }
         // The anchor and the bitfield have to come from one view of the
         // chain, and two oracle calls are two views (`findings.md` §22).
         let Some((anchor, engaged)) = stable_anchor_and_cores(&anchor_of, &engaged_cores) else {
@@ -672,7 +765,8 @@ pub async fn drive_availability(
         // doing nothing wrong (`findings.md` §21, §22).
         if last_engaged.as_deref() != Some(&engaged[..]) {
             eprintln!(
-                "[availability] validator {peer} sees cores {engaged:?} engaged at slot {slot},                  was {last_engaged:?}"
+                "[availability] validator {peer} sees cores {engaged:?} engaged at slot {slot}, \
+                 was {last_engaged:?}"
             );
             last_engaged = Some(engaged.clone());
         }
@@ -1052,5 +1146,60 @@ mod tests {
         assert_eq!(facts[0].fault, None);
         assert_eq!(facts[0].lead_ms, 1500);
         assert_eq!(facts[0].reported_cores, vec![0]);
+    }
+
+    /// The exportless root is handed out once and only once.
+    ///
+    /// Five validators run the slot loop and each reaches this every slot,
+    /// so without the claim the run would ask five times and N5 would
+    /// report five rows that all say the same thing about the same bytes.
+    #[test]
+    fn the_exportless_root_is_claimed_once() {
+        let root = Arc::new(Mutex::new(None));
+        let asked = Arc::new(Mutex::new(false));
+
+        // Nothing to ask for until the runner finds a package of the right
+        // shape, which is several slots into a run.
+        assert_eq!(claim_exportless(&root, &asked), None);
+        assert!(!*lock(&asked));
+
+        *lock(&root) = Some([0x77; 32]);
+        assert_eq!(claim_exportless(&root, &asked), Some([0x77; 32]));
+        // Every later slot, on every validator.
+        assert_eq!(claim_exportless(&root, &asked), None);
+        assert_eq!(claim_exportless(&root, &asked), None);
+    }
+
+    /// Both CE 147 extras share one claim, and it is taken once.
+    ///
+    /// The unknown-root request takes it this way too, as of 2026-12-04.
+    /// It used to be a `bool` the caller computed, which could not be given
+    /// back: a live run spent it on a peer whose stream would not open,
+    /// asked no other validator, and `n5_refused_a_bundle_it_does_not_hold`
+    /// reported itself unexercised for the whole run.
+    #[test]
+    fn a_claim_is_taken_once() {
+        let asked = Arc::new(Mutex::new(false));
+        assert!(claim_once(&asked));
+        assert!(!claim_once(&asked));
+        assert!(!claim_once(&asked));
+    }
+
+    /// A claim given back is a claim another validator can take.
+    ///
+    /// The driver gives it back when the stream never opened, which is a
+    /// connection dying rather than the node answering. Without this, a peer
+    /// that lost its connection in the one slot it claimed would cost the
+    /// run its only checkable bundle -- and the row would report itself not
+    /// recomputed, which reads exactly like a package that exported.
+    #[test]
+    fn a_returned_claim_can_be_taken_again() {
+        let root = Arc::new(Mutex::new(Some([0x31; 32])));
+        let asked = Arc::new(Mutex::new(false));
+
+        assert_eq!(claim_exportless(&root, &asked), Some([0x31; 32]));
+        *lock(&asked) = false;
+        assert_eq!(claim_exportless(&root, &asked), Some([0x31; 32]));
+        assert_eq!(claim_exportless(&root, &asked), None);
     }
 }

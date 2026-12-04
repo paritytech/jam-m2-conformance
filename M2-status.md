@@ -748,7 +748,7 @@ hidden it.
 | **M2-B** — Self-tested | N2 | 8 / 41 | ✅ **complete** — the N2 lane is complete, and the self-test mechanism now covers every implemented lane: 89 named faults, 27 integration tests, one file per lane. See below |
 | **M2-C** — Guaranteeing | N3 | 21 / 41 | ✅ **complete** — the lane runs against polkajam and every submission row is held to the fault bar (`m2-sim/tests/n3_*_sim_it.rs`, 36 tests) |
 | **M2-D** — Availability | N4 | 30 / 41 | ✅ **complete** — the lane runs; serve, assurance and inclusion rows all proven by injected faults (`n4_sim_it.rs`, `n4_inclusion_sim_it.rs`, 14 tests) |
-| **M2-E** — Audit & preimages | N5, N6 | 41 / 41 | ◑ **half** — N6 complete and passing (2026-11-20, `n6_sim_it.rs`, 9 tests). **N5's CE 144 announce lane built 2026-12-03**, receive-only and format-independent, every row posed against a stand-in (`n5_sim_it.rs`, 8 faults) **and run live 2026-12-03** (`n5-live-1`): every duty row hard-passed, the format row the only N5 failure. **CE 147's serve side added 2026-12-04** (`n5_ce147_sim_it.rs`, 4 faults) and run live: the node serves bundles to auditors and refuses one it never held. Still half, because the CE 147 request side, CE 145 and the receive side are unbuilt — two of the three for reasons §32 and §50 record. See below |
+| **M2-E** — Audit & preimages | N5, N6 | 41 / 41 | ◑ **half** — N6 complete and passing (2026-11-20, `n6_sim_it.rs`, 9 tests). **N5's CE 144 announce lane built 2026-12-03**, receive-only and format-independent, every row posed against a stand-in (`n5_sim_it.rs`, 8 faults) **and run live 2026-12-03** (`n5-live-1`): every duty row hard-passed, the format row the only N5 failure. **CE 147's serve side added 2026-12-04** (`n5_ce147_sim_it.rs`, 4 faults) and run live: all three rows hard-pass in `ce147-root-2` — the node serves bundles to auditors, refuses one it never held, and the bytes it serves erasure-code to the root they were asked for, which took asking about a second, non-exporting package (§50). Still half, because the CE 147 request side, CE 145 and the receive side are unbuilt — two of the three for reasons §32 and §50 record. See below |
 | **M2-F** — Adversarial | N7 | + fault matrix | ◑ **as far as it goes** — six of DESIGN §11 N7's nine rows built; the other three are blocked, not unstarted (§34–40 of `findings.md`). See below |
 | **M2-G** — Rollout | — | ecosystem-gated | ⏳ not started — one node has ever been graded |
 
@@ -801,13 +801,22 @@ four faults in `n5_ce147_sim_it.rs`, each costing exactly one of them. Against p
 (`ce147-live-1`) the serve and refusal rows hard-passed: four auditors asked for a bundle
 it had guaranteed and it served all four, and it refused the root no guarantor produced.
 
-**The strong row went unexercised live, and that is recorded rather than smoothed over.**
+**The strong row is live as of `ce147-root-1`, 2026-12-04.**
 `n5_bundle_codes_to_the_root_asked_for` needs no prediction of the bundle -- the node built
 it, and guessing would mean refining the package again and calling the harness's answer
 authoritative -- but it can only be computed where the package exported nothing, because an
 erasure root pairs each validator's bundle-shard hash with the root of its segment slices.
-The run's package exports four, so the lane reported the root as not recomputed. The sim
-proves the row works; `findings.md` §50 holds what it would take to reach it live.
+The availability plan's package exports four, on purpose, so that CE 139/140/148 have
+something to ask for.
+
+It took a **second** root rather than a changed plan. The run already submits two honest
+packages that export nothing -- the importing and the soliciting submissions -- so the
+runner keeps looking after the plan is laid, publishes the first exportless root the NUT
+guarantees, and one validator asks CE 147 about that one too. In `ce147-root-1` the node
+served 2 259 bytes for root `a3f41055` and they erasure-code to `a3f41055`: **HARD PASS**,
+the first time that row has graded a real node. That run also exposed a claim-give-back
+defect in the refusal row beside it; with that fixed, `ce147-root-2` grades **all three**
+CE 147 rows in one run, all hard-passing. `findings.md` §50 has both.
 
 **And the CE 147 request side is unreachable, not unwritten.** The node audits and judges --
 twenty announcements and twenty judgments in `n5-live-1` -- and opened **no** CE 147 stream
@@ -999,7 +1008,7 @@ Result: the node accepts every ticket the emulator offers. `invalid ticket signa
 |---|---|
 | Crates | 7 (`jamnp-s`, `m2-oracle-proto`, `m2-reference`, `m2-emu`, `m2-scenario`, `m2-runner`, `m2-sim`) |
 | Rust | 46.1k lines under `crates/*/src`, 52.8k with the integration tests |
-| `cargo test --workspace` | **711 passed / 0 failed** (plus the oracle tree's own) |
+| `cargo test --workspace` | **715 passed / 0 failed** (plus the oracle tree's own) |
 | Lanes implemented | N0, N1, N2, N3, N4, N6, and N7 — six of N7's nine rows, the other three blocked rather than unstarted. N5's CE 144 announce lane is built, selectable and run live once (2026-12-03): duty rows pass, the format row fails against the node's superseded wire shape — see the ladder |
 | Fault injection | 78 named `SimFault` variants, 25 integration tests across 17 files, one per lane |
 | `cargo fmt --all --check` | clean |
@@ -1334,10 +1343,11 @@ All seven designed lanes now have an implementation, N5's being the newest and t
 narrowest, so what follows is a list of real gaps rather than of unstarted work.
 
 - **Protocols asserted:** UP 0, CE 128, CE 129, CE 131, CE 132, CE 133, CE 134, CE 135,
-  CE 137–141, CE 142, CE 143, CE 146, CE 148, and **CE 144 receive-side** as of
-  2026-12-03. **Not asserted: CE 136, CE 145, CE 147**, and CE 144's send side — the
-  harness reads announcements but does not make them. CE 136 and CE 147 have codecs and no
-  lane driving them.
+  CE 137–141, CE 142, CE 143, CE 146, CE 148, **CE 144 receive-side** as of 2026-12-03 and
+  **CE 147 serve-side** as of 2026-12-04. **Not asserted: CE 136, CE 145**, CE 144's send
+  side — the harness reads announcements but does not make them — and CE 147's request
+  side, which is unreachable rather than unwritten (`findings.md` §50). CE 136 has a codec
+  and no lane driving it.
 - **Self-testing is built and used throughout.** M2-B's criterion is *transport and clock
   injectable, QUIC behaviour unchanged*, and all three pieces are built: `jamnp_s::transport`
   with a QUIC carrier and an in-process mock, `jamnp_s::clock` with the machine's clock and a
@@ -1909,7 +1919,7 @@ have been failed for it.
 ./scripts/prepare-nut.sh
 
 # Harness checks.
-cargo test --workspace            # 711 passed / 0 failed
+cargo test --workspace            # 715 passed / 0 failed
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets
 

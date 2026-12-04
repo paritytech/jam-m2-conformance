@@ -697,7 +697,7 @@ are properties a lane must assert rather than infer:
 |---|---|---|
 | CE 144 initial tranche `:746-785` | per block with newly available reports: `[Announcement]`, each `HeaderHash ++ ValIdx ++ 0 ++ s₀(96)`; no core declared `:762-764`; **must** broadcast whenever newly required `:750-753`; none announced twice `:755-756`; nothing for reports audited because of a negative judgment `:752-753` | an announcement carrying a tranche byte, or a core on an initial-tranche intent → the node must not act on it |
 | CE 144 later tranche `:765-766` | one work-report per announcement, `1 ++ Core Index` and `S(r)`; the tranche derivable from the signature and matching the one the harness forced | an intent discriminator outside {0,1} → reset |
-| CE 147 `:585-598` | **serves own bundles — built 2026-12-04**: answers an auditor for a root it guaranteed, the bytes code to that root, and a root it never held is refused. Requesting the bundle from a guarantor first and falling back to 138 `:590` is **not** built — see below | serves nothing, serves other bytes, serves half of it, serves anything for any root |
+| CE 147 `:585-598` | **serves own bundles — built 2026-12-04**: answers an auditor for a root it guaranteed, the bytes code to that root (asked of a second, non-exporting package, so the root is recomputable), and a root it never held is refused. Requesting the bundle from a guarantor first and falling back to 138 `:590` is **not** built — see below | serves nothing, serves other bytes, serves half of it, serves anything for any root |
 | CE 145 `:787-828` | `[Judgment]`, each `Epoch ++ ValIdx ++ Validity ++ WRHash ++ Sig`; positive within 8 s *(soft)*; `Validity = 1` for valid and `0 ++ Guarantee` for invalid, **the guarantee inside the discriminator and so before the report hash** `:820-821`; also to the succeeding set `:796-799` | a judgment with the guarantee appended after the signature → undecodable, and the row says so rather than reporting silence |
 | Negative judgment | emulated guarantors include an invalid report (two emulated signatures) and serve the real bundle → NUT publishes `Validity = 0 ++ Guarantee`; forwards received negative judgments to grid neighbours `:805-807`; disputes extrinsic in its next block | emulated negative judgment on a valid report → NUT publishes `Validity = 1`; fault recorded |
 | Batching | a CE 145 message carrying judgments from two auditors on two reports in two epochs is accepted whole `:814-815`; a CE 144 message carrying two announcements likewise `:773` | a vector whose compact length overstates its contents → reset |
@@ -717,6 +717,15 @@ pairs each validator's bundle-shard hash with the root of its segment slices
 and the harness does not hold the node's segments; with exports the lane
 reports the root as not recomputed rather than guessing.
 
+So a run asks for **two** bundles, not one. The availability plan's package
+exports four segments on purpose, so that CE 139/140/148 have something to
+ask for, and its bundle can only be counted; the importing and soliciting
+submissions export nothing, and the first of those the NUT guarantees gives
+the same node's bundle a root the harness can check. The second root cannot
+be planned with the first — those submissions go out several slots later, so
+at planning time it does not exist — so the runner keeps looking after the
+plan is laid and the assurance loop asks once the root appears.
+
 The *request* side — the node asking a guarantor before falling back to CE
 138 — is unreachable rather than unwritten. The node audits and judges in
 these runs, but every report it audits is one it guaranteed itself, so it
@@ -725,10 +734,12 @@ twenty CE 144 announcements, twenty CE 145 judgments and **no** CE 147
 request at all. Reaching that row needs a report the NUT did not guarantee
 driven to availability, which is a run shape the harness does not produce.
 
-Against polkajam (`ce147-live-1`, 2026-12-04) the serve and refusal rows
-hard-passed and the root row reported itself not recomputed, because the
-run's package exports four segments. `findings.md` §50 holds both halves and
-what it would take to close the second.
+Against polkajam all three rows hard-pass in `ce147-root-2` (2026-12-04):
+the node serves the bundles auditors ask for, refuses a root no guarantor
+produced, and the 2 259 bytes it serves for the exportless root code back to
+that root. `findings.md` §50 holds all of it, including a claim the harness
+spends once per run and did not give back, which cost the run before it the
+refusal row.
 
 **The initial tranche is computable, and now computed.**
 `m2-reference/src/audit.rs` implements it from the graypaper (v0.8.1,
