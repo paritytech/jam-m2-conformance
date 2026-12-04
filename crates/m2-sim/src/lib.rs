@@ -44,7 +44,7 @@ use jamnp_s::codec::up0::{Announcement, Final, Handshake};
 use jamnp_s::endpoint::{EndpointConfig, EndpointError};
 use jamnp_s::framing::{
     frame, frame_message, FrameReader, CE128, CE129, CE131, CE132, CE133, CE134, CE135, CE137,
-    CE138, CE139, CE140, CE141, CE142, CE143, CE144, CE146, CE148, UP,
+    CE138, CE139, CE140, CE141, CE142, CE143, CE144, CE146, CE147, CE148, UP,
 };
 use jamnp_s::transport::{Conn, RecvHalf, SendHalf, Transport};
 use m2_reference::chain::RefChain;
@@ -433,6 +433,33 @@ pub enum SimFault {
     AuditRepeatsAReport,
     /// Send a CE 144 frame that decodes as neither revision.
     AuditAnnouncesUnreadableBytes,
+
+    /// Refuse a CE 147 bundle request for a root this node holds.
+    ///
+    /// `simple.md:589-590` makes the guarantor the auditor's first source
+    /// and reconstruction over CE 138 the fallback *"in case the guarantor
+    /// fails to provide the valid bundle"*. A guarantor that always fails
+    /// puts every auditor of its reports on the expensive path.
+    BundleRefused,
+    /// Answer a bundle request with bytes that are not the bundle.
+    ///
+    /// The one fault the row exists for. A node that serves *something*
+    /// passes "served the bundle", so the only thing that can catch this is
+    /// coding what came back and comparing the root.
+    BundleWrongBytes,
+    /// Answer with the bundle's first half.
+    ///
+    /// A different way of being wrong from [`SimFault::BundleWrongBytes`]
+    /// and worth posing separately: a truncated transfer is what a node
+    /// that mismanages its stream produces, and the bytes it did send are
+    /// genuine.
+    BundleTruncated,
+    /// Answer a request for a root this node never held.
+    ///
+    /// What the refusal row exists to catch, and why "served the bundle"
+    /// means anything: a node that answers every request with bytes would
+    /// pass that row while holding nothing.
+    BundleServedForAnyRoot,
 }
 
 /// Application error code the node resets a refused ticket stream with.
@@ -598,6 +625,12 @@ pub struct GuaranteeOffer {
 /// A bundle this node can serve shards of.
 pub struct Available {
     shards: m2_reference::availability::AvailableShards,
+    /// The bundle itself, kept whole for CE 147.
+    ///
+    /// A guarantor serves auditors the bundle and assurers a coded shard of
+    /// it, and a node holding only the shards could answer the second and
+    /// not the first.
+    bundle: Vec<u8>,
     /// How many segments were coded, which is what fixes the slice
     /// boundaries inside each row.
     segment_count: usize,
@@ -702,7 +735,7 @@ impl SimNode {
         let segment_count = segments.len();
         let shards = m2_reference::availability::make_available(
             self.chain.oracle(),
-            bundle,
+            bundle.clone(),
             segments.clone(),
             shard_count,
         )?;
@@ -715,6 +748,7 @@ impl SimNode {
         let roots = (shards.erasure_root, tree.segments_root);
         *self.available.lock().expect("sim available") = Some(Available {
             shards,
+            bundle,
             segment_count,
             segments,
             tree,
@@ -1216,6 +1250,7 @@ impl SimNode {
                     .await
             }
             CE137 | CE138 => self.serve_bundle_shard(&mut send, kind, &content).await,
+            CE147 => self.serve_bundle(&mut send, &content).await,
             CE139 | CE140 => self.serve_segment_shards(&mut send, kind, &content).await,
             CE148 => self.serve_segments(&mut send, &content).await,
             CE133 | CE146 => {
@@ -1836,6 +1871,56 @@ impl SimNode {
     /// Three messages for CE 137 and two for CE 138, because nothing in the
     /// reply says how long any of it is -- the frame does
     /// (`simple.md:552-554`, `simple.md:580-581`).
+    /// Serve a whole work-package bundle to an auditor (`simple.md:585-598`).
+    ///
+    /// The reply is one message whose payload is the bundle: the frame
+    /// already carries its length, and a second prefix inside would be
+    /// bytes no conforming reader expects (`findings.md` §11).
+    ///
+    /// A root this node does not hold is a reset, which is what polkajam
+    /// does and what the refusal row reads. One fault answers anyway, so
+    /// that the row has something to catch.
+    async fn serve_bundle(&self, send: &mut SendHalf, content: &[u8]) {
+        if self.fault == SimFault::BundleRefused {
+            send.reset(NO_DATA_CODE);
+            return;
+        }
+        let Ok(request) = jamnp_s::codec::ce137_148::BundleRequest::decode(&mut &content[..])
+        else {
+            return;
+        };
+        let bundle = {
+            let held = self.available.lock().expect("sim available");
+            let Some(held) = held.as_ref() else {
+                send.reset(NO_DATA_CODE);
+                return;
+            };
+            if request.erasure_root != held.shards.erasure_root
+                && self.fault != SimFault::BundleServedForAnyRoot
+            {
+                send.reset(NO_DATA_CODE);
+                return;
+            }
+            match self.fault {
+                // Genuine bytes under a different root: a shard of this very
+                // bundle, which is the most plausible thing a node could
+                // send by mistake and the hardest for a length check to
+                // catch.
+                SimFault::BundleWrongBytes => held
+                    .shards
+                    .bundle_shards
+                    .first()
+                    .cloned()
+                    .unwrap_or_default(),
+                SimFault::BundleTruncated => held.bundle[..held.bundle.len() / 2].to_vec(),
+                _ => held.bundle.clone(),
+            }
+        };
+        if send.write_all(&frame_message(&bundle)).await.is_ok() {
+            send.finish();
+        }
+    }
+
     async fn serve_bundle_shard(&self, send: &mut SendHalf, kind: u8, content: &[u8]) {
         if self.fault == SimFault::ShardRefused {
             // A reset, not a clean close: a node with no such root says so

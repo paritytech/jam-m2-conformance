@@ -21,10 +21,12 @@ use std::sync::{Arc, Mutex};
 use jam_types::{Decode, Encode};
 use jamnp_s::{
     codec::{
-        ce137_148::{SegmentRequest, SegmentResponse, SegmentShardRequest, ShardRequest},
+        ce137_148::{
+            BundleRequest, SegmentRequest, SegmentResponse, SegmentShardRequest, ShardRequest,
+        },
         ce141_145::Assurance,
     },
-    framing::{frame, CE137, CE138, CE139, CE140, CE141, CE148},
+    framing::{frame, CE137, CE138, CE139, CE140, CE141, CE147, CE148},
     trace::{wall_ts, Direction as TraceDir, Trace},
     transport::Conn,
 };
@@ -33,8 +35,9 @@ use m2_scenario::scenarios::n4::{
     AssuranceFaultKind, AssuranceOffered, AssuranceSeen, SegmentShardsServed, SegmentsServed,
     ShardServed,
 };
+use m2_scenario::scenarios::n5::BundleRequested;
 use m2_scenario::scenarios::obs::{
-    NUT_SENT_BAD_ASSURANCE, SENT_ASSURANCE, SERVED_BUNDLE_SHARD, SERVED_SEGMENTS,
+    NUT_SENT_BAD_ASSURANCE, SENT_ASSURANCE, SERVED_BUNDLE, SERVED_BUNDLE_SHARD, SERVED_SEGMENTS,
     SERVED_SEGMENT_SHARDS,
 };
 
@@ -311,6 +314,64 @@ pub async fn request_segments(
     Some(served)
 }
 
+/// An erasure root no guarantor produces, for the refusal control.
+///
+/// Not random: a run that asked for a different root each time would make a
+/// refusal impossible to tell from a root that collided with a real bundle,
+/// and this one is fixed so the request is the same question every run.
+pub const UNHELD_ERASURE_ROOT: [u8; 32] = [0xd5; 32];
+
+/// Ask the NUT for a whole work-package bundle over CE 147.
+///
+/// The auditor's request of a guarantor (`simple.md:585-598`). It lives
+/// beside CE 137/138 because it shares their erasure root, their plan and
+/// their exchange; what it is *for* is N5's, and `m2-scenario::scenarios::n5`
+/// grades it.
+///
+/// The reply is one message and its whole payload is the bundle. Nothing
+/// inside it says how long it is -- the frame already did -- so it is taken
+/// by position rather than decoded through
+/// [`jamnp_s::codec::ce137_148::BundleResponse`], whose SCALE encoding would
+/// put a second length prefix in front of bytes that have one.
+///
+/// `nut_guaranteed` travels with the request because the answer cannot be
+/// judged without it: a refusal is a defect for a bundle the node holds and
+/// the correct answer for one it never had, and the two requests are
+/// otherwise identical on the wire.
+pub async fn request_bundle(
+    connection: &Conn,
+    erasure_root: [u8; 32],
+    nut_guaranteed: bool,
+    peer: u16,
+    trace: &Arc<Mutex<Trace>>,
+    obs: &Arc<Mutex<ObsLog>>,
+) -> Option<BundleRequested> {
+    let request = BundleRequest { erasure_root };
+    let reply = exchange(connection, CE147, &request.encode(), peer, trace).await?;
+
+    let mut requested = BundleRequested {
+        peer,
+        erasure_root,
+        nut_guaranteed,
+        bundle: Vec::new(),
+        refused: false,
+        // Filled by the caller, which can reach the reference engine; this
+        // module deliberately cannot.
+        recoded_root: None,
+    };
+    let Exchange::Answered(messages) = reply else {
+        requested.refused = true;
+        return Some(requested);
+    };
+    record(obs, peer, ObsKind::Other(SERVED_BUNDLE));
+    // The first message, and only the first: a guarantor sends the bundle
+    // and finishes. Concatenating whatever followed would turn a node that
+    // sent one message too many into a node that served a longer bundle,
+    // and the erasure root would then fail for the wrong reason.
+    requested.bundle = messages.into_iter().next().unwrap_or_default();
+    Some(requested)
+}
+
 /// What came of a request: the messages that came back, or a refusal.
 enum Exchange {
     /// Every message the node sent before the stream ended, in order.
@@ -435,6 +496,13 @@ pub async fn drive_availability(
     trace: &Arc<Mutex<Trace>>,
     obs: &Arc<Mutex<ObsLog>>,
     shards_served: &Arc<Mutex<Vec<ShardServed>>>,
+    // CE 147: the bundle an auditor asks a guarantor for. N5's, not N4's,
+    // and here because it shares the plan, the erasure root and the
+    // exchange with the shard fetches above it.
+    bundles_requested: &Arc<Mutex<Vec<BundleRequested>>>,
+    // Whether this validator is the one asking for a root nobody
+    // guaranteed. One per run: the refusal says the same thing whoever asks.
+    ask_unknown_bundle: bool,
     segment_shards_served: &Arc<Mutex<Vec<SegmentShardsServed>>>,
     segments_served: &Arc<Mutex<Vec<SegmentsServed>>>,
     assurances_offered: &Arc<Mutex<Vec<AssuranceOffered>>>,
@@ -496,6 +564,28 @@ pub async fn drive_availability(
             {
                 reached = true;
                 lock(shards_served).push(served);
+            }
+        }
+
+        // CE 147 before the segments, and after the shards that prove the
+        // node is serving at all. The bundle is the whole of what an
+        // auditor needs; a node that serves shards but not bundles sends
+        // every auditor of its reports down the reconstruction path
+        // (`simple.md:589-590`).
+        if let Some(requested) =
+            request_bundle(connection, plan.erasure_root, true, peer, trace, obs).await
+        {
+            reached = true;
+            lock(bundles_requested).push(requested);
+        }
+        if ask_unknown_bundle {
+            // A root no guarantor in this run produced. The node must refuse
+            // it, and without that row "served the bundle" would pass for a
+            // node that answers every request with bytes.
+            if let Some(requested) =
+                request_bundle(connection, UNHELD_ERASURE_ROOT, false, peer, trace, obs).await
+            {
+                lock(bundles_requested).push(requested);
             }
         }
 

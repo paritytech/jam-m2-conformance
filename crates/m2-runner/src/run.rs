@@ -492,6 +492,7 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
         let assurances_seen = emu.assurances_seen();
         let assurances_offered = emu.assurances_offered();
         let avail_shard_count = Arc::new(Mutex::new(None));
+        let avail_segment_count = Arc::new(Mutex::new(None));
         if cli.lanes.needs_availability() {
             // The one plan that cannot be written before the run. Its
             // erasure root is the one the NUT published in a report it
@@ -500,10 +501,11 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
             // be one the node is right to answer `NoData` for.
             let reports = Arc::clone(&reports_seen);
             let shard_count = Arc::clone(&avail_shard_count);
+            let segment_count = Arc::clone(&avail_segment_count);
             let planner = emu.avail_planner();
             let budget = cli.observe_secs;
             dial_tasks.push(tokio::spawn(async move {
-                plan_availability(reports, shard_count, planner, budget).await;
+                plan_availability(reports, shard_count, segment_count, planner, budget).await;
             }));
         }
         let real_run = RealRunData {
@@ -537,6 +539,8 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
             assurances_seen,
             assurances_offered,
             avail_shard_count,
+            avail_segment_count,
+            bundles_requested: emu.bundles_requested(),
             lost_slots: Arc::clone(&lost_slots),
         };
         (
@@ -1629,6 +1633,7 @@ async fn wait_for<T>(slots: u32, mut f: impl FnMut() -> Option<T>) -> Option<T> 
 async fn plan_availability(
     reports: Arc<Mutex<Vec<m2_scenario::scenarios::n3::ReportSeen>>>,
     shard_count: Arc<Mutex<Option<u16>>>,
+    segment_count: Arc<Mutex<Option<u32>>>,
     planner: m2_emu::emu::AvailPlanner,
     budget_secs: u64,
 ) {
@@ -1700,6 +1705,7 @@ async fn plan_availability(
         plan.segment_indices.len()
     );
     *lock(&shard_count) = Some(plan.shard_count);
+    *lock(&segment_count) = Some(plan.segment_count);
     planner.set(plan);
 }
 

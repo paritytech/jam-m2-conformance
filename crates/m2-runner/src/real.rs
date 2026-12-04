@@ -65,6 +65,16 @@ pub(crate) struct RealRunData {
     /// Shard count the availability plan was built for, or `None` where no
     /// plan was ever set.
     pub(crate) avail_shard_count: Arc<Mutex<Option<u16>>>,
+    /// Segments the planned package coded into, or `None` where no plan was
+    /// ever set.
+    ///
+    /// Kept because N5 can only recompute a served bundle's erasure root
+    /// where the package exported nothing: the root pairs each validator's
+    /// bundle shard with the root of its segment slices, and the harness
+    /// does not hold the node's segments to supply the second half.
+    pub(crate) avail_segment_count: Arc<Mutex<Option<u32>>>,
+    /// CE 147 bundle requests the harness made of the NUT.
+    pub(crate) bundles_requested: Arc<Mutex<Vec<m2_scenario::scenarios::n5::BundleRequested>>>,
     /// Whether a block was seen carrying N6's solicit.
     pub(crate) preimage_solicited: Arc<Mutex<bool>>,
     /// Preimages the harness announced over CE 142.
@@ -318,7 +328,64 @@ fn build_n5_ctx(data: &RealRunData) -> m2_scenario::scenarios::n5::N5Ctx {
         blocks,
         auditor_peers: data.emu_indices.iter().map(|&i| i as u16).collect(),
         nut_index: data.nut_index as u16,
+        bundles: bundles_with_roots(data),
     }
+}
+
+/// The CE 147 requests, each with the erasure root its answer codes to.
+///
+/// The recoding is the row's whole strength and it is done here rather than
+/// in the lane, because it needs the reference engine and the lane
+/// deliberately cannot reach one. What it computes is not a prediction of
+/// the bundle -- the node built that, and guessing at it would mean refining
+/// the package again and calling the harness's answer authoritative -- but a
+/// check of the bytes that came back against the root they were asked for.
+///
+/// Left `None`, and so reported as not recomputed rather than as a failure,
+/// in three cases: nothing came back, no plan was ever set, or the package
+/// exported segments. The last is the subtle one. An erasure root pairs each
+/// validator's bundle-shard hash with the root of its *segment* slices, and
+/// the harness does not hold the node's segments; recoding the bundle alone
+/// against a package that exported some would compute a root that was never
+/// supposed to match, and report a serving node as a lying one.
+fn bundles_with_roots(data: &RealRunData) -> Vec<m2_scenario::scenarios::n5::BundleRequested> {
+    recoded_bundle_roots(
+        &data.ref_chain,
+        *lock(&data.avail_shard_count),
+        *lock(&data.avail_segment_count),
+        data.bundles_requested.lock().expect("the bundles").clone(),
+    )
+}
+
+/// Fill in each request's `recoded_root`, where one can be computed.
+///
+/// Public so that a test grading a stand-in reaches the root through the
+/// same function a run does (`m2-sim/tests/n5_ce147_sim_it.rs`), for the
+/// reason [`auditable_blocks`] is: a test with its own copy of the rule
+/// would be grading itself.
+pub fn recoded_bundle_roots(
+    chain: &m2_reference::chain::RefChain,
+    shard_count: Option<u16>,
+    segment_count: Option<u32>,
+    mut requests: Vec<m2_scenario::scenarios::n5::BundleRequested>,
+) -> Vec<m2_scenario::scenarios::n5::BundleRequested> {
+    for request in &mut requests {
+        if request.bundle.is_empty() || segment_count != Some(0) {
+            continue;
+        }
+        let Some(shard_count) = shard_count else {
+            continue;
+        };
+        request.recoded_root = m2_reference::availability::make_available(
+            chain.oracle(),
+            request.bundle.clone(),
+            Vec::new(),
+            shard_count,
+        )
+        .ok()
+        .map(|shards| shards.erasure_root);
+    }
+    requests
 }
 
 /// Every block the chain holds, with what it obliged validator `nut_index`

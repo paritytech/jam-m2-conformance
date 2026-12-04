@@ -66,13 +66,19 @@ neither graded nor exercised, so an early run stays short and its failures stay
 readable.
 
 **What run 2 fails today**, so you can tell polkajam's open defects from your
-checkout being wrong. As of 2026-12-03 at the pinned revision it reports five
-hard failures and no others: `ce129_boundary_parent_before_child`,
-`n2_unknown_epoch_reset_observed`, `n3_ce146_oversized_refused`,
-`n4_ce141_invalid_assurance_cost_a_block` and
+checkout being wrong. As of 2026-12-04 at the pinned revision, four hard
+failures appear in every run: `ce129_boundary_parent_before_child`,
+`n2_unknown_epoch_reset_observed`, `n3_ce146_oversized_refused` and
 `n5_announcement_is_current_format`. Each is a known node-side divergence with
 a section of `findings.md` behind it; the last is the CE 144 wire format
 (§32), which the node will stop failing when the tranche redesign lands.
+
+A fifth, `n4_ce141_invalid_assurance_cost_a_block`, appears in some runs and
+not others — it grades a slot the node owned and lost to a false assurance,
+and whether a run contains one depends on where the node's authoring turns
+fall. Two runs a day apart, same pin and seed, differed on it (§50). An
+intermittent row is not a flaky harness; it is a row whose subject a run
+may or may not produce, and the absence is reported as an absence.
 
 ---
 

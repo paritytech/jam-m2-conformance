@@ -203,6 +203,10 @@ async fn grade(
         blocks: m2_runner::real::auditable_blocks(&obliging.chain, NUT_INDEX),
         auditor_peers: EMU_INDICES.iter().map(|&i| i as u16).collect(),
         nut_index: NUT_INDEX as u16,
+        // This stand-in announces; it is not asked for a bundle. The CE 147
+        // rows therefore report themselves unexercised here, and
+        // `n5_ce147_sim_it.rs` is the test that poses them.
+        bundles: Vec::new(),
     };
 
     let obs = emu.obs();

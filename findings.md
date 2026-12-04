@@ -4625,3 +4625,98 @@ An errata pass looking for stale references found this one, judged it stale,
 and could not land it. That is evidence that the intended target is not
 recoverable from the published text, which is the argument for asking rather
 than for reading harder. §48 holds the question.
+
+## 50. CE 147's serve side is gradeable against a node; its request side is not, and the row that matters needs a package that exports nothing
+
+**Status:** open, harness finding, found 2026-12-04 while building the CE 147
+lane. Two halves, both measured rather than reasoned: one says what a run
+cannot reach, the other what a run reached but could not check.
+
+### The request side is unreachable, not unwritten
+
+`simple.md:589-590` makes CE 147 the auditor's first move — *"auditors
+[request] work-package bundles from guarantors for auditing. In case the
+guarantor fails to provide the valid bundle, the auditor should fall back to
+recovering the bundle with CE 138"* — and DESIGN's N5 table has a row for it.
+The node is an auditor in these runs and plainly does audit: the first live N5
+run (`n5-live-1`, 2026-12-03) carried **20 CE 144 announcements and 20 CE 145
+judgments**. It carried **no CE 147 request at all**.
+
+That is correct behaviour, not a defect. Every report the NUT audits in a run
+is one the NUT itself guaranteed — the harness submits packages to it as a
+builder and it refines, guarantees and distributes them — so it already holds
+every bundle it is obliged to audit and has nothing to ask anyone for. The
+row needs a report the NUT did *not* guarantee driven to availability, which
+means the emulated validators guaranteeing among themselves and the node
+accepting it. `n3_ce134_receive_not_exercised` and
+`n3_ce135_inclusion_not_exercised` in the same run say that path is not
+driven today.
+
+Worth recording because the failure mode is quiet: the row would report
+itself unexercised every run, which on a report is indistinguishable from a
+window that simply missed, and the explanation is three protocols away from
+the row.
+
+### The serve side works, and polkajam serves
+
+`ce147-live-1` (2026-12-04, same pin and shape as `n5-live-1`):
+
+| row | result | count |
+|---|---|---|
+| `n5_served_the_bundle_to_an_auditor` | HARD PASS | 4 |
+| `n5_refused_a_bundle_it_does_not_hold` | HARD PASS | 1 |
+| `n5_bundle_root_not_recomputed` | SOFT (control) | 1 |
+
+Four auditors asked for a bundle the node had guaranteed and the node served
+all four; one asked for a root no guarantor in the run produced and the node
+refused it. Both are the right answers, and the second is what makes the
+first mean anything — without it, a node that answered every request with
+bytes would pass "served the bundle" while holding nothing.
+
+### The row that matters went unexercised, and why
+
+`n5_bundle_codes_to_the_root_asked_for` is the lane's reason to exist. The
+bundle's bytes cannot be predicted — the node built it, and refining the
+package a second time to guess at it would be calling the harness's own
+answer authoritative, which is the position CE 137/138's shard rows already
+take. But they can be **checked**: erasure-code what came back and the root
+must be the root that was asked for. No prediction, self-certifying.
+
+It works only where the package exported no segments. An erasure root pairs
+each validator's bundle-shard hash with the root of its *segment* slices, so
+recomputing it needs the coded segment set as well as the bundle, and the
+harness does not hold the node's. The run's package exports four segments
+(`planning against root 04f646c3 coded into 6 shards, 4 segment(s)`), so the
+lane reported the root as not recomputed rather than guessing — which is the
+control doing its job, and is still a row that said nothing.
+
+The sim proves the other side of it: `n5_ce147_sim_it.rs` holds a bundle with
+no exports, and the row catches a guarantor that serves other bytes and one
+that serves half of them.
+
+**Two ways to close it**, neither taken yet:
+
+- **Reach the coded segment set.** It is the exports *plus* their
+  import-proof pages (§26), and `import_proof_pages` lives in `jam-node`.
+  The harness can count the pages (`segment_tree_len`) and cannot build
+  them; an oracle message exposing the construction would make the root
+  recomputable for any package. That is the general fix.
+- **Ask about a package that exports nothing.** Cheaper, and it conflicts
+  with the availability plan as written: N4 deliberately wants exports so
+  that CE 139/140/148 have something to ask for, and there is one plan per
+  run.
+
+### One thing the two runs together already show
+
+`n4_ce141_invalid_assurance_cost_a_block` failed once in `n5-live-1` and was
+**not emitted at all** in `ce147-live-1` — same pin, same seed, same lane
+set, one day apart. Not a pass: the row grades a slot the node owned and lost
+to a false assurance, and the second run contains no such slot, so the row
+had no subject. `n4_ce141_invalid_assurance_excluded` passed twice there
+instead, which is the same assurances being refused without costing a block.
+
+Whether a run contains a lost slot depends on where the node's authoring
+turns fall against the spoiled offers, and nothing about the node changed. It
+is the clearest demonstration yet of §4.1: **a single live run is not a
+verdict**, not even of one row — and the two ways a row can say nothing, a
+pass and an absence, are worth keeping apart when reading one.
