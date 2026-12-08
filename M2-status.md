@@ -745,10 +745,10 @@ hidden it.
 | Milestone | Lanes | Coverage | Status |
 |---|---|---|---|
 | **M2-A** — Foundations live | N0, N1 | 6 / 41 | ✅ **complete** — §1 |
-| **M2-B** — Self-tested | N2 | 8 / 41 | ✅ **complete** — the N2 lane is complete, and the self-test mechanism now covers every implemented lane: 89 named faults, 27 integration tests, one file per lane. See below |
+| **M2-B** — Self-tested | N2 | 8 / 41 | ✅ **complete** — the N2 lane is complete, and the self-test mechanism now covers every implemented lane: 97 named faults, 27 integration tests, one file per lane. See below |
 | **M2-C** — Guaranteeing | N3 | 21 / 41 | ✅ **complete** — the lane runs against polkajam and every submission row is held to the fault bar (`m2-sim/tests/n3_*_sim_it.rs`, 36 tests) |
 | **M2-D** — Availability | N4 | 30 / 41 | ✅ **complete** — the lane runs; serve, assurance and inclusion rows all proven by injected faults (`n4_sim_it.rs`, `n4_inclusion_sim_it.rs`, 14 tests) |
-| **M2-E** — Audit & preimages | N5, N6 | 41 / 41 | ◑ **half** — N6 complete and passing (2026-11-20, `n6_sim_it.rs`, 9 tests). **N5's CE 144 announce lane built 2026-12-03**, receive-only and format-independent, every row posed against a stand-in (`n5_sim_it.rs`, 8 faults) **and run live 2026-12-03** (`n5-live-1`): every duty row hard-passed, the format row the only N5 failure. **CE 147's serve side added 2026-12-04** (`n5_ce147_sim_it.rs`, 4 faults) and run live: all three rows hard-pass in `ce147-root-2` — the node serves bundles to auditors, refuses one it never held, and the bytes it serves erasure-code to the root they were asked for, which took asking about a second, non-exporting package (§50). Still half, because the CE 147 request side, CE 145 and the receive side are unbuilt — two of the three for reasons §32 and §50 record. See below |
+| **M2-E** — Audit & preimages | N5, N6 | 41 / 41 | ◑ **half** — N6 complete and passing (2026-11-20, `n6_sim_it.rs`, 9 tests). **N5's CE 144 announce lane built 2026-12-03**, receive-only and format-independent, every row posed against a stand-in (`n5_sim_it.rs`, 8 faults) **and run live 2026-12-03** (`n5-live-1`): every duty row hard-passed, the format row the only N5 failure. **CE 147's serve side added 2026-12-04** (`n5_ce147_sim_it.rs`, 4 faults) and run live: all three rows hard-pass in `ce147-root-2` — the node serves bundles to auditors, refuses one it never held, and the bytes it serves erasure-code to the root they were asked for, which took asking about a second, non-exporting package (§50). **CE 145 added 2026-12-04** (8 more faults in `n5_sim_it.rs`): seven rows over the judgment the announcement promised, including a signature the harness verifies outright. Until that day the emulator *reset* every judgment the node published (§51). Still half, because the CE 147 request side and both receive sides are unbuilt — the CE 144 one blocked by §32, the CE 145 one by a scenario rather than a format. See below |
 | **M2-F** — Adversarial | N7 | + fault matrix | ◑ **as far as it goes** — six of DESIGN §11 N7's nine rows built; the other three are blocked, not unstarted (§34–40 of `findings.md`). See below |
 | **M2-G** — Rollout | — | ecosystem-gated | ⏳ not started — one node has ever been graded |
 
@@ -776,7 +776,10 @@ announces an intent to audit the block that made it so, and eight named faults e
 exactly the row they should -- silence, an announcement about a block that obliged nothing,
 the same intent twice, a broadcast reaching one auditor, the superseded shape, a declared
 core with nothing on it, a report declared twice, and a frame that decodes as neither
-revision. The superseded-shape run is asserted whole, against a node rather than a literal:
+revision. Eight more were added with CE 145 (2026-12-04), and the same stand-in now
+publishes the judgment its announcement promised: never judging, judging a report it did
+not owe, telling one peer, signing under the other verdict's context, declaring another
+validator, judging honest work invalid, a truncated frame and a length-prefixed batch. The superseded-shape run is asserted whole, against a node rather than a literal:
 every duty row passes and only the format row fails. Two rows turn out to be reachable
 *only* through the superseded shape -- a current initial announcement declares no cores, so
 there is nothing for them to read -- which DESIGN §11 N5 records as a property of the wire
@@ -823,6 +826,43 @@ twenty announcements and twenty judgments in `n5-live-1` -- and opened **no** CE
 at all, because every report it audits is one it guaranteed itself and it already holds the
 bundle. That row needs a report the NUT did not guarantee driven to availability, which no
 run shape produces today (§50).
+
+**CE 145 joined the lane on 2026-12-04, and it was not the gap it was recorded as.** Those
+twenty judgments were not merely ungraded: `m2-emu` had no CE 145 arm, so every one fell
+through to the stream refusal and was **reset**. A node concluding its audits correctly had
+the conclusions rejected by the harness, five times per report, every run (`findings.md`
+§51).
+
+The shape question that was expected to dominate the lane turned out not to arise. Read off
+`ce147-root-2`'s trace -- captured before any of this was built -- the node sends the
+**current** revision on CE 145 while sending the superseded one on CE 144, in the same run:
+twenty frames of 103 bytes, which is `Epoch ++ ValIdx ++ Validity ++ WRHash ++ Sig` exactly.
+`aa0e2b8` rewrote the announcement and left the judgment alone, and polkajam followed it in
+precisely that way. The prediction on record was the opposite, and one script over a trace
+already on disk overturned it before a line was written.
+
+Seven rows, six hard and one soft. They grade against what the **run** required an audit of
+rather than what the announcements declared, so §32's divergence cannot leak into them: a
+current-revision initial announcement declares no cores at all. The signature and the
+declared signer are deliberately two rows, because the signature covers the verdict and the
+report hash and nothing else -- verifying against the key a judgment *declares* would report
+a node that signed correctly and mislabelled itself as one that signed badly. Eight faults
+in `m2-sim` cost one row each, and the signer/signature independence is asserted in both
+directions. The epoch index is recorded and left ungraded: `:821` and `:749-751` compute it
+differently for a report from the epoch before, and a row cannot assert an ambiguous
+quantity.
+
+**And it is live.** `ce145-1` (2026-12-04, polkajam `1e11eedfc`, seed 1, index 5, 300 s, all
+eight lanes) grades 673 rows, of which 22 are CE 145's and **all 22 pass**: the node judged
+all four reports it was required to audit and no others, reached all five auditors with each,
+declared its own index, and every signature verified. A second run on the same pin and seed
+reports those seven rows identically -- while its N4 fetch rows and CE 147 serve row diverged
+from the first's, which is §4.1 and is why the second run was made at all.
+
+**CE 145's receive side is the lane's next reachable work.** `:800-806` has a node that
+receives a negative judgment fetch the report over CE 136, forward the judgment to its grid
+neighbours and publish its own. Unlike CE 144's receive side this is blocked by no format
+question -- only by a scenario the harness does not yet pose.
 
 §32 also carried two warnings for whenever the lane was picked up, and both have now been
 discharged. The redesign makes N5 *harder* rather than easier, because the current format
@@ -902,7 +942,7 @@ assertable for a fault delivered over CE 132. DESIGN §10 and §11 N2 record eac
 
 *Proven by deliberately faulty simulated clients* now **holds across every implemented
 lane**. The machinery — an in-process transport, a virtual clock and `m2-sim`, a node-shaped
-stand-in that can be broken in one named way at a time — carries 89 named faults and 27
+stand-in that can be broken in one named way at a time — carries 97 named faults and 27
 integration tests, one file per lane: each row is shown to pass against an honest simulated
 node and to *fail, present in the report*, against one that gets exactly that thing wrong.
 
@@ -1008,8 +1048,8 @@ Result: the node accepts every ticket the emulator offers. `invalid ticket signa
 |---|---|
 | Crates | 7 (`jamnp-s`, `m2-oracle-proto`, `m2-reference`, `m2-emu`, `m2-scenario`, `m2-runner`, `m2-sim`) |
 | Rust | 46.1k lines under `crates/*/src`, 52.8k with the integration tests |
-| `cargo test --workspace` | **715 passed / 0 failed** (plus the oracle tree's own) |
-| Lanes implemented | N0, N1, N2, N3, N4, N6, and N7 — six of N7's nine rows, the other three blocked rather than unstarted. N5's CE 144 announce lane is built, selectable and run live once (2026-12-03): duty rows pass, the format row fails against the node's superseded wire shape — see the ladder |
+| `cargo test --workspace` | **739 passed / 0 failed** (plus the oracle tree's own) |
+| Lanes implemented | N0, N1, N2, N3, N4, N6, and N7 — six of N7's nine rows, the other three blocked rather than unstarted. N5 grades three of the auditor's four protocols as of 2026-12-04: CE 144's announce duty, CE 147's serve duty and CE 145's judgment. Its one standing failure is the CE 144 format row, against the node's superseded wire shape — see the ladder |
 | Fault injection | 78 named `SimFault` variants, 25 integration tests across 17 files, one per lane |
 | `cargo fmt --all --check` | clean |
 | `cargo clippy --workspace --all-targets` | 5 warnings, all pre-existing |
@@ -1344,10 +1384,11 @@ narrowest, so what follows is a list of real gaps rather than of unstarted work.
 
 - **Protocols asserted:** UP 0, CE 128, CE 129, CE 131, CE 132, CE 133, CE 134, CE 135,
   CE 137–141, CE 142, CE 143, CE 146, CE 148, **CE 144 receive-side** as of 2026-12-03 and
-  **CE 147 serve-side** as of 2026-12-04. **Not asserted: CE 136, CE 145**, CE 144's send
-  side — the harness reads announcements but does not make them — and CE 147's request
-  side, which is unreachable rather than unwritten (`findings.md` §50). CE 136 has a codec
-  and no lane driving it.
+  **CE 147 serve-side** and **CE 145 receive-side** as of 2026-12-04. **Not asserted:
+  CE 136**, CE 144's and CE 145's send sides — the harness reads announcements and
+  judgments but makes neither — and CE 147's request side, which is unreachable rather
+  than unwritten (`findings.md` §50). CE 136 has a codec and no lane driving it; CE 145's
+  send side is what unlocks the negative-judgment rows (§51).
 - **Self-testing is built and used throughout.** M2-B's criterion is *transport and clock
   injectable, QUIC behaviour unchanged*, and all three pieces are built: `jamnp_s::transport`
   with a QUIC carrier and an in-process mock, `jamnp_s::clock` with the machine's clock and a
@@ -1359,7 +1400,7 @@ narrowest, so what follows is a list of real gaps rather than of unstarted work.
   N1 and N2 were the only lanes and they count 65 rows, of which 38 were then proven. That
   arithmetic no longer describes anything: four more lanes have landed, each with its own
   fault file. Rather than invent a new total, the current state is the per-lane files
-  themselves — `crates/m2-sim/tests/`, 19 of them, 27 tests, 89 named faults. The two
+  themselves — `crates/m2-sim/tests/`, 19 of them, 27 tests, 97 named faults. The two
   sections are kept for the method they describe and the ten rows they rule out of scope,
   not for their totals.
 - **Negative testing now exists in every implemented lane.** 85 named `SimFault` variants
@@ -1919,7 +1960,7 @@ have been failed for it.
 ./scripts/prepare-nut.sh
 
 # Harness checks.
-cargo test --workspace            # 715 passed / 0 failed
+cargo test --workspace            # 739 passed / 0 failed
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets
 

@@ -78,6 +78,14 @@ pub(crate) struct RealRunData {
     /// CE 144 audit announcements the NUT broadcast, by the peer that heard
     /// each.
     pub(crate) nut_announcements: m2_scenario::scenarios::n5::HeardAnnouncements,
+    /// CE 145 judgments the NUT published, by the peer that heard each.
+    pub(crate) nut_judgments: m2_scenario::scenarios::n5::HeardJudgments,
+    /// The NUT's Ed25519 public key, which the run generated and so knows.
+    ///
+    /// Carried so N5 can verify a judgment's signature outright instead of
+    /// comparing fields. It is the public half: nothing downstream of this
+    /// signs as the node.
+    pub(crate) nut_ed25519: [u8; 32],
     pub(crate) provocations: Arc<Mutex<Vec<m2_scenario::scenarios::n7::Provocation>>>,
     pub(crate) nut_alive_after: Arc<Mutex<Option<bool>>>,
     pub(crate) restart: Arc<Mutex<Option<m2_scenario::scenarios::n7::RestartFacts>>>,
@@ -315,12 +323,15 @@ fn build_n5_ctx(data: &RealRunData) -> m2_scenario::scenarios::n5::N5Ctx {
         .lock()
         .expect("the announcements")
         .clone();
+    let judgments = data.nut_judgments.lock().expect("the judgments").clone();
     m2_scenario::scenarios::n5::N5Ctx {
         heard,
         blocks,
         auditor_peers: data.emu_indices.iter().map(|&i| i as u16).collect(),
         nut_index: data.nut_index as u16,
         bundles: bundles_with_roots(data),
+        judgments,
+        nut_ed25519: Some(data.nut_ed25519),
     }
 }
 

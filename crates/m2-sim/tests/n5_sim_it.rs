@@ -1,4 +1,4 @@
-//! Can the N5 announce checks fail?
+//! Can the N5 auditor checks fail?
 //!
 //! N5 landed with unit coverage over hand-built byte strings and nothing
 //! else: every row had been shown to read a `SeenAnnouncement` correctly, and
@@ -24,6 +24,18 @@
 //! instead of hiding it. When `feat/tranche-redesign` lands and the current
 //! shape declares its cores again (`findings.md` §32, §48), those two rows
 //! become reachable without a format defect.
+//!
+//! **The judgments are graded from the same run**, because the same node
+//! owes both halves: `simple.md:792-794` makes a judgment the conclusion of
+//! an announcement, and a stand-in that announced in one test and judged in
+//! another could never be caught announcing an audit it never finished. It
+//! also costs nothing -- [`drive_to_availability`] is the expensive part of
+//! this file and neither protocol changes it.
+//!
+//! **Two CE 145 faults cost two rows each**, and the assertions say so. A
+//! frame that does not decode leaves no judgment behind it, so the report
+//! the node owed is unjudged as well as unreadable; that is the shape of the
+//! defect and not an imprecision in the faults.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -59,8 +71,17 @@ const AVAILABILITY_SLOTS: u32 = 24;
 const WALK_SLOTS: u32 = 12;
 
 fn san_of(index: usize) -> String {
+    san_for_key(&verification_key(index))
+}
+
+/// One validator's Ed25519 public key.
+fn public_of(index: usize) -> [u8; 32] {
+    verification_key(index).to_bytes()
+}
+
+fn verification_key(index: usize) -> VerificationKey {
     let secret = SecretKeyset::trivial(index as u32).ed25519;
-    san_for_key(&VerificationKey::from(&SigningKey::from(secret.to_bytes())))
+    VerificationKey::from(&SigningKey::from(secret.to_bytes()))
 }
 
 /// A block that made a work-report available, and what it obliges.
@@ -193,20 +214,30 @@ async fn grade(
 
     node.send_announcement(obliging.header_hash, &obliging.entropy, &obliging.required)
         .await;
+    // The conclusion of the audit the announcement just promised
+    // (`simple.md:792-794`), on the same connections.
+    node.send_judgment(&obliging.required).await;
     // Long enough for every stream to be accepted and read.
     clock::current().sleep(Duration::from_millis(2_000)).await;
 
     let heard = emu.nut_announcements();
+    let judged = emu.nut_judgments();
     let ctx = N5Ctx {
         heard: heard.lock().expect("the announcements").clone(),
         // The same mapping a real run makes, through the same function.
         blocks: m2_runner::real::auditable_blocks(&obliging.chain, NUT_INDEX),
         auditor_peers: EMU_INDICES.iter().map(|&i| i as u16).collect(),
         nut_index: NUT_INDEX as u16,
-        // This stand-in announces; it is not asked for a bundle. The CE 147
-        // rows therefore report themselves unexercised here, and
-        // `n5_ce147_sim_it.rs` is the test that poses them.
+        // This stand-in announces and judges; it is not asked for a
+        // bundle. The CE 147 rows therefore report themselves unexercised
+        // here, and `n5_ce147_sim_it.rs` is the test that poses them.
         bundles: Vec::new(),
+        judgments: judged.lock().expect("the judgments").clone(),
+        // The public half of the key the stand-in signs its judgments with,
+        // derived the same way `san_of` derives a certificate name, so the
+        // signature row is checking a real agreement between two
+        // derivations rather than a value handed to both sides.
+        nut_ed25519: Some(public_of(NUT_INDEX)),
     };
 
     let obs = emu.obs();
@@ -267,6 +298,21 @@ const DECLARED_DUTY_ROWS: [&str; 4] = [
     "n5_announced_to_every_auditor",
 ];
 
+/// Every CE 145 row, which an honest auditor owes in full.
+///
+/// Listed rather than checked one at a time because the interesting property
+/// is the whole set: a node that announces correctly and judges correctly
+/// should earn all six, and each fault below should cost exactly one of
+/// them.
+const JUDGMENT_ROWS: [&str; 6] = [
+    "n5_judged_a_required_report",
+    "n5_judged_a_report_it_owed",
+    "n5_judgment_reached_every_auditor",
+    "n5_judgment_signature_verifies",
+    "n5_judgment_declares_the_signer",
+    "n5_judgment_decodes",
+];
+
 #[tokio::test(start_paused = true)]
 async fn the_n5_announce_checks_catch_an_auditor_that_announces_wrongly() {
     clock::install(Arc::new(VirtualClock::starting_at(1_800_000_000_000)))
@@ -301,6 +347,21 @@ async fn the_n5_announce_checks_catch_an_auditor_that_announces_wrongly() {
             .any(|o| **o == Outcome::Fail(Severity::Soft)),
         "the cores row is unexercised against a shape that declares none: {:?}",
         outcomes_of(&honest, "n5_no_declared_cores_to_compare")
+    );
+    // The same auditor's other half. An announcement without a judgment is
+    // an audit that did not happen (`simple.md:792-794`), so an honest
+    // stand-in owes every one of these in the same run.
+    for row in JUDGMENT_ROWS {
+        assert!(
+            passed(&honest, row),
+            "the honest auditor must pass {row}; it reported {:?}",
+            outcomes_of(&honest, row)
+        );
+    }
+    assert!(
+        passed(&honest, "n5_judged_honest_work_valid"),
+        "and it judges the reference's own work valid: {:?}",
+        outcomes_of(&honest, "n5_judged_honest_work_valid")
     );
 
     for (fault, broken, port) in [
@@ -344,6 +405,46 @@ async fn the_n5_announce_checks_catch_an_auditor_that_announces_wrongly() {
             "n5_announcement_decodes",
             10_500,
         ),
+        (
+            SimFault::AuditNeverJudges,
+            "n5_judged_a_required_report",
+            10_700,
+        ),
+        (
+            SimFault::AuditJudgesAReportItDoesNotOwe,
+            "n5_judged_a_report_it_owed",
+            10_800,
+        ),
+        (
+            SimFault::AuditJudgesToOnePeer,
+            "n5_judgment_reached_every_auditor",
+            10_900,
+        ),
+        (
+            SimFault::AuditSignsJudgmentBadly,
+            "n5_judgment_signature_verifies",
+            11_000,
+        ),
+        (
+            SimFault::AuditJudgmentDeclaresAnotherValidator,
+            "n5_judgment_declares_the_signer",
+            11_100,
+        ),
+        (
+            SimFault::AuditJudgesHonestWorkInvalid,
+            "n5_judged_honest_work_valid",
+            11_200,
+        ),
+        (
+            SimFault::AuditJudgmentUnreadableBytes,
+            "n5_judgment_decodes",
+            11_300,
+        ),
+        (
+            SimFault::AuditJudgmentLengthPrefixed,
+            "n5_judgment_decodes",
+            11_400,
+        ),
     ] {
         let rows = grade(fault, &obliging, port).await;
         assert!(
@@ -352,6 +453,38 @@ async fn the_n5_announce_checks_catch_an_auditor_that_announces_wrongly() {
             outcomes_of(&rows, broken)
         );
     }
+
+    // The signer and the signature are two rows because the validator
+    // index is outside the signature, and this is the claim that proves it:
+    // a node that signs correctly and labels itself as its neighbour must
+    // fail exactly one of them. If verification ran against the key the
+    // judgment *declares*, both would fail and a reader could not tell a
+    // mislabelled judgment from a badly signed one.
+    let mislabelled = grade(
+        SimFault::AuditJudgmentDeclaresAnotherValidator,
+        &obliging,
+        11_500,
+    )
+    .await;
+    assert!(
+        failed(&mislabelled, "n5_judgment_declares_the_signer"),
+        "a judgment declaring another validator must fail the signer row: {:?}",
+        outcomes_of(&mislabelled, "n5_judgment_declares_the_signer")
+    );
+    assert!(
+        passed(&mislabelled, "n5_judgment_signature_verifies"),
+        "and must not disturb the signature row: {:?}",
+        outcomes_of(&mislabelled, "n5_judgment_signature_verifies")
+    );
+
+    // The converse separation. A judgment signed over the wrong verdict is
+    // correctly labelled, so only the signature row may move.
+    let misigned = grade(SimFault::AuditSignsJudgmentBadly, &obliging, 11_600).await;
+    assert!(
+        passed(&misigned, "n5_judgment_declares_the_signer"),
+        "a badly signed judgment still declares its signer: {:?}",
+        outcomes_of(&misigned, "n5_judgment_declares_the_signer")
+    );
 
     // The lane's whole argument, against a node rather than a byte string.
     //

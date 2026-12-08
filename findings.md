@@ -4830,3 +4830,147 @@ turns fall against the spoiled offers, and nothing about the node changed. It
 is the clearest demonstration yet of §4.1: **a single live run is not a
 verdict**, not even of one row — and the two ways a row can say nothing, a
 pass and an absence, are worth keeping apart when reading one.
+
+## 51. CE 145 was not merely ungraded — the harness reset every judgment the node published
+
+The N5 lane graded an auditor's announcements and its bundle service and said
+nothing at all about its judgments. That was recorded as a gap. It was worse
+than a gap.
+
+`m2-emu`'s stream dispatch had no CE 145 arm, so every CE 145 frame fell
+through to the default and was answered with `refuse` — both halves reset.
+A node doing the audit work correctly, concluding it correctly and publishing
+the result had the publication rejected by the harness, five times per report,
+every run.
+
+### What the node was actually sending
+
+Read off `ce147-root-2`'s trace, which was captured before any of this was
+built — the frames were recorded on arrival and discarded afterwards, so the
+evidence for the lane predates the lane:
+
+| | |
+|---|---|
+| CE 145 frames | 20 |
+| size | 103 bytes, every one |
+| peers | 4 to each of the five emulated validators |
+| distinct reports judged | 4 |
+
+103 bytes is `Epoch Index(4) ++ Validator Index(2) ++ Validity(1) ++
+Work-Report Hash(32) ++ Ed25519 Signature(64)` — `simple.md:821` exactly, one
+judgment per message, positive verdict.
+
+**This contradicts what the previous session predicted.** The expectation on
+record was that polkajam would diverge here as it diverges on CE 144, sending
+a judgment shaped `{signer: ValKey, vote: bool, report_hash, signature}` with
+the guarantee as a separate following message, and that the harness's
+spec-shaped decoder would fail on all twenty. It does not. `aa0e2b8` rewrote
+the audit announcement and left the judgment alone, and the node followed it
+in exactly that way: **superseded on CE 144, current on CE 145, in the same
+run, on the same connections.** The lane was designed around a mismatch that
+is not there.
+
+The parts that make the rows gradeable, all measured from the same trace:
+
+- Every one of the four judged report hashes is a report the node announced
+  an intent to audit over CE 144, and every announced report was judged.
+  Neither set has a member the other lacks.
+- The judgment follows its announcement by 3–6 ms, every time.
+- **All twenty signatures verify** as `jam_valid ++ H(report)` under the
+  node's Ed25519 key — the key the run itself generated, so this is a real
+  check and not a comparison of the node against itself.
+
+### The rows
+
+Seven, six hard and one soft. The duty rows grade against what the *run*
+required the node to audit, not against what its announcements declared: a
+current-revision initial-tranche announcement declares no cores at all
+(`simple.md:762-764`), so a judgment row reading `declared` would be grading
+CE 145 through whichever CE 144 shape happened to arrive, and §32's divergence
+would leak into rows that have nothing to do with it.
+
+The signature and the declared signer are deliberately **two** rows. The
+signature covers the verdict and the report hash and nothing else, so the
+epoch index and the validator index ride outside it. Verifying against the key
+the judgment *declares* would collapse the two: a node that signed correctly
+and labelled itself as its neighbour would be reported as one that signed
+badly. So verification runs against the NUT's own key — who sent it is a fact
+of the connection — and the declared index is graded beside it.
+`n5_sim_it.rs` pins that separation in both directions.
+
+The soft row is `n5_judged_honest_work_valid`. Every report the node audits in
+these runs came from a package the reference engine executed successfully, so
+a negative judgment means the node and the reference disagree about the same
+work. That is not a protocol defect and the harness is not the arbiter of it
+— but it is otherwise invisible, because a negative judgment is as
+well-formed, as well-signed and as well-broadcast as a positive one, and every
+other row in the lane passes on it.
+
+### The rows are live, and every one passes
+
+`ce145-1` (2026-12-04, polkajam `1e11eedfc`, seed 1, index 5, 300 s, all eight
+lanes): 673 rows, 465 hard passes, 41 soft passes, 7 hard findings. Twenty-two
+of those rows are CE 145's, and all twenty-two pass.
+
+| row | subjects | outcome |
+|---|---|---|
+| `n5_judged_a_required_report` | 4 | HARD PASS |
+| `n5_judged_a_report_it_owed` | 4 | HARD PASS |
+| `n5_judgment_reached_every_auditor` | 4 | HARD PASS |
+| `n5_judgment_signature_verifies` | 4 | HARD PASS |
+| `n5_judgment_declares_the_signer` | 1 | HARD PASS |
+| `n5_judgment_decodes` | 1 | HARD PASS |
+| `n5_judged_honest_work_valid` | 4 | SOFT PASS |
+
+The run's trace reproduces the shape exactly: twenty CE 145 frames, 103 bytes
+each, four to each of the five emulated validators. So does a second run on
+the same pin and seed, `ce145-2`, which reports **the same seven rows with the
+same counts and the same outcomes**.
+
+That second run is worth keeping for the opposite reason. Its *other* rows
+diverged sharply from the first's — the N4 CE 137/138/139/140 fetch rows and
+`n5_served_the_bundle_to_an_auditor` all failed there and all passed in
+`ce145-1`, on the same pin, the same seed and the same binary. The harness
+asked more fetch questions in the second run (four CE 137 requests against
+two) and the node answered proportionally fewer. §4.1 again: a single live run
+is not a verdict. The judgment rows happen to be the stable part, and knowing
+*which* rows are stable is only possible by running twice.
+
+The one thing `ce145-1` says that `ce147-root-2` could not is that the
+judgments are now **read** rather than reset — the twenty frames that used to
+die at `refuse` now carry twenty-two graded rows.
+
+### What is still not graded, and why
+
+- **The epoch index.** Declared, unsigned, and left alone. `:821` says the
+  epoch the judging validator belongs to; `:749-751` makes the auditors of a
+  block *"the prior validator set"*. For a judgment published now about a
+  report from the epoch before, those give two defensible answers and neither
+  document settles which. A row cannot assert a quantity whose definition is
+  ambiguous. The field is recorded, so the day it is settled the row is a
+  comparison and not a rebuild.
+- **The negative judgment's guarantees.** `:807` requires them inside a
+  negative judgment and bounds them at three. Nothing in these runs provokes
+  one — the packages are honest and the harness publishes no CE 145 of its
+  own — so the bound has no subject. The codec carries it; the lane does not
+  pretend to grade it.
+- **The receive side.** `:800-806` has a node that *receives* a negative
+  judgment fetch the report over CE 136, forward the judgment to its grid
+  neighbours and publish its own. Unlike §32's CE 144 receive side this is not
+  blocked by a format question: it needs the harness to publish a credible
+  negative judgment about a report the node is responsible for, which is a
+  scenario rather than a decode. It is the obvious next thing N5 can reach.
+
+### The lesson, and it is the same one as §50
+
+The gap was recorded as "CE 145 is ungraded, 20 judgments per run go
+unexamined". That reading was half right and it hid the more serious half:
+the harness was not failing to look at those judgments, it was rejecting them.
+The difference matters because a node author reading the lane would have seen
+silence about CE 145 and concluded the harness did not care, when what the
+harness was actually doing was resetting their correct work.
+
+And as in §50, the expensive premise turned out to be checkable for free. The
+whole shape question — which revision, which fields, which signature context
+— was answerable from a trace already on disk, before a line was written. It
+cost one script and overturned the plan.

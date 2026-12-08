@@ -229,11 +229,12 @@ file rather than from you. This is how `findings.md` §39 was found.
   failure (§1 above).
 - **There is no capability handshake**, so the report cannot tell *not attempted*
   from *not exercised*.
-- **N5 grades two of its four protocols.** CE 144's announce duty and CE 147's
-  serve duty are graded; CE 145's judgments arrive and are not read, and CE
-  147's request side cannot be reached at all, because a node that guarantees
-  every report it audits never needs to ask anyone for a bundle
-  (`findings.md` §50). Disputes are not built.
+- **N5 grades three of its four protocols.** CE 144's announce duty, CE 147's
+  serve duty and CE 145's judgment are graded. CE 147's request side cannot be
+  reached at all, because a node that guarantees every report it audits never
+  needs to ask anyone for a bundle (`findings.md` §50). CE 145's receive side —
+  what a node owes on *seeing* a negative judgment — is unwritten but reachable
+  (§51). Disputes are not built.
 - **Three of N7's nine rows are blocked** on things the reference engine cannot
   do — author a fork, follow a validator-set change (`findings.md` §38, §40).
 
