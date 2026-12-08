@@ -233,6 +233,20 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
         let nut_blocks = emu.nut_blocks();
         let deliveries = emu.deliveries();
         let shared = emu.shared(Arc::clone(&ref_chain));
+        // N5's receive side: the harness tells the node one of its own
+        // reports is invalid, and grades what it does about it
+        // (`simple.md:800-806`). Behind the lane flag because no conforming
+        // peer does this, and a run that did not ask for N5 has not
+        // consented to whatever the node does in response.
+        //
+        // **Before the first connection, not with the other plans below.**
+        // Each connection's probe reads this once, when it is spawned, so a
+        // run that turned it on after the dials would publish nothing and
+        // the receive-side rows would report themselves unexercised against
+        // a node that would have passed.
+        if cli.lanes.needs_negative_judgment() {
+            emu.publish_negative_judgments(cli.observe_secs);
+        }
         let _accept = emu.accept_loop(ref_chain.clone());
         // Drive the preferred-initiator connectivity: emulated validators that
         // are the preferred initiator dial the NUT now; the rest wait the 5 s
@@ -518,6 +532,8 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
             nut_announced_preimages: Arc::clone(&shared.nut_announced_preimages),
             nut_announcements: Arc::clone(&shared.nut_announcements),
             nut_judgments: Arc::clone(&shared.nut_judgments),
+            nut_reports_asked: Arc::clone(&shared.nut_reports_asked),
+            published_judgments: Arc::clone(&shared.published_judgments),
             nut_ed25519: nut_key,
             provocations: Arc::clone(&shared.provocations),
             nut_alive_after: Arc::clone(&shared.nut_alive_after),

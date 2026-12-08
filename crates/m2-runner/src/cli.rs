@@ -152,6 +152,17 @@ impl LaneSet {
         self.n4
     }
 
+    /// Whether the run publishes a negative judgment of its own
+    /// (`simple.md:800-806`).
+    ///
+    /// N5 only, and behind its own flag for the same reason the
+    /// provocations are: telling a node its own honest work is invalid is
+    /// something no conforming peer does, and a run grading N3's guaranteeing
+    /// has not asked for whatever the node does about it.
+    pub fn needs_negative_judgment(&self) -> bool {
+        self.n5
+    }
+
     /// Whether the run introduces a preimage as a non-validator.
     ///
     /// N6 needs a package too, and not for the usual reason: its preimage

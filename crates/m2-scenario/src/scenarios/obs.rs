@@ -205,3 +205,30 @@ pub const SERVED_BUNDLE: u8 = 72;
 /// (`findings.md` §51), so a frame that will not decode here is malformed
 /// rather than merely of another revision.
 pub const NUT_SENT_BAD_145: u8 = 73;
+
+/// The harness published a negative judgment to the NUT over CE 145.
+///
+/// The harness's own act, not the node's, and recorded for the same reason
+/// [`EMU_SENT_135`] is: a receive-side row that cannot tell "the node
+/// ignored what we sent" from "we never sent it" grades the harness and
+/// reports the node (`findings.md` §52).
+pub const EMU_SENT_145: u8 = 74;
+
+/// The NUT opened CE 136 asking for a work-report.
+///
+/// `simple.md:491-496` makes this the first thing an auditor does with a
+/// negative judgment naming a report it does not hold, and makes the
+/// publisher of that judgment the peer to ask -- so the code carries the
+/// peer, and the row reads which connection it arrived on.
+pub const NUT_SENT_136: u8 = 75;
+
+/// The NUT sent a CE 136 frame that would not decode as a report request.
+pub const NUT_SENT_BAD_136: u8 = 76;
+
+/// The NUT would not take a CE 145 frame the harness published.
+///
+/// The receive side's mirror of [`NUT_SENT_BAD_145`], and the code that
+/// keeps `simple.md:800-806`'s duty rows honest: without it they report a
+/// node that refused the judgment exactly as they report one that read it
+/// and did nothing (`findings.md` §53).
+pub const NUT_REFUSED_145: u8 = 77;

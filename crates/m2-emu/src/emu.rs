@@ -21,8 +21,8 @@ use jamnp_s::{
     codec::up0::{Announcement, Final, Handshake},
     endpoint::{EndpointConfig, EndpointError},
     framing::{
-        frame, frame_message, FrameReader, CE128, CE129, CE131, CE132, CE134, CE135, CE141, CE142,
-        CE144, CE145, UP,
+        frame, frame_message, FrameReader, CE128, CE129, CE131, CE132, CE134, CE135, CE136, CE141,
+        CE142, CE144, CE145, UP,
     },
     trace::{mono_ts, wall_ts, Direction as TraceDir, Trace, TraceRecord},
     transport::{
@@ -166,6 +166,13 @@ pub struct Emulator {
     nut_announced_preimages: m2_scenario::scenarios::n6::HeardAnnouncements,
     nut_announcements: m2_scenario::scenarios::n5::HeardAnnouncements,
     nut_judgments: m2_scenario::scenarios::n5::HeardJudgments,
+    nut_reports_asked: m2_scenario::scenarios::n5::ReportsAsked,
+    published_judgments: Arc<Mutex<Vec<m2_scenario::scenarios::n5::PublishedJudgment>>>,
+    claimed_held_judgment: Arc<Mutex<bool>>,
+    claimed_unknown_judgment: Arc<Mutex<bool>>,
+    /// Seconds the forwarding probe waits for the node to judge something,
+    /// or `None` in a run that publishes no negative judgment at all.
+    judgment_probe_secs: Arc<Mutex<Option<u64>>>,
     sync_probe_pending: Arc<AtomicBool>,
     /// Highest finalized slot the NUT has advertised over UP 0; see
     /// [`EmuShared::nut_final_slot`].
@@ -337,6 +344,17 @@ pub struct EmuShared {
     /// Recorded per peer for the same reason announcements are:
     /// `simple.md:795-799` asks for a broadcast.
     pub nut_judgments: m2_scenario::scenarios::n5::HeardJudgments,
+    /// CE 136 work-report requests the NUT opened, by the peer each
+    /// reached. `simple.md:495-496` makes *which* peer the point.
+    pub nut_reports_asked: m2_scenario::scenarios::n5::ReportsAsked,
+    /// Negative judgments the harness published, for N5's receive side.
+    pub published_judgments: Arc<Mutex<Vec<m2_scenario::scenarios::n5::PublishedJudgment>>>,
+    /// Claims for the run's two negative-judgment probes, each given back
+    /// if its stream never opened.
+    pub claimed_held_judgment: Arc<Mutex<bool>>,
+    pub claimed_unknown_judgment: Arc<Mutex<bool>>,
+    /// Seconds the forwarding probe waits, or `None` to publish nothing.
+    pub judgment_probe_secs: Arc<Mutex<Option<u64>>>,
     /// Cleared by whichever connection runs the sync probes, so they run once
     /// per run rather than once per peer.
     pub sync_probe_pending: Arc<AtomicBool>,
@@ -571,6 +589,11 @@ impl Emulator {
             nut_announced_preimages: Arc::new(Mutex::new(Vec::new())),
             nut_announcements: Arc::new(Mutex::new(Vec::new())),
             nut_judgments: Arc::new(Mutex::new(Vec::new())),
+            nut_reports_asked: Arc::new(Mutex::new(Vec::new())),
+            published_judgments: Arc::new(Mutex::new(Vec::new())),
+            claimed_held_judgment: Arc::new(Mutex::new(false)),
+            claimed_unknown_judgment: Arc::new(Mutex::new(false)),
+            judgment_probe_secs: Arc::new(Mutex::new(None)),
             sync_probe_pending: Arc::new(AtomicBool::new(true)),
             nut_final_slot: Arc::new(AtomicU32::new(NO_ADVERTISED_FINAL)),
             announce: broadcast::Sender::new(ANNOUNCE_BUFFER),
@@ -741,6 +764,27 @@ impl Emulator {
         Arc::clone(&self.nut_judgments)
     }
 
+    /// CE 136 work-report requests the NUT opened.
+    pub fn nut_reports_asked(&self) -> m2_scenario::scenarios::n5::ReportsAsked {
+        Arc::clone(&self.nut_reports_asked)
+    }
+
+    /// Negative judgments the harness published to the NUT.
+    pub fn published_judgments(
+        &self,
+    ) -> Arc<Mutex<Vec<m2_scenario::scenarios::n5::PublishedJudgment>>> {
+        Arc::clone(&self.published_judgments)
+    }
+
+    /// Let the run publish a negative judgment, waiting at most `secs` for
+    /// the node to give the forwarding probe a subject.
+    ///
+    /// Off unless called: telling a node its own honest work is invalid is
+    /// not something a run that did not ask for N5 has consented to.
+    pub fn publish_negative_judgments(&self, secs: u64) {
+        *lock(&self.judgment_probe_secs) = Some(secs);
+    }
+
     /// Connections that ended during the run, with the reason each gave.
     ///
     /// Read as a snapshot when the observation window closes, not at report
@@ -803,6 +847,11 @@ impl Emulator {
             nut_announced_preimages: Arc::clone(&self.nut_announced_preimages),
             nut_announcements: Arc::clone(&self.nut_announcements),
             nut_judgments: Arc::clone(&self.nut_judgments),
+            nut_reports_asked: Arc::clone(&self.nut_reports_asked),
+            published_judgments: Arc::clone(&self.published_judgments),
+            claimed_held_judgment: Arc::clone(&self.claimed_held_judgment),
+            claimed_unknown_judgment: Arc::clone(&self.claimed_unknown_judgment),
+            judgment_probe_secs: Arc::clone(&self.judgment_probe_secs),
             sync_probe_pending: Arc::clone(&self.sync_probe_pending),
             nut_final_slot: Arc::clone(&self.nut_final_slot),
             // Every validator but one is emulated, so the node under test
@@ -1031,6 +1080,7 @@ pub async fn dial_nut(
     // node never saw a CE 135 and the inclusion row failed with no trace of
     // why, in half the runs.
     start_report_distribution(&connection, peer, &shared);
+    start_judgment_probes(&connection, peer, &shared);
     start_share_to_nut(&connection, peer, &shared);
     // And availability, which was missing here for the same reason and with
     // the same effect: the N0 preferred-initiator rule means the NUT dials
@@ -1109,6 +1159,7 @@ async fn endpoint_task(
         // whole ticket plan.
         start_ticket_delivery(&connection, peer_index, &shared);
         start_report_distribution(&connection, peer_index, &shared);
+        start_judgment_probes(&connection, peer_index, &shared);
         start_share_to_nut(&connection, peer_index, &shared);
         start_availability(&connection, peer_index, &shared);
         start_sync_probe(&connection, peer_index, &shared);
@@ -1333,6 +1384,35 @@ fn start_report_distribution(connection: &Conn, peer: u16, shared: &EmuShared) {
             Arc::clone(&shared.obs),
             Arc::clone(&shared.distributed),
             peer,
+        )
+        .await;
+    });
+}
+
+/// Spawn N5's negative-judgment probes on this connection.
+///
+/// Spawned per connection and claimed once per run, so a re-dial after the
+/// node closed one takes over rather than publishing a second copy -- and so
+/// a connection that dies before its stream opens gives the claim back
+/// instead of spending the run's one probe (`findings.md` §52).
+fn start_judgment_probes(connection: &Conn, peer: u16, shared: &EmuShared) {
+    let connection = connection.clone();
+    let shared = shared.clone();
+    tokio::spawn(async move {
+        let Some(secs) = *lock(&shared.judgment_probe_secs) else {
+            return;
+        };
+        crate::judgment_io::drive_judgment_probes(
+            &connection,
+            peer,
+            &shared.nut_judgments,
+            &shared.reports_seen,
+            &shared.claimed_held_judgment,
+            &shared.claimed_unknown_judgment,
+            &shared.published_judgments,
+            secs,
+            &shared.trace,
+            &shared.obs,
         )
         .await;
     });
@@ -1603,6 +1683,20 @@ async fn handle_stream(
         // Recorded per peer, because `:795-799` asks for a broadcast and a
         // row counting judgments without their recipients could not tell a
         // broadcast from one neighbour told five times.
+        // An auditor asking for a work-report it was told was invalid
+        // (`simple.md:487-504`). Recorded, not refused, and recorded with
+        // the peer: `:495-496` says to ask the validator that published the
+        // negative judgment first, so which connection it arrived on is the
+        // half of the row that is not merely "it asked".
+        CE136 => {
+            crate::judgment_io::handle_inbound_report_request(
+                &content,
+                peer_index,
+                wall_ts(),
+                obs,
+                &shared.nut_reports_asked,
+            );
+        }
         CE145 => {
             crate::judgment_io::handle_inbound_judgment(
                 &content,

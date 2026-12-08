@@ -29,6 +29,7 @@ pub mod audit;
 pub mod availability;
 pub mod chain;
 pub mod import;
+pub mod judgment;
 pub mod oracle;
 pub mod reports;
 pub mod state;

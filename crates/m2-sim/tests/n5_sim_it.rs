@@ -61,6 +61,13 @@ const CORE: u16 = 0;
 /// How many slots the assurance loop is given to carry one report over the
 /// availability threshold. Generous; it takes a handful.
 const AVAILABILITY_SLOTS: u32 = 24;
+/// How long the forwarding probe waits for the stand-in to judge something.
+///
+/// Generous against the virtual clock, which costs nothing: the probe polls
+/// once a second and the judgments are already in by the time it first
+/// looks.
+const PROBE_BUDGET_SECS: u64 = 60;
+
 /// Slots authored before anything is guaranteed.
 ///
 /// A fresh chain starts at genesis whatever the clock says, and the engine
@@ -200,6 +207,11 @@ async fn grade(
     )
     .await
     .expect("the emulated validators bind");
+    // Set before any connection comes up: the probe task reads it once, at
+    // the start of the connection it rides on, so a run that turned this on
+    // afterwards would publish nothing and the receive-side rows would
+    // report themselves unexercised against a node that would have passed.
+    emu.publish_negative_judgments(PROBE_BUDGET_SECS);
     let accepting = emu.accept_loop(Arc::clone(&obliging.chain));
 
     // An announcement is a broadcast to the other auditors, so the node
@@ -217,11 +229,15 @@ async fn grade(
     // The conclusion of the audit the announcement just promised
     // (`simple.md:792-794`), on the same connections.
     node.send_judgment(&obliging.required).await;
-    // Long enough for every stream to be accepted and read.
-    clock::current().sleep(Duration::from_millis(2_000)).await;
+    // Long enough for every stream to be accepted and read, for the
+    // forwarding probe to notice the judgments and publish, and for what the
+    // node does about it to come back.
+    clock::current().sleep(Duration::from_millis(8_000)).await;
 
     let heard = emu.nut_announcements();
     let judged = emu.nut_judgments();
+    let published = emu.published_judgments();
+    let asked = emu.nut_reports_asked();
     let ctx = N5Ctx {
         heard: heard.lock().expect("the announcements").clone(),
         // The same mapping a real run makes, through the same function.
@@ -233,6 +249,8 @@ async fn grade(
         // here, and `n5_ce147_sim_it.rs` is the test that poses them.
         bundles: Vec::new(),
         judgments: judged.lock().expect("the judgments").clone(),
+        published: published.lock().expect("the published").clone(),
+        reports_asked: asked.lock().expect("the requests").clone(),
         // The public half of the key the stand-in signs its judgments with,
         // derived the same way `san_of` derives a certificate name, so the
         // signature row is checking a real agreement between two
@@ -304,6 +322,14 @@ const DECLARED_DUTY_ROWS: [&str; 4] = [
 /// is the whole set: a node that announces correctly and judges correctly
 /// should earn all six, and each fault below should cost exactly one of
 /// them.
+/// The receive side: what `simple.md:800-806` asks of a node *told* that a
+/// report is invalid.
+const RECEIVE_ROWS: [&str; 3] = [
+    "n5_accepted_the_negative_judgment",
+    "n5_forwarded_the_negative_judgment",
+    "n5_asked_for_the_judged_report",
+];
+
 const JUDGMENT_ROWS: [&str; 6] = [
     "n5_judged_a_required_report",
     "n5_judged_a_report_it_owed",
@@ -363,6 +389,22 @@ async fn the_n5_announce_checks_catch_an_auditor_that_announces_wrongly() {
         "and it judges the reference's own work valid: {:?}",
         outcomes_of(&honest, "n5_judged_honest_work_valid")
     );
+    // The receive side. Both rows must be *present* here, which is the part
+    // worth asserting separately: they depend on the harness having
+    // published a negative judgment at all, and a probe that never fired
+    // would leave them reporting themselves unexercised -- which reads like
+    // a pass in a list of greens and is not one.
+    for row in RECEIVE_ROWS {
+        assert!(
+            !outcomes_of(&honest, row).is_empty(),
+            "{row} must be exercised: the harness publishes a negative judgment for it"
+        );
+        assert!(
+            passed(&honest, row),
+            "the honest auditor must pass {row}; it reported {:?}",
+            outcomes_of(&honest, row)
+        );
+    }
 
     for (fault, broken, port) in [
         (
@@ -444,6 +486,31 @@ async fn the_n5_announce_checks_catch_an_auditor_that_announces_wrongly() {
             SimFault::AuditJudgmentLengthPrefixed,
             "n5_judgment_decodes",
             11_400,
+        ),
+        (
+            SimFault::AuditRefusesANegativeJudgment,
+            "n5_accepted_the_negative_judgment",
+            11_650,
+        ),
+        (
+            SimFault::AuditDoesNotForwardANegativeJudgment,
+            "n5_forwarded_the_negative_judgment",
+            11_700,
+        ),
+        (
+            SimFault::AuditEchoesANegativeJudgmentBack,
+            "n5_forwarded_the_negative_judgment",
+            11_800,
+        ),
+        (
+            SimFault::AuditDoesNotAskForAJudgedReport,
+            "n5_asked_for_the_judged_report",
+            11_900,
+        ),
+        (
+            SimFault::AuditAsksTheWrongPeerForAJudgedReport,
+            "n5_asked_for_the_judged_report",
+            12_000,
         ),
     ] {
         let rows = grade(fault, &obliging, port).await;
