@@ -5371,15 +5371,39 @@ authored after the distribution, inside the rotation that signed it, with the
 core free -- and slot 10178539 met all three. The node logged nothing at all
 about the report: no `Invalid guarantee`, no rejection, no acknowledgement.
 
-**One run is not a verdict, and this is deliberately not filed as a node
-defect yet.** The node's own blocks carried *no* guarantees in this window
-either, its own four reports included, which is consistent with the reference
-authoring five slots in six and picking them up first. So the row may be
-seeing a scheduling fact rather than a refusal. What would settle it: a run
-where a NUT block carries one of the node's own guarantees and still not the
-harness's, or a node log line naming the report. Either is a measurement
-nobody has been able to take until today, which is the thing this section is
-actually about.
+**One run was not a verdict, and the second one answered it: the node does
+include a report distributed to it.** `ce135-incl-1`, the same day, same
+seed, same preset, over a 600 s window instead of 300 s:
+`n3_ce135_report_included` **hard-passes**.
+
+The two runs are the same shape, which is what makes the pair readable. In
+both, the first attempt failed on a dead connection, the plan came back
+recomposed, and the frame went out 2-3 ms into its slot. In both, the node's
+next block was exactly four slots later -- the only opportunity the gate
+allows, since `rotation_period` is 4 and a guarantee may not outlive its
+rotation:
+
+| run | distributed | NUT's next block | carried it |
+|---|---|---|---|
+| `ce147-req-1` | slot 10178535, +2 ms | 10178539 | no |
+| `ce135-incl-1` | slot 10179663, +3 ms | 10179667 | **yes** |
+
+So the capability is there and the harness's timing is not the problem. What
+`ce147-req-1` caught was a **miss**, not a refusal, and the sample is one in
+two.
+
+**That is as far as two runs go, and this section stops there.** A row that
+fails once in two runs on a four-slot deadline is the shape of a race, but
+"the shape of a race" is a hypothesis, not a finding: separating "sometimes
+misses the deadline" from "missed once for a reason neither run exposed"
+needs repetition this project has not spent yet, and the node logs nothing
+about the report in either run to narrow it. The honest state is that the row
+works, grades a real node, and has one unexplained failure on record.
+
+What is settled, and was the point: `(135, 'rx')` is no longer 0, and the row
+is no longer reporting `not_exercised` into a list of greens. It passes when
+the node does the right thing, which is the only way a failure from it will
+ever mean anything.
 
 ### What it unblocks
 

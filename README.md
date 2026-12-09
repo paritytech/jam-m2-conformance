@@ -133,14 +133,13 @@ None of them is the harness's:
 | `n5_forwarded_the_negative_judgment` | the node never read the judgment, so it could not forward it. The row says so in its own message and still fails, because a consequence of a defect is not a pass (§53) |
 | `n5_asked_for_the_judged_report` | the same, one duty along: told a report the harness guaranteed and withheld was invalid, the node opened no CE 136 for it — having closed the connection over the judgment first. **Hard since 2026-12-09** (§55); the message names the refusal |
 | `n2_proxy_duty_forwarded` | `findings.md` §45, §47 — the node closes the whole connection on a bad ticket rather than resetting the stream, so the honest deliveries queued behind the fault on that connection are lost. **Intermittent**: it fires only where a close happened to land in front of a delivery |
-| `n3_ce135_report_included` | **new, and the first time this row has ever been exercised.** The harness had never managed to distribute a report (§54): the distributor took its once-per-run claim at plan time and lost it with the connection. With that fixed, the report went out in slot 10178535, the node authored a block four slots later with the core free, and carried no guarantee at all. **Not yet filed as a node defect** — the node's own blocks carried no guarantees in this window either, so the row may be seeing a scheduling fact; §54 says what would settle it |
+| `n3_ce135_report_included` | **the first time this row has ever been exercised**, and it has since passed. The harness had never managed to distribute a report (§54): the distributor took its once-per-run claim at plan time and lost it with the connection. With that fixed the report went out, and the node did not carry it here — but `ce135-incl-1`, a 600 s run on the same seed the same day, **hard-passes** the row on an identical four-slot deadline. **Not a node defect**: one miss in two runs, cause unestablished, and the node logs nothing about the report in either (§54) |
 
-Eleven of the thirteen failures are standing node-side divergences with a `findings.md`
+Twelve of the thirteen failures are standing node-side divergences with a `findings.md`
 section each, or consequences of one that say so in their own messages. The thirteenth,
-`n3_ce135_report_included`, is a measurement nobody has been able to take before today and
-is written up as an open question rather than a verdict. Two rows here are **intermittent** —
-which is the distinction that matters when reading a single report: a row that does not
-appear is not a row that passed.
+`n3_ce135_report_included`, is a row that had never graded anybody before this run and
+passes in the next one. Two rows here are **intermittent** — which is the distinction that
+matters when reading a single report: a row that does not appear is not a row that passed.
 
 **CE 145's send side passes every row; its receive side fails every row, and for one
 reason.** The node judged all four reports it was required to audit and no others, reached
@@ -442,7 +441,8 @@ of availability does. CE 135 is proven at both ends:
 that distributes wrongly, and `m2-sim/tests/n3_ce135_inclusion_sim_it.rs`
 drives one through a node that drops a report distributed to it. The
 inclusion row had never fired against a *real* node until 2026-12-09, for a
-harness reason and not a node one (§54).
+harness reason and not a node one; it has since both failed and passed
+against polkajam (§54).
 
 CE 134 receive is proven too, by `m2-sim/tests/n3_ce134_sim_it.rs`: the
 simulated node now refines a bundle it is sent and answers with the
