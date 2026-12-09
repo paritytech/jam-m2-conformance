@@ -30,10 +30,10 @@ so the two never mix (§51).
 
 CE 145's **receive** side was added on 2026-12-08: the harness publishes negative judgments
 of its own and grades what the node does about them. **The first run with them found that
-polkajam cannot receive a negative judgment at all**: it caps a CE 145 message at 103 bytes,
-the size of a *positive* judgment, and closes the connection over anything larger — which
-every negative judgment is, because the guarantee rides inside the validity discriminator
-(§53). One row grades the frame itself, so the duty rows report a refusal as a refusal
+polkajam cannot receive a negative judgment at all**: it reads CE 145 as two messages,
+with the guarantee following the judgment rather than carried inside `Validity`, and closes
+the connection over the spec's one-message form. The two framings are byte-identical for a
+*positive* judgment and diverge for every negative one (§53). One row grades the frame itself, so the duty rows report a refusal as a refusal
 rather than as unimplemented duties.
 
 All three of `simple.md:800-806`'s duties are graded since 2026-12-09, together with CE 147's
@@ -128,7 +128,7 @@ None of them is the harness's:
 | `n2_unknown_epoch_reset_observed` | a node defect: a ticket for an epoch past the node's horizon is rejected, but by closing the connection rather than resetting the stream (`findings.md` §3, §45) |
 | `n3_ce146_oversized_refused` | `findings.md` §4 — the node applies the work-package size cap on CE 133 and not on CE 146. polkajam confirmed this a bug 2026-11-25: it should reject oversized packages on both |
 | `n5_announcement_is_current_format` | the node announces in polkajam's superseded CE 144 wire shape (`findings.md` §32). The lane keeps this to one row on purpose, so the announce duties it grades stay readable |
-| `n5_accepted_the_negative_judgment` ×2 | `findings.md` §53 — the node caps a CE 145 message at 103 bytes, the size of a *positive* judgment, and closes the connection over anything larger. Every negative judgment is larger, because `Validity = 0 ++ Guarantee` puts the guarantee inside the discriminator: 108 bytes bare, 306 carrying the three guarantees `:807` asks for. Both are refused with those numbers named. This is the defect; the forwarding row below is its consequence |
+| `n5_accepted_the_negative_judgment` ×2 | `findings.md` §53 — the node reads CE 145 as **two** messages, taking the guarantee as a second one, where `:793-794` puts it inside `Validity` in the first. So the spec's negative judgment — 108 bytes bare, 306 carrying the three guarantees `:807` asks for — overruns the 103-byte judgment struct and the connection is closed over it. Positive judgments are byte-identical under both readings, which is why the send side grades clean. This is the defect; the rows below are its consequence |
 | `n4_ce141_invalid_assurance_cost_a_block` ×3 | `findings.md` §22 — a peer sending one signature-valid assurance claiming an unengaged core costs the node a slot it owned. **Intermittent**: it grades a slot the node actually lost, and a run containing no such slot does not emit the row at all. It fired three times here, twice in `ce145-recv-2` and not at all in `ce145-recv-3` |
 | `n5_forwarded_the_negative_judgment` | the node never read the judgment, so it could not forward it. The row says so in its own message and still fails, because a consequence of a defect is not a pass (§53) |
 | `n5_asked_for_the_judged_report` | the same, one duty along: told a report the harness guaranteed and withheld was invalid, the node opened no CE 136 for it — having closed the connection over the judgment first. **Hard since 2026-12-09** (§55); the message names the refusal |
@@ -149,7 +149,7 @@ for it — identically across `ce145-1`, `ce145-2`, `ce145-recv-1`, `-2` and `-3
 run-to-run variance that moved other lanes' rows around it.
 
 It cannot be told anything on the same protocol. Both negative judgments the harness
-published were refused on a 103-byte cap and the connection closed over each (§53), so the
+published were refused as oversized and the connection closed over each (§53), so the
 forwarding and CE 136 rows report consequences rather than duties, and say so. **The order
 these are read in matters**: `n5_accepted_the_negative_judgment` is the defect, and the two
 duty rows are what follows from it.
@@ -158,8 +158,8 @@ The two rows past them — `n5_asked_a_guarantor_for_the_bundle` and
 `n5_published_its_own_judgment` — report themselves **not exercised**, which is the design
 working rather than a gap. Both are gated on the harness having served the node the report
 it asked for, and the node never asked, so it owes neither a bundle request nor an audit.
-A row that failed it for that would be reporting one 103-byte cap a fourth time under a
-fourth name.
+A row that failed it for that would be reporting one framing disagreement a fourth time
+under a fourth name.
 
 **The 128 soft findings are mostly one thing.** 61 are
 `n4_ce141_inclusion_not_exercised` — a control the run did not reach, which
@@ -255,8 +255,8 @@ a ceiling rather than a baseline -- `ce147-req-1`, with two more checks in it, c
   **withheld**, which it should ask that peer for over CE 136, then ask a guarantor for the
   bundle of over CE 147, then audit and publish its own judgment about — all three of
   `simple.md:800-806`'s duties and CE 147's request side (§55). A further row grades the
-  frame itself, because the node refuses every negative judgment on a 103-byte cap and the
-  duty rows would otherwise report a refusal as inaction (§52, §53).
+  frame itself, because the node refuses every negative judgment the spec's shape produces
+  and the duty rows would otherwise report a refusal as inaction (§52, §53).
 - Runner exits 1 (correct — hard failures exist).
 
 **Most hard failures the harness has ever reported against this node were its own.** In N0

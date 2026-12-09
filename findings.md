@@ -5134,7 +5134,7 @@ outright. They are the only rows in the harness that grade what the node does
 when the harness speaks *first* on a protocol the node is otherwise the
 author of.
 
-## 53. polkajam caps a CE 145 message at one positive judgment, so it cannot receive a negative one at all
+## 53. polkajam sends a negative judgment's guarantee as a second message, so it cannot receive the spec's one-message form
 
 §52 built the probes. The first live run with them answered a question nobody
 had asked, because nobody had been able to: **the node under test will not
@@ -5147,6 +5147,54 @@ Both probes, `sessions/ce145-recv-1`:
 validator 4: closed by the peer: Message size 108 outside expected range 0..=103 (code 257)
 validator 3: closed by the peer: Message size 306 outside expected range 0..=103 (code 257)
 ```
+
+### Corrected 2026-12-09: it is not a size cap, it is a framing disagreement
+
+**The original reading of this section was wrong about the mechanism**, and
+the source settles it. polkajam does not impose a cap on CE 145 at all. Its
+`receive_judgement_from_stream` (`crates/node/src/auditing/communication.rs:363-387`)
+reads the protocol as **two messages**:
+
+```rust
+// --> Epoch Index ++ Validator Index ++ Validity ++ Work-Report Hash ++ Ed25519
+let auditor_judgement: AuditorJudgement = rx.read_decoded().await?;
+let mut judgement = JudgementExt { fields: auditor_judgement, guarantee: None };
+
+if !auditor_judgement.vote {
+    // --> Guarantee [Optional, this message is present if and only if Validity == 0]
+    let guarantee: (Slot, GuaranteeSignatures) = rx.read_decoded().await?;
+```
+
+and `send_judgement` (`:316-330`) writes the same two. The "cap" is simply
+`read_decoded::<AuditorJudgement>()`, which bounds the read by
+`D::max_encoded_len()` (`net/stream.rs:503-506`).
+`AuditorJudgement { signer: ValKey, vote: bool, report_hash, signature }` with
+`ValKey = (EpochIndex, ValIndex)` encodes to `6 + 1 + 32 + 64 = `**103**. The
+number in the error is the size of polkajam's judgment struct, which has no
+guarantee in it.
+
+So the disagreement is about **where the guarantee goes**, not about size:
+
+| | guarantee's place | a positive judgment | a negative one |
+|---|---|---|---|
+| `simple.md:787-794` | inside `Validity`, same message | 103 bytes | 108, or 306 with three guarantees |
+| polkajam | a **separate** message after it | 103 bytes | 103, then the guarantee |
+
+**The two framings are byte-identical for a positive judgment and diverge for
+every negative one.** That is why polkajam's send side looked perfectly
+conformant in §51 across twenty live frames: every one of them was positive,
+and on that one case the two readings agree exactly.
+
+There is a second divergence in the same place. `:792` makes the message
+`[Judgment]`, a sequence, and `:814-815` says it may mix auditors, reports and
+epochs; polkajam reads exactly one. It has the primitive for it --
+`read_decoded_seq` (`net/stream.rs:517`) -- and CE 145 does not use it.
+
+The rest of this section stands: what the node does on receiving the
+spec-shaped frame, what that costs, and what the lane does about it. Only the
+cause was misread, and the original text follows.
+
+### The original reading
 
 The three numbers are the whole finding. `simple.md:787-792` gives
 
@@ -5173,6 +5221,10 @@ obtain the report, forward the judgment, audit and publish your own — is
 conditioned on *"receipt of a negative judgment"*. polkajam implements the
 send side of CE 145 correctly, to the current revision, with signatures that
 verify (§51). It cannot be told anything on it.
+
+*(Read the paragraph above with the correction in mind: the admitted shape is
+the one where the two framings coincide, and it coincides precisely because a
+positive judgment has no guarantee to place.)*
 
 There is a second consequence in the same number. `:792` makes the message
 `[Judgment]` — a **bare sequence**, as §51 established by decoding twenty
