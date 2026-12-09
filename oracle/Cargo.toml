@@ -14,9 +14,9 @@ description = "Out-of-process polkajam reference oracle for the JAM M2 conforman
 
 [dependencies]
 m2-oracle-proto = { path = "../crates/m2-oracle-proto" }
-jam-node = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "1e11eedfc58bc483888f394fb718c7877b4d310c", features = ["hazmat"] }
-jam-types = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "1e11eedfc58bc483888f394fb718c7877b4d310c" }
-jam-std-common = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "1e11eedfc58bc483888f394fb718c7877b4d310c" }
+jam-node = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466", features = ["hazmat"] }
+jam-types = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466" }
+jam-std-common = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466" }
 codec = { package = "jam-codec", version = "0.1.2", default-features = false, features = ["derive", "max-encoded-len"] }
 
 # `jam-node`'s build script embeds the `jam-bootstrap-service` blob only when

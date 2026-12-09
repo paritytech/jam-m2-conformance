@@ -867,7 +867,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1293,8 +1293,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "jam-bootstrap-service-common"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97d282e802e49b5f4efadac2f05b330a7b915c5871aa86706ae6ca982d9362a6"
+source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466#dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466"
 dependencies = [
  "bounded-collections",
  "jam-codec",
@@ -1335,8 +1334,7 @@ dependencies = [
 [[package]]
 name = "jam-std-common"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c93f6e555911ecb8472b31c3177cfc1fe22d9e144b4c70def558749397248d8"
+source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466#dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466"
 dependencies = [
  "ark-vrf",
  "arrayvec",
@@ -1362,8 +1360,7 @@ dependencies = [
 [[package]]
 name = "jam-types"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9bdc04e7598b6032983273ac2822dc159ef0e4bc971ea81a79c438eb286aa1f"
+source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466#dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466"
 dependencies = [
  "atomic-traits",
  "base64 0.22.1",
@@ -2167,7 +2164,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2433,7 +2430,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3258,7 +3255,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

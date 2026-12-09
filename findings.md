@@ -421,14 +421,48 @@ sender now say which it was and quote the connection's end, so the next
 occurrence names itself rather than being read as the node staying quiet.
 Whether the sender should re-dial instead is open; it has not recurred.
 
-## 6. crates.io 0.1.29 is not the pinned 0.1.29, and the difference is on the wire — CLOSED 2026-12-02
+## 6. crates.io 0.1.29 is not the pinned 0.1.29, and the difference is on the wire — CLOSED 2026-12-02, REOPENED AND RESOLVED 2026-12-09
 
-**Status:** CLOSED. polkajam published 0.2.0 on 2026-12-02; it diffs clean
-against the pinned revision, so the workspace now takes its three polkajam
-crates from crates.io and `scripts/prepare-nut.sh` keeps the guarantee the
-git pin used to carry. Found 2026-11-16, while moving the workspace off its
-git dependencies, and re-verified at every re-pin since — four runs, of which
-the fourth is the first clean one. The closing section is at the end.
+**Status:** the hazard is permanent and the workspace now sits on the far side
+of it. Closed 2026-12-02 when polkajam published 0.2.0 and it diffed clean
+against `1e11eedfc`; **reopened 2026-12-09** by the re-pin to `dfb0c6c15`,
+which made the same immutable 0.2.0 differ from the pin again. The three
+crates are git dependencies once more, which is the one arrangement the
+hazard cannot reach. Found 2026-11-16, while moving the workspace off its git
+dependencies, and re-verified at every re-pin since — five runs now, of which
+the fourth was the only clean one. The closing section is at the end, and
+§6.1 below is the reopening.
+
+### 6.1 One week was the whole life of the clean state
+
+The version named the revision from 2026-12-02 to 2026-12-09.
+
+Re-pinning to `dfb0c6c15` — polkajam#1420, the fix for §22, which this
+harness reported — ended it. That commit adds
+`AvailabilityBitfield::is_subset_of` to
+`crates/jam-std-common/src/availability.rs`, and polkajam's workspace version
+is **still 0.2.0**: a trunk does not bump a version to add a method. So
+crates.io 0.2.0 and the pinned revision became different code under one
+immutable version number, which is this section's hazard precisely.
+
+`check_published_crates` caught it, which is what it is for. Not months later
+through a wire-format disagreement with no obvious cause — at the moment of
+the re-pin, by name, with a diff.
+
+**The resolution is the arrangement, not another clean diff.** A git
+dependency *is* the revision by construction; the content comparison exists
+only to buy back the provenance a registry version cannot give. Taking the
+crates from git is therefore strictly stronger than taking them from
+crates.io and proving the bytes match, and it cannot decay the next time
+somebody re-pins. The script's own failure message had already prescribed
+this — *"Put `$crate` back on a git dependency at `${PINNED}` until a publish
+matches it"* — and it now recognises that state instead of refusing it,
+because `MISMATCHED` has already proved every `polkajam.git` revision in the
+manifest equals the pin.
+
+The lesson is not "0.2.0 was bad". It is that **a clean diff is a fact about
+one moment**, and the only re-pin that does not have to re-establish it is
+one that never depended on it.
 
 The polkajam split's last step was to stop depending on polkajam by git and
 take `jam-types` and `jam-std-common` from crates.io instead. Both are
@@ -5423,6 +5457,12 @@ authored after the distribution, inside the rotation that signed it, with the
 core free -- and slot 10178539 met all three. The node logged nothing at all
 about the report: no `Invalid guarantee`, no rejection, no acknowledgement.
 
+> **Amended 2026-12-09 (§57).** The second failure this section weighs was
+> the harness's own off-by-one at a slot boundary, not a node miss. The
+> row's record against a real node is two passes and **one** unexplained
+> failure, so the "one in two" below is really one in three, and the
+> "shape of a race" reading rests on a single data point. The rest stands.
+
 **One run was not a verdict, and the second one answered it: the node does
 include a report distributed to it.** `ce135-incl-1`, the same day, same
 seed, same preset, over a 600 s window instead of 300 s:
@@ -5719,3 +5759,156 @@ The two unit tests that hard-coded `2000` now ask for
 `TICKET_ARRIVAL_LEAD_MS` instead: they were written to test the rule, and a
 test that spells the threshold out in literals fails the next time it is
 measured.
+
+## 57. The CE 135 inclusion row failed a node while printing the hash its block carried
+
+**Status:** fixed 2026-12-09, harness defect, one line.
+
+`pin1420-1` failed `n3_ce135_report_included` with a message that contains
+its own refutation:
+
+```
+the report 591959c750f55e66 guaranteed on core 1 and distributed in slot
+10181628 was never included; the NUT's blocks carried
+["591959c750f55e66", "0c0abfa49c2c488c"]
+```
+
+The report it says was never included is the first entry in the list of what
+the node's blocks carried. `short()` prints eight bytes, so a coincidence
+would be a 64-bit collision; it is the same report.
+
+### What the row was actually testing
+
+```rust
+carried.report_hash == report.report_hash && carried.slot > report.sent_in_slot
+```
+
+Strictly greater. The node carried it in its block for slot **10181628**,
+which is `sent_in_slot`, so the test rejected the block that did the right
+thing.
+
+### Why that is wrong, in milliseconds
+
+| event | wall clock |
+|---|---|
+| slot 10181628 begins | 13:22:48.000 |
+| harness's CE 135 frame reaches the node | 13:22:48.**002** |
+| node authors its block for that slot | 13:22:48.**008** |
+
+Six milliseconds. The node was handed a guaranteed report two milliseconds
+into its own authoring slot and put it in the block it produced six
+milliseconds later, which is as well as a node can possibly do, and the lane
+graded it a hard failure.
+
+**A slot number cannot order two events inside a slot.** `sent_in_slot` and
+`carried.slot` are the same integer here, and the comparison that needed to
+happen was between a wall-clock send and a wall-clock authoring. This is
+§56's mistake in a different lane: a slot boundary used as a proxy for "did
+the node have it in time", when the events being ordered are milliseconds
+apart within one slot.
+
+### The fix, and why it does not weaken the row
+
+`>=`. Nothing is lost by admitting the boundary, because **a NUT block
+carrying this hash is itself proof the node received the report**: the
+harness composes it, on a core the NUT does not hold, signed by the
+reference's own validators. There is no path by which a block carries it
+before it was sent, so the slot guard was never doing the work its strictness
+implied.
+
+`had_an_opportunity` keeps its `>`. The two have different jobs: the
+inclusion test asks *did a block carry it*, where a carrying block is
+self-proving, while the gate asks *was there a block that could have*, where
+a block authored in the same slot might have been built before the frame
+arrived. Relaxing the gate would invent opportunities; relaxing the test only
+stops it rejecting the evidence in front of it.
+
+Two tests, because one of them is the pair the first needs: a block in the
+distribution's own slot counts, and a block one slot earlier still does not.
+
+### What this does to §54's tally
+
+§54 recorded `n3_ce135_report_included` as 1 pass / 2 fails and called the
+first failure "a miss, not a refusal", stopping short of a cause. The second
+failure was never a node miss at all — it was this. The row's record against
+a real node is now **two correct passes and one unexplained failure**
+(`ce147-req-1`), and §54's open question stands unchanged, on a sample of one
+rather than two.
+
+The first failure is still unexplained. What has changed is that one of the
+two data points behind "the shape of a race" was the harness's own
+arithmetic, which is a reminder worth keeping: a row that has failed twice
+has not necessarily failed twice for the same reason, and §54 came close to
+reasoning from a pattern that had only one real member.
+
+## 58. A row lost its proof the day the defect it leaned on was fixed
+
+**Status:** fixed 2026-12-09, harness defect, surfaced by the re-pin.
+
+Bumping the pin to `dfb0c6c15` broke exactly one test:
+
+```
+an_invalid_assurance_that_costs_the_slot_is_graded_rather_than_skipped
+  a node that loses its turn to a peer's false claim must fail, not go
+  unexercised; it reported []
+```
+
+Not a regression. The opposite — the test failed because polkajam#1420
+**worked**.
+
+### How the fault used to be posed
+
+The stand-in did not simulate a node losing its turn. It pooled an assurance
+naming an unengaged core and let the reference engine refuse to compose,
+and the test's own doc said so with some pride:
+
+> The stand-in poses it the only way it can be posed: by pooling an
+> assurance that does not hold and letting the engine refuse to compose.
+> That refusal is the engine's own, not something this test simulates —
+> the same refusal polkajam makes, from the same code.
+
+That was a real strength. The row was proven against behaviour a node
+actually had, not against a simulation of it. It is also exactly why the
+test died: the engine is built from polkajam, #1420 taught it to drop the
+bad assurance and compose anyway, and the fault became unposeable.
+
+### The dependency nobody wrote down
+
+`n4_ce141_invalid_assurance_cost_a_block` is the row §22 exists for, and
+this project's standard is that **a check nobody has seen fail is a check
+nobody knows is a check**. That proof was, without anybody intending it,
+conditional on the defect still being there. The harness reported §22,
+polkajam fixed it, and the fix removed the harness's own evidence that the
+row works.
+
+A row whose proof depends on a bug being present has a shelf life, and
+nothing in the test said so. This one expired the moment its report
+succeeded.
+
+### The fix
+
+The stand-in declines its turn under `AssuranceCostsTheSlot` instead of
+borrowing the engine's refusal. The assurance is still pooled, so the row
+still has something to blame; what has gone is the dependency on somebody
+else's bug.
+
+The question the row asks is unchanged and still worth asking — *a node that
+answers a peer's false claim by producing nothing* is a conformance failure
+whoever wrote the node. polkajam no longer does it. The next implementation
+graded by this harness has not been checked, which is the whole point of
+keeping the row.
+
+The honest control still holds: under `SimFault::None` the row must not
+appear at all, because a row that fires on every run says nothing.
+
+### What to take from it
+
+The pin bump was worth running for this alone. Three hard failures went
+green because a real defect was fixed, and one test went red because the
+same fix pulled the floor out from under a proof — and only the second of
+those was invisible from the report. A suite that had not been run against
+the new pin would have kept a green row with nothing behind it.
+
+Worth checking elsewhere: this is unlikely to be the only proof in
+`m2-sim` that leans on the engine doing something wrong rather than on the
+stand-in doing it. Nobody has audited for that.

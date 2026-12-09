@@ -27,14 +27,29 @@ repository = "https://github.com/paritytech/jam-m2-conformance"
 # the codecs the harness needs to read what comes off the wire, and the dev
 # service's payload types it needs to ask that service to do anything.
 #
-# These were git dependencies on `1e11eedfc` until 2026-12-02, because no
-# published version was the code the harness runs against -- polkajam
-# publishes from a moving trunk, so a version number names a point in time
-# rather than a revision, and a published 0.1.29 once differed from the
-# pinned 0.1.29 in three field widths of a struct that derives `Encode`.
-# polkajam published 0.2.0 on 2026-12-02 and it diffs clean against the pin,
-# source file for source file, so the version finally names the revision.
-# findings.md §6 has the four runs of that check and what each found.
+# These are **git dependencies again as of 2026-12-09**, and the round trip is
+# the whole lesson. They were git dependencies on `1e11eedfc` until
+# 2026-12-02, because no published version was the code the harness runs
+# against -- polkajam publishes from a moving trunk, so a version number names
+# a point in time rather than a revision, and a published 0.1.29 once differed
+# from the pinned 0.1.29 in three field widths of a struct that derives
+# `Encode`. polkajam published 0.2.0 on 2026-12-02, it diffed clean against
+# `1e11eedfc` source file for source file, and the version named the revision
+# for exactly one week.
+#
+# Re-pinning to `dfb0c6c15` ended that. The new pin carries polkajam#1420,
+# which adds `AvailabilityBitfield::is_subset_of` to
+# `crates/jam-std-common/src/availability.rs` -- and the workspace version is
+# **still 0.2.0**, because a trunk does not bump a version to add a method.
+# So crates.io 0.2.0 and the pinned revision are now different code under one
+# immutable version number, which is the §6 hazard exactly, caught by
+# `check_published_crates` rather than by a wire-format mismatch months later.
+#
+# A git dependency does not need that check: it *is* the revision, by
+# construction. The content comparison exists only to buy back what crates.io
+# provenance cannot give, so taking the crates from git is strictly stronger
+# than taking them from a registry and proving the bytes match.
+# findings.md §6 has every run of that check and what each found.
 #
 # **The version alone is not the guarantee**, and must never be taken for
 # one: crates.io versions are immutable but the trunk they come from is not,
@@ -53,9 +68,9 @@ repository = "https://github.com/paritytech/jam-m2-conformance"
 # service misreads, and the harness would be submitting work nobody asked
 # for with every row still green.
 [workspace.dependencies]
-jam-types = "0.2.0"
-jam-std-common = "0.2.0"
-jam-bootstrap-service-common = "0.2.0"
+jam-types = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466" }
+jam-std-common = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466" }
+jam-bootstrap-service-common = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466" }
 
 async-trait = "0.1"
 quinn = { version = "0.11", features = ["rustls", "runtime-tokio", "log"] }

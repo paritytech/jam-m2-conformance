@@ -154,12 +154,28 @@ async fn grade(fault: SimFault) -> Vec<(&'static str, Outcome)> {
                     .import_nut_block(&block)
                     .expect("the node's chain imports the block");
             }
+            // The fault is posed here, by the stand-in, and not borrowed
+            // from the engine.
+            //
+            // It used to be borrowed: the test pooled an assurance naming
+            // an unengaged core and let `author_block` refuse to compose,
+            // which was the same refusal polkajam made, from the same
+            // code. That was its strength -- the row was proven against
+            // real behaviour rather than a simulation of it -- right up
+            // until polkajam#1420 fixed the refusal. The engine now
+            // composes and drops the bad assurance, so the fault could no
+            // longer be posed at all and the row lost its proof the day
+            // the defect it leaned on was repaired (`findings.md` §58).
+            //
+            // A node that answers a peer's false claim by producing
+            // nothing is still a conformance question, and it is the
+            // question this row asks, so the stand-in now simply declines
+            // its turn. The assurance is still pooled, so the row still
+            // has something to blame; what has gone is the dependency on
+            // somebody else's bug being present.
+            Ok(None) if fault == SimFault::AssuranceCostsTheSlot => lost_slots.push(slot),
             Ok(None) => match node_chain.author_block(slot) {
                 Ok(Some(authored)) => node.publish(authored),
-                // The node's turn, and no block came out of it. Under
-                // `AssuranceCostsTheSlot` that is the engine refusing to
-                // compose past a pooled assurance naming an unengaged core
-                // -- the same refusal polkajam makes (`findings.md` §22).
                 _ => lost_slots.push(slot),
             },
             Err(_) => {}
