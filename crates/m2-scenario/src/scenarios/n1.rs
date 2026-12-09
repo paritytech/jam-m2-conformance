@@ -427,7 +427,7 @@ mod tests {
     use super::*;
     use crate::ctx::{
         DeliveredTicket, ImportFact, NutBlock, EPOCH_PERIOD, EPOCH_TAIL_START,
-        MAX_TICKETS_PER_BLOCK, SLOT_PERIOD_MS,
+        MAX_TICKETS_PER_BLOCK, SLOT_PERIOD_MS, TICKET_ARRIVAL_LEAD_MS,
     };
     use crate::dsl::{CheckResult, ObsLog, Outcome};
 
@@ -786,7 +786,12 @@ mod tests {
         let mut ctx = base_ctx();
         ctx.reference_best = [1u8; 32];
         ctx.reference_block_hashes = vec![[1u8; 32]];
-        ctx.delivered_tickets = vec![delivered_for(&ctx, delivered_t.id, 1, 2000)];
+        ctx.delivered_tickets = vec![delivered_for(
+            &ctx,
+            delivered_t.id,
+            1,
+            TICKET_ARRIVAL_LEAD_MS,
+        )];
         ctx.nut_blocks = vec![nut_block_with_tickets(
             1,
             [1u8; 32],
@@ -833,8 +838,8 @@ mod tests {
         ctx.reference_block_hashes = vec![[1u8; 32]];
         // Slots 1 and 2 are both well inside the epoch, before the tail.
         ctx.delivered_tickets = vec![
-            delivered_for(&ctx, id1, 1, 2000),
-            delivered_for(&ctx, id2, 1, 500),
+            delivered_for(&ctx, id1, 1, TICKET_ARRIVAL_LEAD_MS),
+            delivered_for(&ctx, id2, 1, TICKET_ARRIVAL_LEAD_MS / 4),
         ];
         ctx.nut_blocks = vec![nut_block_with_tickets(1, [1u8; 32], vec![env1.clone()], 0)];
         assert!(
@@ -929,7 +934,7 @@ mod tests {
         assert_eq!(ctx.max_tickets_per_block, 3);
         ctx.delivered_tickets = four
             .iter()
-            .map(|t| delivered_for(&ctx, t.id, 1, 2000))
+            .map(|t| delivered_for(&ctx, t.id, 1, TICKET_ARRIVAL_LEAD_MS))
             .collect();
 
         // Three of the four owed tickets fill the block; the fourth carries

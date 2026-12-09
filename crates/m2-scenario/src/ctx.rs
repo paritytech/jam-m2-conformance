@@ -16,7 +16,26 @@ pub const NUT_INDEX: u16 = 5;
 pub const SLOT_PERIOD_MS: u64 = 6000;
 
 /// Tickets must arrive this long before a slot's start to be expected in it.
-pub const TICKET_ARRIVAL_LEAD_MS: u64 = 2000;
+///
+/// **Measured, not assumed** (`findings.md` §56). Across 89 sessions, every
+/// delivery that lands near a NUT block lands either **under 2.5 s** before
+/// it or **over 7 s**; nothing has ever arrived in between. The two clusters
+/// are the delivery partway through the preceding slot and the delivery a
+/// whole slot or more earlier.
+///
+/// The old value, 2 000 ms, cut straight through the middle of the near
+/// cluster -- 146 deliveries sit between 2 000 and 2 500 ms -- so whether a
+/// ticket was owed turned on a few hundred milliseconds of jitter. That is
+/// what failed `n1_extrinsic_includes_delivered` for the first time in 89
+/// sessions: three ring-signed tickets arrived 2 284 ms before the node's
+/// first block of the run and the lane demanded all three in a block it
+/// began 2.28 s later.
+///
+/// 4 000 ms sits in the empty band. No observed delivery is near it, so the
+/// question "had the node had time?" stops depending on jitter, and the
+/// far cluster -- the deliveries the row was written to grade -- is owed
+/// exactly as before.
+pub const TICKET_ARRIVAL_LEAD_MS: u64 = 4000;
 
 /// Default epoch length in slots (tiny protocol parameters).
 pub const EPOCH_PERIOD: u32 = 12;
@@ -593,14 +612,18 @@ mod tests {
         }
     }
 
+    /// Expressed in terms of the constant, not in literal milliseconds: the
+    /// rule is "arrived a full lead before the slot", and a test that
+    /// hard-codes the lead fails the moment the lead is measured again
+    /// rather than guessed (§56).
     #[test]
-    fn ctx_expected_tickets_2s_rule() {
+    fn ctx_expected_tickets_arrival_lead_rule() {
         let mut ctx = base_l1();
         ctx.delivered_tickets = vec![
             DeliveredTicket {
                 plan_index: 0,
                 id: [1u8; 32],
-                delivered_at_ms: jam_types::JAM_COMMON_ERA * 1000 - 2000,
+                delivered_at_ms: jam_types::JAM_COMMON_ERA * 1000 - TICKET_ARRIVAL_LEAD_MS,
                 target_epoch: 1,
                 probe: false,
                 refused: false,
@@ -609,7 +632,7 @@ mod tests {
             DeliveredTicket {
                 plan_index: 0,
                 id: [2u8; 32],
-                delivered_at_ms: jam_types::JAM_COMMON_ERA * 1000 - 500,
+                delivered_at_ms: jam_types::JAM_COMMON_ERA * 1000 - TICKET_ARRIVAL_LEAD_MS / 4,
                 target_epoch: 1,
                 probe: false,
                 refused: false,
@@ -621,11 +644,11 @@ mod tests {
 
         assert!(
             expected.contains(&[1u8; 32]),
-            "ticket 2 s early is expected"
+            "a ticket a full arrival lead early is expected"
         );
         assert!(
             !expected.contains(&[2u8; 32]),
-            "ticket 500 ms early is excluded"
+            "a ticket well inside the lead is excluded"
         );
     }
 

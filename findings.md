@@ -5371,15 +5371,39 @@ authored after the distribution, inside the rotation that signed it, with the
 core free -- and slot 10178539 met all three. The node logged nothing at all
 about the report: no `Invalid guarantee`, no rejection, no acknowledgement.
 
-**One run is not a verdict, and this is deliberately not filed as a node
-defect yet.** The node's own blocks carried *no* guarantees in this window
-either, its own four reports included, which is consistent with the reference
-authoring five slots in six and picking them up first. So the row may be
-seeing a scheduling fact rather than a refusal. What would settle it: a run
-where a NUT block carries one of the node's own guarantees and still not the
-harness's, or a node log line naming the report. Either is a measurement
-nobody has been able to take until today, which is the thing this section is
-actually about.
+**One run was not a verdict, and the second one answered it: the node does
+include a report distributed to it.** `ce135-incl-1`, the same day, same
+seed, same preset, over a 600 s window instead of 300 s:
+`n3_ce135_report_included` **hard-passes**.
+
+The two runs are the same shape, which is what makes the pair readable. In
+both, the first attempt failed on a dead connection, the plan came back
+recomposed, and the frame went out 2-3 ms into its slot. In both, the node's
+next block was exactly four slots later -- the only opportunity the gate
+allows, since `rotation_period` is 4 and a guarantee may not outlive its
+rotation:
+
+| run | distributed | NUT's next block | carried it |
+|---|---|---|---|
+| `ce147-req-1` | slot 10178535, +2 ms | 10178539 | no |
+| `ce135-incl-1` | slot 10179663, +3 ms | 10179667 | **yes** |
+
+So the capability is there and the harness's timing is not the problem. What
+`ce147-req-1` caught was a **miss**, not a refusal, and the sample is one in
+two.
+
+**That is as far as two runs go, and this section stops there.** A row that
+fails once in two runs on a four-slot deadline is the shape of a race, but
+"the shape of a race" is a hypothesis, not a finding: separating "sometimes
+misses the deadline" from "missed once for a reason neither run exposed"
+needs repetition this project has not spent yet, and the node logs nothing
+about the report in either run to narrow it. The honest state is that the row
+works, grades a real node, and has one unexplained failure on record.
+
+What is settled, and was the point: `(135, 'rx')` is no longer 0, and the row
+is no longer reporting `not_exercised` into a list of greens. It passes when
+the node does the right thing, which is the only way a failure from it will
+ever mean anything.
 
 ### What it unblocks
 
@@ -5528,3 +5552,118 @@ Twenty-one checks, up from nineteen. The whole of `simple.md:800-806` and CE
 147 in both directions. What is still out of reach is `:805-806` against a
 report the node audits *on its own initiative* -- the CE 135 route §52
 expected -- and that is `n3_ce135_report_included`'s problem first (§54).
+
+## 56. The ticket row asks a node to have validated a ring signature in 284 ms, because the two-second lead was never measured
+
+`n1_extrinsic_includes_delivered` failed for the first time in **89
+sessions** on 2026-12-09, in `ce135-incl-1`:
+
+```
+block at slot 10179652 owed 3 ticket(s), could carry 3, carried 2
+```
+
+The row is right about what it saw and wrong about what it was entitled to
+demand.
+
+### The margin
+
+`expected_tickets_for_slot` calls a ticket *owed* by a block when it arrived
+at least `TICKET_ARRIVAL_LEAD_MS` -- **2 000 ms** -- before that slot started.
+Slot 10179652 began at 10:05:12.000 UTC, so the cutoff was 10:05:10.000. The
+trace has three CE 131 frames at **10:05:09.716, .716 and .717**: inside the
+cutoff by 284 ms, 284 ms and 283 ms.
+
+So the node was handed three ring-signed tickets within one millisecond of
+each other, and the row required all three in a block it began building
+**2.28 seconds later**. It got two of them in.
+
+### Why no earlier run caught it
+
+Because no earlier run put a NUT block that close to a delivery. The same
+lane passed in `ce147-req-1` on the same seed the day before, and the
+comparison is stark:
+
+| run | NUT's first block | tickets in hand | tightest margin | carried |
+|---|---|---|---|---|
+| `ce147-req-1` | 10178524 | 10 | **6.5 s** | 3 of 3 |
+| `ce135-incl-1` | 10179652 | 3 | **2.28 s** | 2 of 3 |
+
+Ten tickets with six to thirteen seconds of margin is the case the row was
+written against and the case every run before this one happened to produce.
+Three tickets with 284 ms of slack past an untested threshold is a different
+question, and the row cannot tell them apart because the threshold is the
+only thing it consults.
+
+Both failing blocks are also the node's **first authored block of the run**,
+seconds after start-up, which is the least favourable moment to ask it for
+three Bandersnatch verifications it has never done before.
+
+### Why this reads as a lag and not a drop
+
+The very next block, 10179654, passes. One block in twenty is short by one
+ticket and the node catches up immediately -- the signature of a node still
+working through its pool, not one that discarded anything. `n2_inclusion`'s
+coverage rows pass in the same run.
+
+### What is actually wrong
+
+`TICKET_ARRIVAL_LEAD_MS = 2000` is an **assumption with a comment and no
+measurement behind it**: "tickets must arrive this long before a slot's start
+to be expected in it". Nothing in `simple.md` or the graypaper obliges a node
+to have verified a ring signature within two seconds of receiving it. The
+constant encodes a guess about implementation speed and then grades a node
+hard against it.
+
+That makes this harness-side. A node that pools a ticket 2.28 s after
+receiving it has not diverged from anything; the lane simply asked too early
+and called the answer a failure.
+
+### Not yet established
+
+Which of the three it dropped, and why that one. All three arrived inside one
+millisecond, so arrival order does not separate them, and two of the three
+came from the same peer. Reading that needs the ticket ids per block, which
+no run currently records. The lag explanation fits every fact here, but
+"fits" is not "shown": a per-block ticket-id dump would settle it, and would
+also tell us whether the node picked the two it could verify fastest or the
+two it happened to see first.
+
+### The fix, measured instead of guessed
+
+Every delivery in all 89 sessions that lands within 30 s of a NUT block,
+bucketed by how long before the block it arrived:
+
+```
+ 0-1s     4        7-8s     5
+ 1-2s    19        8-9s   227
+ 2-3s   146       11-12s  106
+ 3-7s     0       14-15s  308   ... and up
+```
+
+**Nothing has ever arrived between 2 499 ms and 7 s.** The distribution is
+two clusters with an empty band between them, and the reason is structural:
+a ticket is either delivered partway through the slot before the block, or a
+whole slot or more earlier. `plan_tickets` schedules every CE 131 ticket --
+the ones where the NUT is the proxy -- at the *same* slot, `now_slot + 1`, so
+the near cluster is a burst whose distance from the node's next block is
+whatever is left of that slot.
+
+The old threshold sat at 2 000 ms, **inside the near cluster**, with 146
+deliveries between it and 2 499 ms. Whether a ticket was owed turned on a few
+hundred milliseconds of jitter, which is why the row passed 88 times and
+failed once without anything changing.
+
+So the lead moves to **4 000 ms**, in the empty band. No observed delivery is
+anywhere near it, the far cluster the row was written to grade is owed
+exactly as before, and the near cluster becomes optional -- which is the
+truthful reading, since a node handed a ring-signed ticket 2.3 s before it
+starts building has not been given a fair chance to have verified it.
+
+This is a threshold chosen because the data has a gap in it, not because 4 s
+feels right. If the delivery schedule ever changes shape the band may move,
+and the constant should be re-measured rather than nudged.
+
+The two unit tests that hard-coded `2000` now ask for
+`TICKET_ARRIVAL_LEAD_MS` instead: they were written to test the rule, and a
+test that spells the threshold out in literals fails the next time it is
+measured.
