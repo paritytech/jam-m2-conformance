@@ -104,7 +104,7 @@ use jamnp_s::codec::ce141_145::{Judgment, Validity};
 use jamnp_s::codec::ce144_wire::{SeenAnnouncement, Shape};
 
 use crate::dsl::{check, log, Check, Control, ObsKind, ObsLog, Severity};
-use crate::scenarios::obs::{NUT_SENT_BAD_144, NUT_SENT_BAD_145};
+use crate::scenarios::obs::{EMU_SERVED_136, NUT_SENT_BAD_144, NUT_SENT_BAD_145};
 
 /// A `(core index, work-report hash)` pair: what an announcement names and
 /// what the protocol requires of an auditor, in the same terms so the two can
@@ -143,6 +143,119 @@ pub struct HeardJudgment {
 
 /// CE 145 judgments the NUT published, as the emulated validators heard them.
 pub type HeardJudgments = std::sync::Arc<std::sync::Mutex<Vec<HeardJudgment>>>;
+
+/// A negative judgment the **harness** published to the NUT
+/// (`simple.md:800-806`).
+///
+/// Recorded because the receive side is graded against what was asked of the
+/// node, and a row that cannot tell "the node ignored it" from "the harness
+/// never sent it" grades the harness and reports the node. The same reason
+/// `n3`'s distribution is recorded, and the same reason the CE 147 rows carry
+/// their requests.
+#[derive(Debug, Clone)]
+pub struct PublishedJudgment {
+    /// The emulated validator that published it, which `simple.md:495-496`
+    /// makes the peer an auditor should ask for the report first.
+    pub peer: u16,
+    pub at_wall_ms: u64,
+    /// The judgment as it went out.
+    pub judgment: Judgment,
+    /// Whether the node already holds the report this names.
+    ///
+    /// The two probes the receive side poses differ in exactly this, and
+    /// they reach different duties. A judgment about a report the node
+    /// guaranteed itself reaches the forwarding duty and nothing else --
+    /// `:801` asks it to obtain a report it does not have, and `:805-806` to
+    /// audit one it has not audited, and it has done both already. A
+    /// judgment about a report it has never seen reaches the obtaining duty.
+    pub report_held_by_the_node: bool,
+    /// What the node did with the frame itself, before any duty.
+    pub answer: JudgmentAnswer,
+}
+
+/// What the NUT did with a CE 145 frame the harness opened.
+///
+/// `simple.md:823-827` is `--> [Judgment] --> FIN <-- FIN`: the auditor
+/// talks, the validator listens and closes. So the node's half of the
+/// stream is the whole of its answer, and the three ways it can end are
+/// three different facts about the node.
+///
+/// Recorded because without it the receive-side rows cannot tell *"the node
+/// read our judgment and did nothing"* from *"the node would not take our
+/// judgment"*, and they would report the first while the second happened
+/// (`findings.md` §53).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JudgmentAnswer {
+    /// A clean end of stream: the node read the frame.
+    Read,
+    /// The stream or its connection died, with the node's reason where it
+    /// gave one.
+    Refused(String),
+    /// Neither, within the window. The node left the stream open.
+    NoAnswer,
+}
+
+/// A CE 136 work-report request the NUT opened (`simple.md:487-504`).
+#[derive(Debug, Clone)]
+pub struct ReportAsked {
+    /// The peer it asked, which is what `:495-496` is about.
+    pub peer: u16,
+    pub at_wall_ms: u64,
+    /// The report hash it asked for.
+    pub report_hash: [u8; 32],
+}
+
+/// CE 136 requests the NUT made, by the peer each reached.
+pub type ReportsAsked = std::sync::Arc<std::sync::Mutex<Vec<ReportAsked>>>;
+
+/// A CE 147 bundle request the NUT opened (`simple.md:585-598`).
+///
+/// The request side of a protocol this harness only ever served before:
+/// `n5_served_the_bundle_to_an_auditor` grades the node answering one of
+/// these, and this records the node *making* one. `:589-590` makes it an
+/// auditor's first move on a report it must audit and whose bundle it does
+/// not hold.
+#[derive(Debug, Clone)]
+pub struct BundleAsked {
+    /// The guarantor it asked. A bundle request goes to a guarantor of the
+    /// report, and whether the node picked one is half the row.
+    pub peer: u16,
+    pub at_wall_ms: u64,
+    /// The erasure root it named, which is how a bundle is addressed.
+    pub erasure_root: [u8; 32],
+    /// Whether the harness had that bundle and served it.
+    ///
+    /// `:590`'s CE 138 fallback is conditioned on *"the guarantor fails to
+    /// provide the valid bundle"*, so a row reading what the node did next
+    /// has to know whether this request succeeded.
+    pub served: bool,
+}
+
+/// CE 147 requests the NUT made, by the peer each reached.
+pub type BundlesAsked = std::sync::Arc<std::sync::Mutex<Vec<BundleAsked>>>;
+
+/// A work-report the harness guaranteed, judged invalid, and deliberately
+/// never distributed.
+///
+/// The subject of the receive side's fetch probe, and what makes
+/// `simple.md:801` gradeable without an inference. A probe naming a hash
+/// nobody built asks the node about a report it cannot place, and a node
+/// that declines to chase one has not broken `:801` -- `:800` conditions
+/// the whole list on a report *"that the node is responsible for
+/// auditing"*. A probe naming a report the real cohort really signed,
+/// carrying those guarantees as `:807` asks, does not leave that reading
+/// open: the guarantees name the core and the slot, the node can check them
+/// against its own assignment, and the one thing it does not have is the
+/// report (`findings.md` §55).
+#[derive(Debug, Clone)]
+pub struct WithheldReport {
+    pub report_hash: [u8; 32],
+    /// The root a CE 147 request for this report's bundle must name.
+    pub erasure_root: [u8; 32],
+    /// The validators that signed it, and so the peers an auditor may ask
+    /// for its bundle.
+    pub cohort: Vec<u16>,
+}
 
 /// A block the run drove to availability, and what it obliged.
 #[derive(Debug, Clone)]
@@ -187,6 +300,22 @@ pub struct N5Ctx {
     /// [`judgments_are_signed`] report itself as unexercised instead of
     /// grading against a key it does not have.
     pub nut_ed25519: Option<[u8; 32]>,
+    /// Negative judgments the harness published to the NUT, for the receive
+    /// side (`simple.md:800-806`).
+    ///
+    /// Empty in a run that published none, which is every run before
+    /// 2026-12-08 and every run of the send side alone. It is also what
+    /// tells a judgment the node forwarded from one it made, so an empty
+    /// list means every judgment heard is the node's own -- which is the
+    /// right reading when the harness asked nothing of it.
+    pub published: Vec<PublishedJudgment>,
+    /// CE 136 work-report requests the NUT opened, by the peer each reached.
+    pub reports_asked: Vec<ReportAsked>,
+    /// CE 147 bundle requests the NUT opened, by the peer each reached.
+    pub bundles_asked: Vec<BundleAsked>,
+    /// The report the harness guaranteed, judged invalid and withheld, if
+    /// the run posed one.
+    pub withheld: Option<WithheldReport>,
 }
 
 impl N5Ctx {
@@ -218,10 +347,63 @@ impl N5Ctx {
         out
     }
 
-    /// Every judgment naming `report`, whoever heard it.
-    fn judgments_of(&self, report: &[u8; 32]) -> Vec<&HeardJudgment> {
+    /// Judgments the NUT published as **its own**.
+    ///
+    /// Every send-side row reads this and not `judgments`, because the same
+    /// CE 145 stream carries two different things once the harness publishes
+    /// a negative judgment of its own: the node's verdicts, and the node
+    /// *forwarding* someone else's (`simple.md:803-805`). A forwarded
+    /// judgment declares the validator who made it, is signed with that
+    /// validator's key, and may name a report the node was never required to
+    /// audit -- so a row that graded it as the node's would report a
+    /// correctly forwarded judgment as a badly signed, mislabelled verdict on
+    /// work the node did not owe. Three rows, all wrong, for doing the right
+    /// thing.
+    ///
+    /// Told apart by the **signature**, matched against what the harness
+    /// itself published, and deliberately not by the declared validator
+    /// index. The index would be circular: it is what
+    /// [`judgments_declare_their_signer`] grades, and a partition that
+    /// assumed it would make that row vacuous -- every judgment would
+    /// declare the NUT because the ones that did not were filtered out
+    /// first. The signature is the harness's own bytes coming back, which it
+    /// can recognise without trusting anything the node said about them.
+    fn own_judgments(&self) -> Vec<&HeardJudgment> {
         self.judgments
             .iter()
+            .filter(|j| !self.was_published_by_the_harness(&j.judgment))
+            .collect()
+    }
+
+    /// Judgments of the harness's own that came back, which is the node
+    /// forwarding them (`simple.md:803-805`).
+    fn forwarded_judgments(&self) -> Vec<&HeardJudgment> {
+        self.judgments
+            .iter()
+            .filter(|j| self.was_published_by_the_harness(&j.judgment))
+            .collect()
+    }
+
+    /// Is this one of the judgments the harness published?
+    ///
+    /// On the signature alone. It covers the verdict and the report hash
+    /// under one validator's key, so it is unique to the judgment the
+    /// harness made and cannot be produced by a node that merely agrees:
+    /// a node reaching the same verdict about the same report signs it with
+    /// its *own* key and gets different bytes. The epoch and the index are
+    /// not compared, because a forward that altered them would still be a
+    /// forward -- and the row that would catch that is the one the
+    /// alteration belongs to, not this partition.
+    fn was_published_by_the_harness(&self, judgment: &Judgment) -> bool {
+        self.published
+            .iter()
+            .any(|p| p.judgment.signature == judgment.signature)
+    }
+
+    /// Every judgment of `report` the NUT published as its own.
+    fn judgments_of(&self, report: &[u8; 32]) -> Vec<&HeardJudgment> {
+        self.own_judgments()
+            .into_iter()
             .filter(|j| &j.judgment.report_hash == report)
             .collect()
     }
@@ -883,12 +1065,15 @@ pub fn judges_what_it_was_required_to_audit(ctx: &N5Ctx) -> Check {
 /// either an audit it did not announce (`simple.md:750-753` makes the
 /// announcement mandatory) or a claim about work that was not its to judge.
 ///
-/// `simple.md:800-806` does describe a second route to a judgment -- a node
-/// that sees a *negative* judgment for a report it is responsible for should
-/// audit and publish its own. That route cannot open here: the harness never
-/// sends CE 145, so nothing the NUT judges in these runs can have been
-/// prompted by one. Hard on those grounds, and the moment the harness starts
-/// publishing judgments of its own this row needs the exception.
+/// `simple.md:800-806` describes a second route to a judgment -- a node that
+/// sees a *negative* judgment for a report it is responsible for should
+/// audit and publish its own -- and since `findings.md` §55 the harness
+/// opens it deliberately, by judging a report it guaranteed and withheld. So
+/// a report the **harness** published a negative judgment about is owed too,
+/// and the exception this row's doc predicted is now in the code. Without
+/// it, a node doing exactly what [`publishes_its_own_judgment`] asks would
+/// fail this row for it -- two rows disagreeing about one correct
+/// behaviour, which is the worst thing a lane can do to a node author.
 pub fn judges_only_what_it_owed(ctx: &N5Ctx) -> Check {
     let ctx = ctx.clone();
     check(
@@ -897,16 +1082,24 @@ pub fn judges_only_what_it_owed(ctx: &N5Ctx) -> Check {
         move |_obs: &ObsLog| {
             let control = Control::new(
                 "n5_no_judgment_published",
-                "a judgment from the NUT",
-                !ctx.judgments.is_empty(),
+                "a judgment the NUT published as its own",
+                !ctx.own_judgments().is_empty(),
             );
             if !control.present() {
                 return vec![control.absent("n5_ce145_unprompted")];
             }
             let required = ctx.required_reports();
+            // The second route `:805-806` opens: a report the harness itself
+            // told the node was invalid. Judging it is a duty, not an
+            // overreach.
+            let prompted: Vec<[u8; 32]> = ctx
+                .published
+                .iter()
+                .map(|p| p.judgment.report_hash)
+                .collect();
             let mut seen: Vec<[u8; 32]> = Vec::new();
             let mut results = Vec::new();
-            for heard in &ctx.judgments {
+            for heard in ctx.own_judgments() {
                 let report = heard.judgment.report_hash;
                 // One row per report, not per message: the same judgment reaches
                 // every auditor, and a reader counting failures would otherwise
@@ -915,18 +1108,35 @@ pub fn judges_only_what_it_owed(ctx: &N5Ctx) -> Check {
                     continue;
                 }
                 seen.push(report);
-                let owed = required.iter().any(|(_, r)| r == &report);
+                let by_the_block = required.iter().any(|(_, r)| r == &report);
+                let by_a_judgment = prompted.contains(&report);
+                let owed = by_the_block || by_a_judgment;
                 results.push(log::check_detail(
                     "n5_judged_a_report_it_owed",
                     owed,
                     Severity::Hard,
                     move || {
-                        format!(
-                            "the NUT published a judgment for report {}, which the run {} \
-                         require it to audit",
-                            short(&report),
-                            if owed { "did" } else { "did not" },
-                        )
+                        if by_the_block {
+                            format!(
+                                "the NUT published a judgment for report {}, which the run \
+                                 required it to audit",
+                                short(&report),
+                            )
+                        } else if by_a_judgment {
+                            format!(
+                                "the NUT published a judgment for report {}, which the \
+                                 harness told it was invalid -- `simple.md:805-806` asks \
+                                 for exactly that",
+                                short(&report),
+                            )
+                        } else {
+                            format!(
+                                "the NUT published a judgment for report {}, which neither \
+                                 the run required it to audit nor anyone told it was \
+                                 invalid",
+                                short(&report),
+                            )
+                        }
                     },
                 ));
             }
@@ -957,15 +1167,16 @@ pub fn broadcasts_every_judgment(ctx: &N5Ctx) -> Check {
         move |_obs: &ObsLog| {
             let control = Control::new(
                 "n5_judgment_broadcast_not_exercised",
-                "two or more connected auditors and a judgment from the NUT",
-                ctx.auditor_peers.len() > 1 && !ctx.judgments.is_empty(),
+                "two or more connected auditors and a judgment the NUT published as its own",
+                ctx.auditor_peers.len() > 1 && !ctx.own_judgments().is_empty(),
             );
             if !control.present() {
                 return vec![control.absent("n5_ce145_broadcast")];
             }
+            let own = ctx.own_judgments();
             let mut seen: Vec<[u8; 32]> = Vec::new();
             let mut results = Vec::new();
-            for heard in &ctx.judgments {
+            for heard in &own {
                 let report = heard.judgment.report_hash;
                 if seen.contains(&report) {
                     continue;
@@ -975,8 +1186,7 @@ pub fn broadcasts_every_judgment(ctx: &N5Ctx) -> Check {
                     .auditor_peers
                     .iter()
                     .filter(|peer| {
-                        ctx.judgments
-                            .iter()
+                        own.iter()
                             .any(|j| j.peer == **peer && j.judgment.report_hash == report)
                     })
                     .count();
@@ -1024,8 +1234,8 @@ pub fn judgments_are_signed(ctx: &N5Ctx) -> Check {
         move |_obs: &ObsLog| {
             let control = Control::new(
                 "n5_no_judgment_to_verify",
-                "a judgment from the NUT and the key it signs with",
-                !ctx.judgments.is_empty() && ctx.nut_ed25519.is_some(),
+                "a judgment the NUT published as its own, and the key it signs with",
+                !ctx.own_judgments().is_empty() && ctx.nut_ed25519.is_some(),
             );
             if !control.present() {
                 return vec![control.absent("n5_ce145_signature")];
@@ -1033,7 +1243,7 @@ pub fn judgments_are_signed(ctx: &N5Ctx) -> Check {
             let key = ed25519::Public::from(ctx.nut_ed25519.expect("the control holds the key"));
             let mut seen: Vec<([u8; 32], bool)> = Vec::new();
             let mut results = Vec::new();
-            for heard in &ctx.judgments {
+            for heard in ctx.own_judgments() {
                 let valid = matches!(heard.judgment.validity, Validity::Valid);
                 let report = heard.judgment.report_hash;
                 if seen.contains(&(report, valid)) {
@@ -1081,8 +1291,8 @@ pub fn judgments_declare_their_signer(ctx: &N5Ctx) -> Check {
     check("n5_ce145_signer", Severity::Hard, move |_obs: &ObsLog| {
         let control = Control::new(
             "n5_no_judgment_published",
-            "a judgment from the NUT",
-            !ctx.judgments.is_empty(),
+            "a judgment the NUT published as its own",
+            !ctx.own_judgments().is_empty(),
         );
         if !control.present() {
             return vec![control.absent("n5_ce145_signer")];
@@ -1090,7 +1300,7 @@ pub fn judgments_declare_their_signer(ctx: &N5Ctx) -> Check {
         let mut seen: Vec<u16> = Vec::new();
         let mut results = Vec::new();
         let nut = ctx.nut_index;
-        for heard in &ctx.judgments {
+        for heard in ctx.own_judgments() {
             let declared = heard.judgment.validator_index;
             if seen.contains(&declared) {
                 continue;
@@ -1131,15 +1341,15 @@ pub fn judges_honest_work_valid(ctx: &N5Ctx) -> Check {
     check("n5_ce145_verdict", Severity::Soft, move |_obs: &ObsLog| {
         let control = Control::new(
             "n5_no_judgment_published",
-            "a judgment from the NUT",
-            !ctx.judgments.is_empty(),
+            "a judgment the NUT published as its own",
+            !ctx.own_judgments().is_empty(),
         );
         if !control.present() {
             return vec![control.absent("n5_ce145_verdict")];
         }
         let mut seen: Vec<[u8; 32]> = Vec::new();
         let mut results = Vec::new();
-        for heard in &ctx.judgments {
+        for heard in ctx.own_judgments() {
             let report = heard.judgment.report_hash;
             if seen.contains(&report) {
                 continue;
@@ -1208,6 +1418,441 @@ pub fn judgments_decode(ctx: &N5Ctx) -> Check {
     })
 }
 
+/// Did the NUT take the negative judgment at all?
+///
+/// Before any duty in `simple.md:800-806` there is the frame. `:823-827`
+/// gives CE 145 as `--> [Judgment] --> FIN <-- FIN`, and `:787-792` gives
+/// the message as `[Judgment]` -- a bare sequence, so a batch is as valid as
+/// a single one and a negative judgment is as valid as a positive one. A
+/// node that will not read the frame has not merely failed the duties; it
+/// cannot perform them, and the duty rows alone would report it silent
+/// (`findings.md` §53).
+///
+/// This is the receive-side mirror of `n5_judgment_decodes`, and it exists
+/// for the same reason: a lane that grades only *what the node did* reads a
+/// refusal as inaction, and a node author chasing the wrong defect is worse
+/// served than one told nothing.
+pub fn accepts_a_negative_judgment(ctx: &N5Ctx) -> Check {
+    let ctx = ctx.clone();
+    check("n5_ce145_accept", Severity::Hard, move |_obs: &ObsLog| {
+        let control = Control::new(
+            "n5_no_judgment_published_to_accept",
+            "a negative judgment the harness published to the NUT",
+            !ctx.published.is_empty(),
+        );
+        if !control.present() {
+            return vec![control.absent("n5_ce145_accept")];
+        }
+        ctx.published
+            .iter()
+            .map(|p| {
+                let peer = p.peer;
+                let bytes = jam_types::Encode::encode(&p.judgment).len();
+                let answer = p.answer.clone();
+                log::check_detail(
+                    "n5_accepted_the_negative_judgment",
+                    answer == JudgmentAnswer::Read,
+                    Severity::Hard,
+                    move || match &answer {
+                        JudgmentAnswer::Read => format!(
+                            "the NUT read the {bytes}-byte negative judgment validator \
+                             {peer} published"
+                        ),
+                        JudgmentAnswer::Refused(why) => format!(
+                            "the NUT refused the {bytes}-byte negative judgment validator \
+                             {peer} published: {why}"
+                        ),
+                        JudgmentAnswer::NoAnswer => format!(
+                            "the NUT neither closed nor reset its half of the CE 145 \
+                             stream validator {peer} published a {bytes}-byte negative \
+                             judgment on; `simple.md:827` ends it with a FIN"
+                        ),
+                    },
+                )
+            })
+            .collect()
+    })
+}
+
+/// Did the NUT pass a negative judgment on to the other auditors?
+///
+/// `simple.md:803-805`: a negative judgment received *"should be forwarded
+/// to all other known auditors that are neighbours in the grid structure.
+/// The intent of this is to increase the likelihood that negative judgments
+/// are seen by all auditors."*
+///
+/// The subject is a judgment the **harness** signed and published, about a
+/// report the node holds and has already audited. That choice is what makes
+/// this row the only receive-side duty it touches: `:801` asks the node to
+/// obtain a report it does not have and `:805-806` to audit one it has not
+/// audited, and against a report it guaranteed itself it owes neither. One
+/// probe, one duty.
+///
+/// **At least one other auditor, not all of them.** `:803` says the grid
+/// neighbours, and the harness implements no grid: at `|κ| = 6` every
+/// validator is plausibly every other's neighbour, but that is an inference
+/// about a structure this harness does not compute, and a row asserting
+/// "all four" would be asserting it. What the sentence unambiguously asks
+/// for is that the judgment travel beyond the peer that sent it, and that is
+/// what this grades. The number reached is in the message, so a run that did
+/// reach everyone says so without the row having claimed it was required.
+pub fn forwards_a_negative_judgment(ctx: &N5Ctx) -> Check {
+    let ctx = ctx.clone();
+    check("n5_ce145_forward", Severity::Hard, move |_obs: &ObsLog| {
+        let probes: Vec<&PublishedJudgment> = ctx
+            .published
+            .iter()
+            .filter(|p| p.report_held_by_the_node)
+            .collect();
+        let control = Control::new(
+            "n5_no_negative_judgment_published",
+            "a negative judgment the harness published about a report the NUT holds, \
+             and a second auditor to forward it to",
+            !probes.is_empty() && ctx.auditor_peers.len() > 1,
+        );
+        if !control.present() {
+            return vec![control.absent("n5_ce145_forward")];
+        }
+        let forwarded = ctx.forwarded_judgments();
+        probes
+            .iter()
+            .map(|probe| {
+                // Anyone but the publisher. A judgment coming back on the
+                // connection it went out on is an echo, not a forward, and a
+                // row that counted it would pass against a node that did
+                // nothing at all.
+                let reached: Vec<u16> = ctx
+                    .auditor_peers
+                    .iter()
+                    .copied()
+                    .filter(|peer| {
+                        *peer != probe.peer
+                            && forwarded.iter().any(|f| {
+                                f.peer == *peer && f.judgment.signature == probe.judgment.signature
+                            })
+                    })
+                    .collect();
+                let others = ctx.auditor_peers.len().saturating_sub(1);
+                let count = reached.len();
+                let report = probe.judgment.report_hash;
+                let from = probe.peer;
+                let answer = probe.answer.clone();
+                log::check_detail(
+                    "n5_forwarded_the_negative_judgment",
+                    count > 0,
+                    Severity::Hard,
+                    move || {
+                        let reached = format!(
+                            "the negative judgment validator {from} published about report \
+                             {} reached {count} of the {others} other connected auditor(s)",
+                            short(&report),
+                        );
+                        // Why it forwarded nothing, where the harness knows.
+                        // A node that would not take the frame cannot
+                        // forward it, and a row that said only "reached 0"
+                        // would send its reader looking at the wrong code.
+                        match &answer {
+                            JudgmentAnswer::Read => reached,
+                            _ => format!(
+                                "{reached} -- and it never read the judgment \
+                                 (`n5_accepted_the_negative_judgment`), so this row \
+                                 reports a consequence and not a second defect"
+                            ),
+                        }
+                    },
+                )
+            })
+            .collect()
+    })
+}
+
+/// Did the NUT ask for a report it was told was invalid and does not hold?
+///
+/// `simple.md:801`: *"The node should obtain the work-report using CE 136 if
+/// it does not already have it."* And `:495-496` says who to ask: *"An
+/// auditor publishing or forwarding a negative judgment may be assumed to
+/// possess the referenced work-report. Such auditors should thus be queried
+/// first for missing reports."* So the row grades both halves -- that it
+/// asked, and that it asked the validator who made the claim.
+///
+/// **Hard**, since `findings.md` §55. It was soft while the probe named
+/// `0xd1` repeated -- a hash nothing in the run ever built -- because a node
+/// that works out it is not responsible for a report it cannot place, and
+/// declines to chase it, has not broken `:801`: `:800` conditions the whole
+/// list on a report *"that the node is responsible for auditing"*.
+///
+/// The subject now is a report the harness guaranteed for real and
+/// deliberately never distributed, and the judgment carries that report's
+/// guarantees as `:807` asks. Those guarantees are signed by the cohort the
+/// node's own assignment names for that core and slot, so the node can check
+/// them against what it already knows; what it cannot do is produce the
+/// report. That is `:801` word for word -- *"obtain the work-report using
+/// CE 136 if it does not already have it"* -- with nothing left to infer.
+///
+/// The harness serves the report when asked, which is the other half of
+/// making the row fair: posing a duty and then refusing the thing the duty
+/// needs would grade the node on something the harness had made
+/// impossible.
+pub fn asks_for_a_report_it_does_not_hold(ctx: &N5Ctx) -> Check {
+    let ctx = ctx.clone();
+    check("n5_ce136_request", Severity::Hard, move |_obs: &ObsLog| {
+        // Keyed on the withheld report, not merely on "not held": the row's
+        // strength is that this report is real and the node provably lacks
+        // it, and a probe about anything else does not carry that.
+        let withheld = ctx.withheld.clone();
+        let probes: Vec<&PublishedJudgment> = ctx
+            .published
+            .iter()
+            .filter(|p| {
+                !p.report_held_by_the_node
+                    && withheld
+                        .as_ref()
+                        .is_some_and(|w| w.report_hash == p.judgment.report_hash)
+            })
+            .collect();
+        let control = Control::new(
+            "n5_no_withheld_report_judged",
+            "a negative judgment the harness published about a report it guaranteed and \
+             withheld",
+            !probes.is_empty(),
+        );
+        if !control.present() {
+            return vec![control.absent("n5_ce136_request")];
+        }
+        probes
+            .iter()
+            .map(|probe| {
+                let report = probe.judgment.report_hash;
+                let asked: Vec<u16> = ctx
+                    .reports_asked
+                    .iter()
+                    .filter(|a| a.report_hash == report)
+                    .map(|a| a.peer)
+                    .collect();
+                let publisher = probe.peer;
+                let asked_the_publisher = asked.contains(&publisher);
+                let answer = probe.answer.clone();
+                log::check_detail(
+                    "n5_asked_for_the_judged_report",
+                    asked_the_publisher,
+                    Severity::Hard,
+                    move || {
+                        if asked_the_publisher {
+                            format!(
+                                "told report {} was invalid, the NUT asked validator \
+                                 {publisher} for it over CE 136",
+                                short(&report),
+                            )
+                        } else if asked.is_empty() && answer != JudgmentAnswer::Read {
+                            format!(
+                                "told report {} was invalid by validator {publisher}, the \
+                                 NUT opened no CE 136 for it -- and it never read the \
+                                 judgment (`n5_accepted_the_negative_judgment`), so this \
+                                 row reports a consequence and not a second defect",
+                                short(&report),
+                            )
+                        } else if asked.is_empty() {
+                            format!(
+                                "told report {} was invalid by validator {publisher}, with \
+                                 the guarantees `simple.md:807` asks for, the NUT opened no \
+                                 CE 136 for it -- `:801` says to obtain a report it does not \
+                                 already have",
+                                short(&report),
+                            )
+                        } else {
+                            format!(
+                                "told report {} was invalid by validator {publisher}, the \
+                                 NUT asked {asked:?} for it and not {publisher}, whom \
+                                 `simple.md:495-496` says to query first",
+                                short(&report),
+                            )
+                        }
+                    },
+                )
+            })
+            .collect()
+    })
+}
+
+/// Did the NUT ask a guarantor for the bundle it needs to audit?
+///
+/// `simple.md:589-590` is CE 147's request side: *"this protocol should be
+/// used by auditors to request work-package bundles from guarantors for
+/// auditing. In case the guarantor fails to provide the valid bundle, the
+/// auditor should fall back to recovering the bundle with CE 138."*
+///
+/// The harness has served this protocol since the CE 147 lane was built and
+/// has never seen the node use it, for a reason `findings.md` §50 records:
+/// every report the node audited in a run was one it had guaranteed itself,
+/// so it already held every bundle it was obliged to audit and had nothing
+/// to ask anyone for. It had one other reason too, which §50 did not know:
+/// until 2026-12-09 the emulator had no CE 147 arm at all and **reset** any
+/// request the node made, so a node that did ask would have been recorded as
+/// one that did not (§55).
+///
+/// Gated on the harness having served the node the report over CE 136. That
+/// is the precondition that makes the request owed: the node now holds a
+/// report it did not guarantee, is responsible for auditing it, and does not
+/// hold its bundle. Without that, the row says it was not exercised rather
+/// than failing a node that had nothing to ask for.
+///
+/// **Which** guarantor is not graded. `:589` says "from guarantors", and the
+/// cohort is in the message so a run that asked a non-guarantor is visible,
+/// but the sentence names no preference the way `:495-496` does for CE 136.
+pub fn requests_the_bundle_for_auditing(ctx: &N5Ctx) -> Check {
+    let ctx = ctx.clone();
+    check("n5_ce147_request", Severity::Hard, move |obs: &ObsLog| {
+        let withheld = ctx.withheld.clone();
+        // Served, not merely asked for: the duty to fetch the bundle
+        // follows from the node *holding* the report, and a request the
+        // harness never answered leaves it holding nothing.
+        let served = withheld.as_ref().is_some_and(|w| {
+            ctx.reports_asked
+                .iter()
+                .any(|a| a.report_hash == w.report_hash)
+                && obs.first(ObsKind::Other(EMU_SERVED_136)).is_some()
+        });
+        let control = Control::new(
+            "n5_no_report_served_to_audit",
+            "a report the harness served the NUT over CE 136 after judging it invalid",
+            served,
+        );
+        if !control.present() {
+            return vec![control.absent("n5_ce147_request")];
+        }
+        let Some(withheld) = withheld else {
+            return vec![control.absent("n5_ce147_request")];
+        };
+        let asked: Vec<&BundleAsked> = ctx
+            .bundles_asked
+            .iter()
+            .filter(|b| b.erasure_root == withheld.erasure_root)
+            .collect();
+        let peers: Vec<u16> = asked.iter().map(|b| b.peer).collect();
+        let from_a_guarantor = peers.iter().any(|p| withheld.cohort.contains(p));
+        let cohort = withheld.cohort.clone();
+        let root = withheld.erasure_root;
+        let report = withheld.report_hash;
+        vec![log::check_detail(
+            "n5_asked_a_guarantor_for_the_bundle",
+            !asked.is_empty(),
+            Severity::Hard,
+            move || {
+                if asked.is_empty() {
+                    format!(
+                        "served report {} over CE 136, the NUT opened no CE 147 for its \
+                         bundle under root {} -- `simple.md:589` makes that an auditor's \
+                         first move, with CE 138 recovery only as the fallback when a \
+                         guarantor fails to provide it",
+                        short(&report),
+                        short(&root),
+                    )
+                } else if from_a_guarantor {
+                    format!(
+                        "served report {} over CE 136, the NUT asked validator(s) {peers:?} \
+                         for its bundle over CE 147, and {cohort:?} guaranteed it",
+                        short(&report),
+                    )
+                } else {
+                    format!(
+                        "served report {} over CE 136, the NUT asked validator(s) {peers:?} \
+                         for its bundle over CE 147 -- none of them guaranteed it; {cohort:?} \
+                         did, and `simple.md:589` says to ask a guarantor",
+                        short(&report),
+                    )
+                }
+            },
+        )]
+    })
+}
+
+/// Did the NUT audit the report it was told was invalid, and publish its own
+/// judgment?
+///
+/// `simple.md:805-806`, the third of the three duties `:800` opens: *"the
+/// node should audit the work-report, if it has not already done so,
+/// publishing its own judgment following this."*
+///
+/// This is the duty the receive side could not reach until the harness had a
+/// report the node had **not** already audited to pose. The forwarding probe
+/// names a report the node guaranteed and judged itself, which satisfies
+/// *"if it has not already done so"* before the sentence begins; the
+/// withheld report does not, because the node has never seen it.
+///
+/// Graded on the node publishing a judgment **about that report**, either
+/// verdict. `:806` asks for a judgment, not for a particular one: the
+/// harness called the report invalid and the node is entitled to disagree,
+/// and a row that insisted on agreement would be grading the node against
+/// the harness's claim rather than against the protocol. What it may not do
+/// is stay silent.
+///
+/// Gated on the harness having served the report, for the same reason
+/// [`requests_the_bundle_for_auditing`] is: a node that was told a report is
+/// invalid and could not obtain it owes no audit of it.
+pub fn publishes_its_own_judgment(ctx: &N5Ctx) -> Check {
+    let ctx = ctx.clone();
+    check("n5_ce145_audit", Severity::Hard, move |obs: &ObsLog| {
+        let withheld = ctx.withheld.clone();
+        let served = withheld.as_ref().is_some_and(|w| {
+            ctx.reports_asked
+                .iter()
+                .any(|a| a.report_hash == w.report_hash)
+                && obs.first(ObsKind::Other(EMU_SERVED_136)).is_some()
+        });
+        let control = Control::new(
+            "n5_no_unaudited_report_judged",
+            "a report the harness judged invalid, withheld, and then served to the NUT",
+            served,
+        );
+        if !control.present() {
+            return vec![control.absent("n5_ce145_audit")];
+        }
+        let Some(withheld) = withheld else {
+            return vec![control.absent("n5_ce145_audit")];
+        };
+        let report = withheld.report_hash;
+        // The node's own, not a forward of the harness's: a judgment coming
+        // back carrying the harness's signature is `n5_ce145_forward`'s
+        // subject, and counting it here would pass a node that only relayed.
+        let own: Vec<&HeardJudgment> = ctx
+            .judgments
+            .iter()
+            .filter(|j| {
+                j.judgment.report_hash == report && !ctx.was_published_by_the_harness(&j.judgment)
+            })
+            .collect();
+        let verdicts: Vec<&str> = own
+            .iter()
+            .map(|j| match j.judgment.validity {
+                Validity::Valid => "valid",
+                Validity::Invalid(_) => "invalid",
+            })
+            .collect();
+        vec![log::check_detail(
+            "n5_published_its_own_judgment",
+            !own.is_empty(),
+            Severity::Hard,
+            move || {
+                if own.is_empty() {
+                    format!(
+                        "told report {} was invalid and served it over CE 136, the NUT \
+                         published no judgment of its own about it -- `simple.md:805-806` \
+                         asks it to audit a report it has not audited and publish what it \
+                         found",
+                        short(&report),
+                    )
+                } else {
+                    format!(
+                        "told report {} was invalid and served it over CE 136, the NUT \
+                         audited it and published its own judgment(s): {verdicts:?}",
+                        short(&report),
+                    )
+                }
+            },
+        )]
+    })
+}
+
 /// Verify one judgment's Ed25519 signature.
 ///
 /// The signed message is the context string and the report hash and nothing
@@ -1263,6 +1908,11 @@ pub fn all(ctx: &N5Ctx) -> Vec<Check> {
         judgments_are_signed(ctx),
         judgments_declare_their_signer(ctx),
         judges_honest_work_valid(ctx),
+        accepts_a_negative_judgment(ctx),
+        forwards_a_negative_judgment(ctx),
+        asks_for_a_report_it_does_not_hold(ctx),
+        requests_the_bundle_for_auditing(ctx),
+        publishes_its_own_judgment(ctx),
         announces_in_the_current_format(ctx),
         judgments_decode(ctx),
     ]
@@ -1989,5 +2639,314 @@ mod ce145_tests {
     fn no_frame_at_all_leaves_the_format_row_unexercised() {
         let results = run(judgments_decode(&one_available()));
         assert_eq!(results, vec![("n5_no_judgment_frame".to_string(), false)]);
+    }
+
+    // --- The receive side, `simple.md:800-806` -------------------------
+
+    /// A judgment the harness published, and which therefore must not count
+    /// as one of the node's own.
+    fn harness_judgment(report: u8, from: u16) -> Judgment {
+        let signature = jam_std_common::SecretKeyset::trivial(u32::from(from))
+            .ed25519
+            .sign(&ed25519::Message::Judgement(
+                false,
+                jam_types::WorkReportHash([report; 32]),
+            ));
+        Judgment {
+            epoch_index: 0,
+            // Declared as the NUT on purpose. The partition keys on the
+            // signature, and a test that made the two agree could not tell
+            // whether it keys on the right one.
+            validator_index: NUT as u16,
+            validity: Validity::Invalid(jamnp_s::codec::ce141_145::Guarantee {
+                slot: 0,
+                signatures: Vec::new(),
+            }),
+            report_hash: [report; 32],
+            signature: signature.0.to_bytes(),
+        }
+    }
+
+    /// A judgment the harness published and the node read. The duty rows
+    /// are about what a node does with a judgment it has taken, so every
+    /// test of them poses one it took.
+    fn published(report: u8, from: u16, held: bool) -> PublishedJudgment {
+        PublishedJudgment {
+            peer: from,
+            at_wall_ms: 0,
+            judgment: harness_judgment(report, from),
+            report_held_by_the_node: held,
+            answer: JudgmentAnswer::Read,
+        }
+    }
+
+    fn refused(report: u8, from: u16, held: bool) -> PublishedJudgment {
+        PublishedJudgment {
+            answer: JudgmentAnswer::Refused(
+                "Message size 108 outside expected range 0..=103".into(),
+            ),
+            ..published(report, from, held)
+        }
+    }
+
+    #[test]
+    fn a_judgment_the_node_read_passes_the_acceptance_row() {
+        let ctx = N5Ctx {
+            published: vec![published(9, 1, true)],
+            ..one_judged()
+        };
+        assert_eq!(
+            run(accepts_a_negative_judgment(&ctx)),
+            vec![("n5_accepted_the_negative_judgment".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn a_judgment_the_node_would_not_take_fails_it() {
+        let ctx = N5Ctx {
+            published: vec![refused(9, 1, true)],
+            ..one_judged()
+        };
+        assert_eq!(
+            run(accepts_a_negative_judgment(&ctx)),
+            vec![("n5_accepted_the_negative_judgment".to_string(), false)]
+        );
+    }
+
+    /// A node that never closes its half has not accepted it either:
+    /// `simple.md:827` ends the stream with a FIN.
+    #[test]
+    fn a_stream_the_node_left_open_fails_it() {
+        let ctx = N5Ctx {
+            published: vec![PublishedJudgment {
+                answer: JudgmentAnswer::NoAnswer,
+                ..published(9, 1, true)
+            }],
+            ..one_judged()
+        };
+        assert_eq!(
+            run(accepts_a_negative_judgment(&ctx)),
+            vec![("n5_accepted_the_negative_judgment".to_string(), false)]
+        );
+    }
+
+    /// The acceptance row and the forwarding row are separate facts, and a
+    /// refusal must fail both while only one of them is the defect. The
+    /// forwarding row says as much in its message rather than passing.
+    #[test]
+    fn a_refused_judgment_still_fails_the_forwarding_row() {
+        let ctx = N5Ctx {
+            published: vec![refused(9, 1, true)],
+            judgments: Vec::new(),
+            ..one_judged()
+        };
+        assert_eq!(
+            run(forwards_a_negative_judgment(&ctx)),
+            vec![("n5_forwarded_the_negative_judgment".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn a_judgment_the_harness_signed_is_not_one_the_node_published() {
+        let ctx = N5Ctx {
+            published: vec![published(9, 1, true)],
+            judgments: vec![
+                judged(2, harness_judgment(9, 1)),
+                judged(1, judgment(9, true)),
+            ],
+            ..one_judged()
+        };
+        // Both carry the NUT's validator index; only the second is the
+        // NUT's. Keying on the index would put both on the same side.
+        assert_eq!(ctx.own_judgments().len(), 1);
+        assert_eq!(ctx.forwarded_judgments().len(), 1);
+        assert!(matches!(
+            ctx.own_judgments()[0].judgment.validity,
+            Validity::Valid
+        ));
+    }
+
+    #[test]
+    fn forwarding_a_negative_judgment_to_another_auditor_passes() {
+        let ctx = N5Ctx {
+            published: vec![published(9, 1, true)],
+            judgments: vec![judged(2, harness_judgment(9, 1))],
+            ..one_judged()
+        };
+        assert_eq!(
+            run(forwards_a_negative_judgment(&ctx)),
+            vec![("n5_forwarded_the_negative_judgment".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn keeping_it_fails() {
+        let ctx = N5Ctx {
+            published: vec![published(9, 1, true)],
+            judgments: Vec::new(),
+            ..one_judged()
+        };
+        assert_eq!(
+            run(forwards_a_negative_judgment(&ctx)),
+            vec![("n5_forwarded_the_negative_judgment".to_string(), false)]
+        );
+    }
+
+    /// Sending it back where it came from is not forwarding it.
+    #[test]
+    fn echoing_it_to_the_publisher_fails() {
+        let ctx = N5Ctx {
+            published: vec![published(9, 1, true)],
+            judgments: vec![judged(1, harness_judgment(9, 1))],
+            ..one_judged()
+        };
+        assert_eq!(
+            run(forwards_a_negative_judgment(&ctx)),
+            vec![("n5_forwarded_the_negative_judgment".to_string(), false)]
+        );
+    }
+
+    /// A run where the harness published nothing grades nothing, and says so
+    /// rather than failing the node for a probe that never happened.
+    #[test]
+    fn no_published_judgment_leaves_the_forwarding_row_unexercised() {
+        let results = run(forwards_a_negative_judgment(&one_judged()));
+        assert_eq!(
+            results,
+            vec![("n5_no_negative_judgment_published".to_string(), false)]
+        );
+    }
+
+    /// The report the harness guaranteed and withheld, which is the fetch
+    /// row's only subject: a probe about anything else carries no
+    /// guarantees the node can check, and the row would be back to the
+    /// reading that kept it soft (`findings.md` §55).
+    fn withheld(report: u8) -> WithheldReport {
+        WithheldReport {
+            report_hash: [report; 32],
+            erasure_root: [0xe7; 32],
+            cohort: vec![1, 3, 4],
+        }
+    }
+
+    #[test]
+    fn asking_the_publisher_for_a_report_it_does_not_hold_passes() {
+        let ctx = N5Ctx {
+            published: vec![published(7, 1, false)],
+            withheld: Some(withheld(7)),
+            reports_asked: vec![ReportAsked {
+                peer: 1,
+                at_wall_ms: 0,
+                report_hash: [7u8; 32],
+            }],
+            ..one_judged()
+        };
+        assert_eq!(
+            run(asks_for_a_report_it_does_not_hold(&ctx)),
+            vec![("n5_asked_for_the_judged_report".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn not_asking_at_all_fails() {
+        let ctx = N5Ctx {
+            published: vec![published(7, 1, false)],
+            withheld: Some(withheld(7)),
+            ..one_judged()
+        };
+        assert_eq!(
+            run(asks_for_a_report_it_does_not_hold(&ctx)),
+            vec![("n5_asked_for_the_judged_report".to_string(), false)]
+        );
+    }
+
+    /// `simple.md:495-496` names whom to ask, so asking somebody else is a
+    /// different answer from asking nobody and fails the same row.
+    #[test]
+    fn asking_a_validator_that_never_claimed_to_have_it_fails() {
+        let ctx = N5Ctx {
+            published: vec![published(7, 1, false)],
+            withheld: Some(withheld(7)),
+            reports_asked: vec![ReportAsked {
+                peer: 2,
+                at_wall_ms: 0,
+                report_hash: [7u8; 32],
+            }],
+            ..one_judged()
+        };
+        assert_eq!(
+            run(asks_for_a_report_it_does_not_hold(&ctx)),
+            vec![("n5_asked_for_the_judged_report".to_string(), false)]
+        );
+    }
+
+    /// A CE 136 for a different report is not an answer to this judgment.
+    #[test]
+    fn asking_for_some_other_report_fails() {
+        let ctx = N5Ctx {
+            published: vec![published(7, 1, false)],
+            withheld: Some(withheld(7)),
+            reports_asked: vec![ReportAsked {
+                peer: 1,
+                at_wall_ms: 0,
+                report_hash: [9u8; 32],
+            }],
+            ..one_judged()
+        };
+        assert_eq!(
+            run(asks_for_a_report_it_does_not_hold(&ctx)),
+            vec![("n5_asked_for_the_judged_report".to_string(), false)]
+        );
+    }
+
+    /// The fetch row ignores a judgment about a report the node holds: that
+    /// one reaches the forwarding duty, and `:801` does not apply.
+    #[test]
+    fn a_judgment_about_a_held_report_leaves_the_fetch_row_unexercised() {
+        let ctx = N5Ctx {
+            published: vec![published(9, 1, true)],
+            withheld: Some(withheld(7)),
+            ..one_judged()
+        };
+        assert_eq!(
+            run(asks_for_a_report_it_does_not_hold(&ctx)),
+            vec![("n5_no_withheld_report_judged".to_string(), false)]
+        );
+    }
+
+    /// A run that withheld nothing has no credible subject, so the row
+    /// declines to grade rather than failing on `0xd1`-style evidence the
+    /// node is entitled to ignore. This is the gate that lets the row be
+    /// hard at all.
+    #[test]
+    fn a_judgment_about_no_withheld_report_leaves_the_fetch_row_unexercised() {
+        let ctx = N5Ctx {
+            published: vec![published(7, 1, false)],
+            ..one_judged()
+        };
+        assert_eq!(
+            run(asks_for_a_report_it_does_not_hold(&ctx)),
+            vec![("n5_no_withheld_report_judged".to_string(), false)]
+        );
+    }
+
+    /// The bundle request and the audit are gated on the harness having
+    /// served the report, so a run where the node never asked grades
+    /// neither -- it owes nothing about a report it was never given.
+    #[test]
+    fn a_report_the_node_never_asked_for_leaves_the_later_rows_unexercised() {
+        let ctx = N5Ctx {
+            published: vec![published(7, 1, false)],
+            withheld: Some(withheld(7)),
+            ..one_judged()
+        };
+        assert_eq!(
+            run(requests_the_bundle_for_auditing(&ctx)),
+            vec![("n5_no_report_served_to_audit".to_string(), false)]
+        );
+        assert_eq!(
+            run(publishes_its_own_judgment(&ctx)),
+            vec![("n5_no_unaudited_report_judged".to_string(), false)]
+        );
     }
 }

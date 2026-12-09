@@ -697,11 +697,11 @@ are properties a lane must assert rather than infer:
 |---|---|---|
 | CE 144 initial tranche `:746-785` | per block with newly available reports: `[Announcement]`, each `HeaderHash ++ ValIdx ++ 0 ++ s₀(96)`; no core declared `:762-764`; **must** broadcast whenever newly required `:750-753`; none announced twice `:755-756`; nothing for reports audited because of a negative judgment `:752-753` | an announcement carrying a tranche byte, or a core on an initial-tranche intent → the node must not act on it |
 | CE 144 later tranche `:765-766` | one work-report per announcement, `1 ++ Core Index` and `S(r)`; the tranche derivable from the signature and matching the one the harness forced | an intent discriminator outside {0,1} → reset |
-| CE 147 `:585-598` | **serves own bundles — built 2026-12-04**: answers an auditor for a root it guaranteed, the bytes code to that root (asked of a second, non-exporting package, so the root is recomputable), and a root it never held is refused. Requesting the bundle from a guarantor first and falling back to 138 `:590` is **not** built — see below | serves nothing, serves other bytes, serves half of it, serves anything for any root |
+| CE 147 `:585-598` | **serves own bundles — built 2026-12-04**: answers an auditor for a root it guaranteed, the bytes code to that root (asked of a second, non-exporting package, so the root is recomputable), and a root it never held is refused. **Request side built 2026-12-09**: told a report the harness guaranteed and withheld is invalid, and served that report over CE 136, the node must ask a guarantor for its bundle `:589-590` (`findings.md` §55) | serves nothing, serves other bytes, serves half of it, serves anything for any root; and, on the request side, obtains the report and asks nobody, or asks a peer that guaranteed nothing |
 | CE 145 `:787-828` | **built 2026-12-04**: every report the run required an audit of is judged `:792-794`, no report it did not is `:750-753`, each judgment reaches every connected auditor `:795-799`, its Ed25519 signature verifies under `jam_valid`/`jam_invalid ++ WRHash`, it declares its own validator index `:821`, the frame is a bare `[Judgment]` `:825`, and a negative verdict on the reference's own work is reported *(soft)*. The epoch index is recorded and **not** asserted — `:821` and `:749-751` compute it differently for a report from the epoch before (`findings.md` §51) | eight in `m2-sim`: never judges, judges an unowed report, tells one peer, signs under the other verdict's context, declares another validator, judges honest work invalid, a truncated frame, a length-prefixed batch |
-| Negative judgment — **not built** | emulated guarantors include an invalid report (two emulated signatures) and serve the real bundle → NUT publishes `Validity = 0 ++ Guarantee`; forwards received negative judgments to grid neighbours `:805-807`; disputes extrinsic in its next block. This is CE 145's *receive* side and the lane's next reachable work: unlike CE 144's receive side it is blocked by no format question, only by the scenario (`findings.md` §51) | emulated negative judgment on a valid report → NUT publishes `Validity = 1`; fault recorded |
+| Negative judgment — **built 2026-12-08/09** | the harness signs and publishes negative judgments of its own, and grades all three duties `:800-806` opens: the node must obtain a report it does not hold over CE 136 `:801`, forward the judgment past the peer that sent it `:803-805`, and audit and publish its own judgment `:805-806`. The subject of the last two is a report the harness guaranteed and **deliberately never distributed**, carrying the guarantees `:807` asks for, which is what makes `:801` gradeable without an inference (`findings.md` §52, §55). Disputes extrinsic not graded | in `m2-sim`: refuses the judgment, does not forward it, echoes it back to the publisher, does not ask for the report, asks the wrong peer, obtains the report and asks nobody for the bundle, publishes no judgment of its own |
 | Batching | a CE 145 message carrying judgments from two auditors on two reports in two epochs is accepted whole `:814-815`; a CE 144 message carrying two announcements likewise `:773` | a vector whose compact length overstates its contents → reset |
-| CE 136 `:487-504` | serves held reports; on an unknown negatively-judged report requests it from the judging peer `:494-495` | — |
+| CE 136 `:487-504` | serves held reports; on an unknown negatively-judged report requests it from the judging peer `:494-495`. **Graded hard since 2026-12-09**, because the subject is a report the harness really guaranteed rather than a hash nobody built — the harness also serves it, so the duties after `:801` are reachable (`findings.md` §55) | in `m2-sim`: asks nobody, asks a peer that never claimed to have it |
 
 **The CE 147 serve side is built; the request side cannot be reached yet.**
 A guarantor owes an auditor the bundle (`simple.md:589-590`), and the NUT is a
@@ -727,12 +727,17 @@ at planning time it does not exist — so the runner keeps looking after the
 plan is laid and the assurance loop asks once the root appears.
 
 The *request* side — the node asking a guarantor before falling back to CE
-138 — is unreachable rather than unwritten. The node audits and judges in
-these runs, but every report it audits is one it guaranteed itself, so it
-holds the bundle and has nothing to ask for: the first live N5 run carried
-twenty CE 144 announcements, twenty CE 145 judgments and **no** CE 147
-request at all. Reaching that row needs a report the NUT did not guarantee
-driven to availability, which is a run shape the harness does not produce.
+138 — was unreachable rather than unwritten until 2026-12-09, and for two
+reasons rather than one. Every report the node audits in a run is one it
+guaranteed itself, so it holds the bundle and has nothing to ask for: the
+first live N5 run carried twenty CE 144 announcements, twenty CE 145
+judgments and **no** CE 147 request at all. And had it asked, the emulator
+would have **reset** the stream — there was no CE 147 arm in the dispatch at
+all, so a node doing the right thing would have been recorded as one that did
+nothing. Both are fixed: the harness serves CE 147, and the run poses a
+report the node did not guarantee by guaranteeing one and withholding it,
+which is a shape it can produce without driving anything to availability
+(`findings.md` §55).
 
 Against polkajam all three rows hard-pass in `ce147-root-2` (2026-12-04):
 the node serves the bundles auditors ask for, refuses a root no guarantor
@@ -758,9 +763,10 @@ node that signs correctly and labels itself as its neighbour fails exactly
 one row rather than both.
 
 What the lane leaves alone is the epoch index, which `:821` and `:749-751`
-compute differently for a report from the epoch before, and the negative
-judgment's guarantee bound, which has no subject while the packages are
-honest. Against polkajam the shape question turned out not to arise at all:
+compute differently for a report from the epoch before. The negative
+judgment's guarantee bound had no subject while the packages were honest; it
+has one since 2026-12-09, because the harness signs its own negative
+judgments and carries the real guarantees of a report it withheld (§55). Against polkajam the shape question turned out not to arise at all:
 the node sends the **current** revision on CE 145 while sending the
 superseded one on CE 144, in the same run (`findings.md` §51).
 

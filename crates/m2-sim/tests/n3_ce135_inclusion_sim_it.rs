@@ -144,16 +144,32 @@ async fn grade_inclusion(fault: SimFault) -> Vec<(&'static str, Outcome)> {
         )
         .await
         .expect("the validator connects");
-    let sending = tokio::spawn(m2_emu::report_io::spawn_report_sender(
-        connection.clone(),
-        dist_slot,
-        NUT_INDEX as u16,
-        Arc::clone(&harness_chain),
-        emu.trace(),
-        emu.obs(),
-        emu.distributed(),
-        EMU_INDICES[0] as u16,
-    ));
+    let sending = tokio::spawn({
+        let (chain, trace, obs, distributed) = (
+            Arc::clone(&harness_chain),
+            emu.trace(),
+            emu.obs(),
+            emu.distributed(),
+        );
+        let connection = connection.clone();
+        async move {
+            // Composed and sent in two steps, the way the emulator drives
+            // it: the claim that sits between them in a real run is the
+            // emulator's, and this test holds the only connection there is.
+            let plan = m2_emu::report_io::compose_report_for(&chain, NUT_INDEX as u16, dist_slot)
+                .await
+                .expect("the reference composes a report to distribute");
+            m2_emu::report_io::send_report(
+                &connection,
+                &plan,
+                &trace,
+                &obs,
+                &distributed,
+                EMU_INDICES[0] as u16,
+            )
+            .await
+        }
+    });
 
     // Drive the chain until the node has authored a block after the report
     // went out, which is the earliest point the row has anything to say.

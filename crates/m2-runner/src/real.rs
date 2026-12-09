@@ -80,6 +80,14 @@ pub(crate) struct RealRunData {
     pub(crate) nut_announcements: m2_scenario::scenarios::n5::HeardAnnouncements,
     /// CE 145 judgments the NUT published, by the peer that heard each.
     pub(crate) nut_judgments: m2_scenario::scenarios::n5::HeardJudgments,
+    /// CE 136 work-report requests the NUT opened, by the peer each reached.
+    pub(crate) nut_reports_asked: m2_scenario::scenarios::n5::ReportsAsked,
+    /// CE 147 bundle requests the NUT opened, by the peer each reached.
+    pub(crate) nut_bundles_asked: m2_scenario::scenarios::n5::BundlesAsked,
+    /// Negative judgments the harness published, for N5's receive side.
+    pub(crate) published_judgments: Arc<Mutex<Vec<m2_scenario::scenarios::n5::PublishedJudgment>>>,
+    /// The report the run guaranteed, judged invalid and never distributed.
+    pub(crate) withheld_report: Option<m2_reference::reports::ScheduledReport>,
     /// The NUT's Ed25519 public key, which the run generated and so knows.
     ///
     /// Carried so N5 can verify a judgment's signature outright instead of
@@ -324,6 +332,21 @@ fn build_n5_ctx(data: &RealRunData) -> m2_scenario::scenarios::n5::N5Ctx {
         .expect("the announcements")
         .clone();
     let judgments = data.nut_judgments.lock().expect("the judgments").clone();
+    let published = data
+        .published_judgments
+        .lock()
+        .expect("the published judgments")
+        .clone();
+    let reports_asked = data
+        .nut_reports_asked
+        .lock()
+        .expect("the report requests")
+        .clone();
+    let bundles_asked = data
+        .nut_bundles_asked
+        .lock()
+        .expect("the bundle requests")
+        .clone();
     m2_scenario::scenarios::n5::N5Ctx {
         heard,
         blocks,
@@ -332,6 +355,16 @@ fn build_n5_ctx(data: &RealRunData) -> m2_scenario::scenarios::n5::N5Ctx {
         bundles: bundles_with_roots(data),
         judgments,
         nut_ed25519: Some(data.nut_ed25519),
+        published,
+        reports_asked,
+        bundles_asked,
+        withheld: data.withheld_report.as_ref().map(|r| {
+            m2_scenario::scenarios::n5::WithheldReport {
+                report_hash: r.report_hash,
+                erasure_root: r.erasure_root,
+                cohort: r.cohort.clone(),
+            }
+        }),
     }
 }
 

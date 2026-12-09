@@ -43,8 +43,8 @@ use jamnp_s::codec::ce144_wire::{SupersededAnnouncement, SupersededMessage};
 use jamnp_s::codec::up0::{Announcement, Final, Handshake};
 use jamnp_s::endpoint::{EndpointConfig, EndpointError};
 use jamnp_s::framing::{
-    frame, frame_message, FrameReader, CE128, CE129, CE131, CE132, CE133, CE134, CE135, CE137,
-    CE138, CE139, CE140, CE141, CE142, CE143, CE144, CE145, CE146, CE147, CE148, UP,
+    frame, frame_message, FrameReader, CE128, CE129, CE131, CE132, CE133, CE134, CE135, CE136,
+    CE137, CE138, CE139, CE140, CE141, CE142, CE143, CE144, CE145, CE146, CE147, CE148, UP,
 };
 use jamnp_s::transport::{Conn, RecvHalf, SendHalf, Transport};
 use m2_reference::chain::RefChain;
@@ -473,6 +473,59 @@ pub enum SimFault {
     /// verdict -- which is the only shape in which a disagreement about the
     /// work itself is reportable.
     AuditJudgesHonestWorkInvalid,
+    /// Refuse the CE 145 frame itself, by closing the connection over it.
+    ///
+    /// Not a duty failure but the thing that makes the duties unreachable,
+    /// and the defect polkajam has: it caps a CE 145 message at the 103
+    /// bytes of a *positive* judgment, so every negative judgment -- the
+    /// only kind `simple.md:800-806` is about -- is over the cap and takes
+    /// the connection down with it (`findings.md` §53). Posed the same way,
+    /// with the node's own words.
+    AuditRefusesANegativeJudgment,
+    /// Receive a negative judgment and keep it (`simple.md:803-805`).
+    ///
+    /// The receive side's counterpart of
+    /// [`SimFault::AuditNeverAnnounces`]: a node that audits and judges
+    /// correctly, and silently drops what it is told about somebody else's
+    /// verdict. Nothing on the send side notices.
+    AuditDoesNotForwardANegativeJudgment,
+    /// Send a received negative judgment back where it came from, and
+    /// nowhere else.
+    ///
+    /// The near-miss a forwarding bug produces, and the one a row counting
+    /// CE 145 frames rather than their recipients would pass: the judgment
+    /// travels, and reaches nobody who did not already have it.
+    AuditEchoesANegativeJudgmentBack,
+    /// Be told a report this node does not hold is invalid, and not ask for
+    /// it (`simple.md:801`).
+    AuditDoesNotAskForAJudgedReport,
+    /// Ask for it, but of a validator that never claimed to have it.
+    ///
+    /// `simple.md:495-496` says the auditor that published the negative
+    /// judgment may be assumed to possess the report and should be queried
+    /// first. This node asks anybody else, so it fails the half of the row
+    /// that is about *whom* and not about *whether*.
+    AuditAsksTheWrongPeerForAJudgedReport,
+    /// Obtain the report, and never ask a guarantor for the bundle it needs
+    /// to audit it (`simple.md:589-590`).
+    ///
+    /// The quiet failure the CE 147 request-side row exists for: a node that
+    /// holds a report it must audit and asks nobody for the bundle looks,
+    /// on every other row, exactly like one that was never told anything.
+    AuditDoesNotAskForTheBundle,
+    /// Ask for the bundle, but of a validator that guaranteed nothing.
+    ///
+    /// `:589` says to ask guarantors. Separated from the row's pass
+    /// condition on purpose -- the row passes on having asked and names the
+    /// cohort in its message -- so this fault documents the distinction
+    /// rather than failing on it.
+    AuditAsksANonGuarantorForTheBundle,
+    /// Obtain the report, audit nothing, and publish no judgment of its own
+    /// (`simple.md:805-806`).
+    ///
+    /// The third of the three duties `:800` opens, and the one no run could
+    /// pose until the harness had a report the node had not already audited.
+    AuditDoesNotPublishItsOwnJudgment,
     /// Send a CE 145 frame that does not decode as `[Judgment]`.
     AuditJudgmentUnreadableBytes,
     /// Write the batch with `Vec`'s own compact length in front of it.
@@ -579,6 +632,12 @@ pub struct SimNode {
     /// Tickets this node forwarded as proxy, by id, so it can forward one
     /// again once a block of its own carries it.
     forwarded: Mutex<Vec<([u8; 32], TicketDistribution)>>,
+    /// Work-reports this node holds, which for a stand-in that audits
+    /// nothing means the ones it published a judgment about. What it holds
+    /// is what decides which of `simple.md:800-806`'s duties an arriving
+    /// negative judgment reaches, so it has to be recorded rather than
+    /// assumed.
+    reports_held: Mutex<Vec<[u8; 32]>>,
     /// The bundle this node is a guarantor of, coded into servable shards.
     ///
     /// `None` until a test hands it one. A node that holds nothing answers
@@ -712,6 +771,7 @@ impl SimNode {
             announce: broadcast::Sender::new(16),
             own_blocks: Mutex::new(Vec::new()),
             forwarded: Mutex::new(Vec::new()),
+            reports_held: Mutex::new(Vec::new()),
             available: Mutex::new(None),
             sharing_peers: Mutex::new(Vec::new()),
             refused_assurances: Mutex::new(Vec::new()),
@@ -1313,6 +1373,7 @@ impl SimNode {
                 self.receive_preimage_announcement(&connection, &content)
                     .await
             }
+            CE145 => self.receive_judgment(&connection, peer, &content).await,
             _ => self.unserved_kind(&connection, kind).await,
         }
     }
@@ -1331,6 +1392,207 @@ impl SimNode {
             // end it, which is the opposite of the fault being posed.
             SimFault::HangsOnUnknownKind => std::future::pending::<()>().await,
             _ => {}
+        }
+    }
+
+    /// Receive a negative judgment and do what `simple.md:800-806` asks.
+    ///
+    /// Two of the three duties, because the third cannot be posed against a
+    /// stand-in that audits nothing: it forwards the judgment to every other
+    /// auditor, and asks the publisher for a report it does not hold. Which
+    /// of those a judgment reaches depends on the judgment, not on this
+    /// node -- it holds the reports it was told about over CE 135 and no
+    /// others.
+    async fn receive_judgment(&self, connection: &Conn, from: Option<u16>, content: &[u8]) {
+        // Who sent it is the whole of `:495-496`, so a connection the
+        // stand-in cannot name a validator for is one it cannot answer:
+        // it would not know whom to query first.
+        let Some(from) = from else {
+            return;
+        };
+        let Ok(judgment) = Judgment::decode(&mut &content[..]) else {
+            return;
+        };
+        if self.fault == SimFault::AuditRefusesANegativeJudgment
+            && matches!(judgment.validity, Validity::Invalid(_))
+        {
+            connection.close(257, "Message size 108 outside expected range 0..=103");
+            return;
+        }
+        if matches!(judgment.validity, Validity::Valid) {
+            // `:800` is about negative judgments. A positive one obliges
+            // nothing, and a stand-in that forwarded it would make the row
+            // pass for the wrong reason.
+            return;
+        }
+        if self.holds_report(&judgment.report_hash) {
+            self.forward_judgment(from, &judgment).await;
+        } else {
+            self.ask_for_report(connection, from, &judgment).await;
+        }
+    }
+
+    /// Is this a report this node was told about over CE 135?
+    fn holds_report(&self, report_hash: &[u8; 32]) -> bool {
+        self.reports_held
+            .lock()
+            .expect("sim reports")
+            .iter()
+            .any(|held| held == report_hash)
+    }
+
+    /// Pass a negative judgment on to the other auditors (`:803-805`).
+    async fn forward_judgment(&self, from: u16, judgment: &Judgment) {
+        if self.fault == SimFault::AuditDoesNotForwardANegativeJudgment {
+            return;
+        }
+        let wire = frame(CE145, &judgment.encode());
+        let peers: Vec<(u16, Conn)> = self
+            .peers
+            .lock()
+            .expect("sim peers")
+            .iter()
+            .filter(|(peer, _)| {
+                // Back to the publisher only when the fault asks for it:
+                // an echo is not a forward, and the row says so.
+                if self.fault == SimFault::AuditEchoesANegativeJudgmentBack {
+                    *peer == from
+                } else {
+                    *peer != from
+                }
+            })
+            .cloned()
+            .collect();
+        for (_, conn) in peers {
+            let Ok((mut send, _recv)) = conn.open_bi().await else {
+                continue;
+            };
+            if send.write_all(&wire).await.is_ok() {
+                send.finish();
+            }
+        }
+    }
+
+    /// Ask for a report this node was told was invalid (`:801`, `:495-496`),
+    /// then do what holding it obliges.
+    ///
+    /// The whole of `simple.md:801`, `:589-590` and `:805-806` in order: get
+    /// the report, get its bundle from a guarantor, audit it and publish the
+    /// result. A stand-in that stopped at the first could only ever pose one
+    /// of the three rows, and the two after it would report themselves
+    /// unexercised against a node that would have failed them.
+    async fn ask_for_report(&self, connection: &Conn, from: u16, judgment: &Judgment) {
+        if self.fault == SimFault::AuditDoesNotAskForAJudgedReport {
+            return;
+        }
+        // `:495-496` says to ask the validator that published the judgment
+        // first, which is the connection it arrived on. The fault asks
+        // somebody else, which is a different defect from not asking.
+        let conn = if self.fault == SimFault::AuditAsksTheWrongPeerForAJudgedReport {
+            let peers = self.peers.lock().expect("sim peers");
+            let Some((_, other)) = peers.iter().find(|(peer, _)| *peer != from).cloned() else {
+                return;
+            };
+            other
+        } else {
+            connection.clone()
+        };
+        let request = ce131_136::WorkReportRequest {
+            report_hash: jam_types::WorkReportHash(judgment.report_hash),
+        };
+        let Ok((mut send, recv)) = conn.open_bi().await else {
+            return;
+        };
+        if send
+            .write_all(&frame(CE136, &request.encode()))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        send.finish();
+        // `:487-504`: the answer is the work-report and then a FIN. A bare
+        // FIN means the validator did not have it, and there is nothing
+        // after this to do.
+        let Some((_, reply)) = StreamReader::for_reply(recv, CE136).next().await else {
+            return;
+        };
+        let Ok(report) = jam_std_common::WorkReport::decode(&mut &reply[..]) else {
+            return;
+        };
+        self.reports_held
+            .lock()
+            .expect("sim reports")
+            .push(judgment.report_hash);
+        self.ask_for_bundle(from, report.package_spec.erasure_root.0)
+            .await;
+        self.judge_what_it_was_told_about(judgment.report_hash)
+            .await;
+    }
+
+    /// Ask a guarantor for the bundle this node needs to audit
+    /// (`simple.md:589-590`).
+    ///
+    /// Asked of the validator that published the judgment, which `:495-496`
+    /// already made this node's first contact about the report. `:589` says
+    /// "from guarantors" and names no preference among them, so a stand-in
+    /// that picked the peer it was already talking to is posing the row the
+    /// way a node plausibly would.
+    async fn ask_for_bundle(&self, from: u16, erasure_root: [u8; 32]) {
+        if self.fault == SimFault::AuditDoesNotAskForTheBundle {
+            return;
+        }
+        let peers = self.peers.lock().expect("sim peers").clone();
+        // The fallback `:590` describes is CE 138 recovery, which this
+        // stand-in does not model; the fault it poses instead is asking a
+        // peer that guaranteed nothing, which the row names in its message.
+        let want = if self.fault == SimFault::AuditAsksANonGuarantorForTheBundle {
+            peers.iter().find(|(peer, _)| *peer != from)
+        } else {
+            peers.iter().find(|(peer, _)| *peer == from)
+        };
+        let Some((_, conn)) = want.cloned() else {
+            return;
+        };
+        let request = ce137_148::BundleRequest { erasure_root };
+        let Ok((mut send, _recv)) = conn.open_bi().await else {
+            return;
+        };
+        if send
+            .write_all(&frame(CE147, &request.encode()))
+            .await
+            .is_ok()
+        {
+            send.finish();
+        }
+    }
+
+    /// Publish this node's own judgment about a report it was told was
+    /// invalid and has now obtained (`simple.md:805-806`).
+    ///
+    /// Valid, deliberately. `:806` asks for a judgment and not for a
+    /// particular one, and a stand-in that agreed with whatever it was told
+    /// would let a row that insisted on agreement look like it was grading
+    /// the protocol.
+    async fn judge_what_it_was_told_about(&self, report: [u8; 32]) {
+        if self.fault == SimFault::AuditDoesNotPublishItsOwnJudgment {
+            return;
+        }
+        let wire = self.judgment_frame(report);
+        let peers: Vec<Conn> = self
+            .peers
+            .lock()
+            .expect("sim peers")
+            .iter()
+            .map(|(_, conn)| conn.clone())
+            .collect();
+        for conn in &peers {
+            let Ok((mut send, _recv)) = conn.open_bi().await else {
+                continue;
+            };
+            if send.write_all(&wire).await.is_ok() {
+                send.finish();
+            }
         }
     }
 
@@ -2316,6 +2578,10 @@ impl SimNode {
             peers.truncate(1);
         }
         for report in reports {
+            // Judging it is this stand-in's way of saying it holds it, and
+            // the receive side reads that to decide which duty a negative
+            // judgment about it reaches.
+            self.reports_held.lock().expect("sim reports").push(report);
             let wire = self.judgment_frame(report);
             for conn in &peers {
                 let Ok((mut send, _recv)) = conn.open_bi().await else {
@@ -2731,6 +2997,21 @@ impl StreamReader {
             reader: FrameReader::new(),
             buf: [0u8; 4096],
             opened_kind: None,
+        }
+    }
+
+    /// A reader for the *answer* half of a stream this node opened.
+    ///
+    /// The kind byte is written once, by whoever opens the stream
+    /// (`simple.md:122-124`), so the answer carries bare `len ++ content`
+    /// messages. A reader built by [`StreamReader::new`] takes the first
+    /// byte of the length prefix for the kind and reads nothing ever after.
+    fn for_reply(recv: RecvHalf, kind: u8) -> Self {
+        Self {
+            recv,
+            reader: FrameReader::with_kind(kind),
+            buf: [0u8; 4096],
+            opened_kind: Some(kind),
         }
     }
 

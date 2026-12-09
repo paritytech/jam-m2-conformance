@@ -61,6 +61,13 @@ const CORE: u16 = 0;
 /// How many slots the assurance loop is given to carry one report over the
 /// availability threshold. Generous; it takes a handful.
 const AVAILABILITY_SLOTS: u32 = 24;
+/// How long the forwarding probe waits for the stand-in to judge something.
+///
+/// Generous against the virtual clock, which costs nothing: the probe polls
+/// once a second and the judgments are already in by the time it first
+/// looks.
+const PROBE_BUDGET_SECS: u64 = 60;
+
 /// Slots authored before anything is guaranteed.
 ///
 /// A fresh chain starts at genesis whatever the clock says, and the engine
@@ -69,6 +76,14 @@ const AVAILABILITY_SLOTS: u32 = 24;
 /// is not too old, and after a single jump from genesis the only earlier
 /// block is genesis itself.
 const WALK_SLOTS: u32 = 12;
+
+/// How many slots are tried when looking for one the NUT holds a core at.
+///
+/// The core assignment rotates, and a report to withhold has to be
+/// guaranteed on a core the NUT does *not* hold -- so the composer needs a
+/// slot where the NUT holds one at all. A rotation's worth is more than
+/// enough.
+const WITHHELD_SLOT_SCAN: u32 = 16;
 
 fn san_of(index: usize) -> String {
     san_for_key(&verification_key(index))
@@ -93,6 +108,14 @@ struct Obliging {
     entropy: Entropy,
     /// `(core, report)` pairs the NUT's own key requires it to announce.
     required: Vec<(u16, [u8; 32])>,
+    /// A report the reference guaranteed for real and the harness never
+    /// distributes: the fetch probe's subject (`findings.md` §55).
+    ///
+    /// Composed once for the whole file, like the chain above and for a
+    /// sharper reason: composing it per fault walks the reference's epoch
+    /// view forward with the virtual clock, and by the twelfth fault the
+    /// view can no longer answer for the slot being asked about.
+    withheld: m2_reference::reports::ScheduledReport,
 }
 
 /// Guarantee one package and assure it to availability, and return the block
@@ -155,11 +178,30 @@ fn drive_to_availability() -> Obliging {
             .expect("the parent state is available")
             .expect("the parent of an authored block is on the chain");
         if !required.is_empty() {
+            // Scanned for a slot the NUT holds a core at rather than taking
+            // the next one: the assignment rotates, and
+            // `report_to_distribute` guarantees on a core the NUT does
+            // *not* hold, which it can only pick once it knows which one
+            // the NUT has.
+            let from = chain.next_slot();
+            let withheld = (from..from + WITHHELD_SLOT_SCAN)
+                .find_map(|s| {
+                    chain
+                        .report_to_distribute(
+                            vec![m2_emu::report_io::withheld_item()],
+                            NUT_INDEX as u16,
+                            s,
+                        )
+                        .ok()
+                        .flatten()
+                })
+                .expect("some slot in the scan assigns the NUT a core to guarantee beside");
             return Obliging {
                 header_hash: block.header.hash().0,
                 entropy: m2_reference::audit::header_entropy(&block.header.entropy_source),
                 required: required.into_iter().map(|(c, r)| (c, r.0)).collect(),
                 chain: Arc::new(chain),
+                withheld,
             };
         }
     }
@@ -200,6 +242,19 @@ async fn grade(
     )
     .await
     .expect("the emulated validators bind");
+    // Set before any connection comes up: the probe task reads it once, at
+    // the start of the connection it rides on, so a run that turned this on
+    // afterwards would publish nothing and the receive-side rows would
+    // report themselves unexercised against a node that would have passed.
+    // The fetch probe's subject: a report the reference guaranteed for real
+    // and the harness never distributes. Without it the probe has nothing
+    // credible to name, and `n5_ce136_request`, `n5_ce147_request` and
+    // `n5_ce145_audit` all report themselves unexercised (`findings.md`
+    // §55).
+    let withheld = obliging.withheld.clone();
+    emu.add_harness_report(withheld.clone());
+    emu.set_withheld_report(withheld.clone());
+    emu.publish_negative_judgments(PROBE_BUDGET_SECS);
     let accepting = emu.accept_loop(Arc::clone(&obliging.chain));
 
     // An announcement is a broadcast to the other auditors, so the node
@@ -217,11 +272,16 @@ async fn grade(
     // The conclusion of the audit the announcement just promised
     // (`simple.md:792-794`), on the same connections.
     node.send_judgment(&obliging.required).await;
-    // Long enough for every stream to be accepted and read.
-    clock::current().sleep(Duration::from_millis(2_000)).await;
+    // Long enough for every stream to be accepted and read, for the
+    // forwarding probe to notice the judgments and publish, and for what the
+    // node does about it to come back.
+    clock::current().sleep(Duration::from_millis(8_000)).await;
 
     let heard = emu.nut_announcements();
     let judged = emu.nut_judgments();
+    let published = emu.published_judgments();
+    let asked = emu.nut_reports_asked();
+    let bundles_asked = emu.nut_bundles_asked();
     let ctx = N5Ctx {
         heard: heard.lock().expect("the announcements").clone(),
         // The same mapping a real run makes, through the same function.
@@ -233,6 +293,14 @@ async fn grade(
         // here, and `n5_ce147_sim_it.rs` is the test that poses them.
         bundles: Vec::new(),
         judgments: judged.lock().expect("the judgments").clone(),
+        published: published.lock().expect("the published").clone(),
+        reports_asked: asked.lock().expect("the requests").clone(),
+        bundles_asked: bundles_asked.lock().expect("the bundle requests").clone(),
+        withheld: Some(n5::WithheldReport {
+            report_hash: withheld.report_hash,
+            erasure_root: withheld.erasure_root,
+            cohort: withheld.cohort.clone(),
+        }),
         // The public half of the key the stand-in signs its judgments with,
         // derived the same way `san_of` derives a certificate name, so the
         // signature row is checking a real agreement between two
@@ -304,6 +372,16 @@ const DECLARED_DUTY_ROWS: [&str; 4] = [
 /// is the whole set: a node that announces correctly and judges correctly
 /// should earn all six, and each fault below should cost exactly one of
 /// them.
+/// The receive side: what `simple.md:800-806` asks of a node *told* that a
+/// report is invalid.
+const RECEIVE_ROWS: [&str; 5] = [
+    "n5_accepted_the_negative_judgment",
+    "n5_forwarded_the_negative_judgment",
+    "n5_asked_for_the_judged_report",
+    "n5_asked_a_guarantor_for_the_bundle",
+    "n5_published_its_own_judgment",
+];
+
 const JUDGMENT_ROWS: [&str; 6] = [
     "n5_judged_a_required_report",
     "n5_judged_a_report_it_owed",
@@ -363,6 +441,22 @@ async fn the_n5_announce_checks_catch_an_auditor_that_announces_wrongly() {
         "and it judges the reference's own work valid: {:?}",
         outcomes_of(&honest, "n5_judged_honest_work_valid")
     );
+    // The receive side. Both rows must be *present* here, which is the part
+    // worth asserting separately: they depend on the harness having
+    // published a negative judgment at all, and a probe that never fired
+    // would leave them reporting themselves unexercised -- which reads like
+    // a pass in a list of greens and is not one.
+    for row in RECEIVE_ROWS {
+        assert!(
+            !outcomes_of(&honest, row).is_empty(),
+            "{row} must be exercised: the harness publishes a negative judgment for it"
+        );
+        assert!(
+            passed(&honest, row),
+            "the honest auditor must pass {row}; it reported {:?}",
+            outcomes_of(&honest, row)
+        );
+    }
 
     for (fault, broken, port) in [
         (
@@ -444,6 +538,41 @@ async fn the_n5_announce_checks_catch_an_auditor_that_announces_wrongly() {
             SimFault::AuditJudgmentLengthPrefixed,
             "n5_judgment_decodes",
             11_400,
+        ),
+        (
+            SimFault::AuditRefusesANegativeJudgment,
+            "n5_accepted_the_negative_judgment",
+            11_650,
+        ),
+        (
+            SimFault::AuditDoesNotForwardANegativeJudgment,
+            "n5_forwarded_the_negative_judgment",
+            11_700,
+        ),
+        (
+            SimFault::AuditEchoesANegativeJudgmentBack,
+            "n5_forwarded_the_negative_judgment",
+            11_800,
+        ),
+        (
+            SimFault::AuditDoesNotAskForAJudgedReport,
+            "n5_asked_for_the_judged_report",
+            11_900,
+        ),
+        (
+            SimFault::AuditAsksTheWrongPeerForAJudgedReport,
+            "n5_asked_for_the_judged_report",
+            12_000,
+        ),
+        (
+            SimFault::AuditDoesNotAskForTheBundle,
+            "n5_asked_a_guarantor_for_the_bundle",
+            12_100,
+        ),
+        (
+            SimFault::AuditDoesNotPublishItsOwnJudgment,
+            "n5_published_its_own_judgment",
+            12_200,
         ),
     ] {
         let rows = grade(fault, &obliging, port).await;

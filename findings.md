@@ -4974,3 +4974,557 @@ And as in §50, the expensive premise turned out to be checkable for free. The
 whole shape question — which revision, which fields, which signature context
 — was answerable from a trace already on disk, before a line was written. It
 cost one script and overturned the plan.
+
+## 52. CE 145's receive side is gradeable, except for the duty that needs a report the node does not hold
+
+§51 built the half of CE 145 where the node talks. `simple.md:800-806` is the
+half where it listens, and it is three duties, not one:
+
+```
+800  Upon receipt of a negative judgment for a work-report that the node is
+801  responsible for auditing, the node should obtain the work-report using
+802  CE 136 if it does not already have it. The negative judgment itself
+803  should be forwarded to all other known auditors that are neighbours in
+804  the grid structure. The intent of this is to increase the likelihood
+805  that negative judgments are seen by all auditors. The node should then
+806  audit the work-report, if it has not already done so, publishing its
+     own judgment.
+```
+
+Two of the three are reachable with what the harness already holds. The third
+is not, and the reason is a harness defect, not a spec one.
+
+### The probe is two judgments, and they are different questions
+
+Which duties an arriving negative judgment reaches depends entirely on what
+the node already has. A judgment about a report the node guaranteed, audited
+and judged itself reaches exactly one duty — forwarding — because `:801`'s
+fetch is conditioned on *not* already having it and `:805-806`'s audit on not
+having already done it. A judgment about a report the node has never seen
+reaches the fetch. So the harness publishes both, once each per run, and each
+row grades the probe that reaches it.
+
+The forwarding probe's subject is **a report the node published a judgment
+about**. That is the harness's only evidence the node holds and has audited
+it, and it is what makes the probe single-duty. It deliberately does *not*
+also require the node's CE 135: that would tie this probe to N3's
+distribution, a different lane's concern and a different thing to go wrong,
+and in the run where that went wrong the row would report the node silent
+when the harness had never asked it anything. The guarantees `:807` wants
+inside a negative judgment come from the node's own CE 135 when the run has
+one, which in a live run is every judged report — the four reports polkajam
+judges are the four it distributes, checked against `ce145-1`'s trace by
+hashing the frame prefix. Where the run has none, the judgment goes out
+without them rather than not at all: `:807` says *should*.
+
+The epoch index is **echoed from the node's own judgment** rather than
+computed. §51 left open which epoch a judgment belongs to for a report from
+the epoch before, because `:821` and `:749-751` disagree. The harness does not
+have to resolve that to pose this probe: the one answer certain to be
+acceptable to the node is the node's own.
+
+### The partition keys on the signature, not the declared index
+
+Once the harness publishes CE 145 of its own, every judgment the emulator
+hears is one of two things: the node's, or the harness's own coming back as a
+forward. The six send-side rows from §51 must see only the first, and the
+forwarding row only the second.
+
+The obvious split — on `validator_index` — is circular. §51's
+`n5_judgments_declare_their_signer` grades exactly that field, so a partition
+that trusted it would make that row vacuous: a judgment declaring the wrong
+index would be sorted out of the set the row examines. The split is on the
+**signature**, matched against what the harness itself published. A node
+cannot forge that, and a node that mislabels its own judgments still has them
+graded.
+
+The unit test makes this explicit: it builds a harness judgment carrying the
+*node's* validator index, and asserts the partition still puts it on the
+forwarded side.
+
+### At least one other auditor, not all of them
+
+`:803` says the grid neighbours. The harness computes no grid. At `|κ| = 6`
+every validator is plausibly every other's neighbour, but that is an inference
+about a structure this harness does not model, and a row asserting "all four"
+would be asserting it. What the sentence unambiguously asks is that the
+judgment travel beyond the peer that sent it, and that is the bar
+`n5_forwarded_the_negative_judgment` sets. The count reached is in the
+message, so a run that did reach everyone says so without the row having
+claimed it was required.
+
+The near-miss worth naming is the echo: a node that sends the judgment back
+where it came from has moved bytes and informed nobody. A row counting CE 145
+frames would pass it. This row excludes the publisher explicitly, and
+`AuditEchoesANegativeJudgmentBack` is in the fault table to keep it that way.
+
+### The fetch row is soft, and what would make it hard
+
+`n5_asked_for_the_judged_report` grades both halves of `:801` + `:495-496`:
+that the node asked, and that it asked the validator who published the
+judgment, whom the spec says to query first.
+
+It is **soft**, and the reason is the honest limit of the probe. The report
+hash it names (`0xd1` repeated) is nothing the run ever built, because the
+only reports in a run are ones the node guaranteed itself and it holds every
+one of them. A node that works out it is not responsible for a report it
+cannot place, and declines to chase it, has not broken `:801` — `:800`
+conditions the whole list on a report *"that the node is responsible for
+auditing"*, and responsibility is a property of a report it can see. So the
+row reports what happened and says in its message which reading a failure
+would support, rather than ruling between them.
+
+It becomes hard the day a run drives a report the node did **not** guarantee
+to availability. Then the node is demonstrably responsible, the report is
+demonstrably absent, and `:801` applies without an inference.
+
+### The third duty, and why it is not merely unwritten
+
+"Audit the work-report, if it has not already done so, publishing its own
+judgment" needs a report the node has not already audited. That is the same
+precondition the fetch row wants to be hard, and the same one §50's CE 147
+request side waits on. All three are blocked on one thing: **the harness has
+never distributed a report to the node, in any run on record.**
+
+`(135, 'rx')` is zero in `ce147-root-2`, `ce145-1`, `ce145-2` and
+`n5-live-1`, and `n3_ce135_inclusion` reports `not_exercised` every run. The
+cause is in `m2-emu`:
+
+- `claim_report_plan(peer)` does `plan.take()` — permanently;
+- `start_report_distribution` captures a `Conn` and then sleeps 7–11 slots;
+- the node closes connections on bad tickets (§45);
+- the sleep ends, `open_bi()` fails on the dead connection, and the task
+  returns;
+- the re-dialled connection's `claim_when_planned` finds `None`, because the
+  plan was taken and never given back.
+
+This is the **third** instance of the pattern §24 named and §50 paid for: a
+once-per-run claim taken before the attempt and not returned when the attempt
+does not happen. The negative-judgment probes added here take their claims the
+same way and give them back — `claim_once` plus an explicit write-back on
+`None` from `publish_judgment` — which is why a node that closes a connection
+mid-run does not cost this lane its one probe. The distributor still does not.
+
+Fixing it is a small change in one function and it unblocks four things: N3's
+`n3_ce135_inclusion`, this lane's third duty, the fetch row's promotion to
+hard, and §50's CE 147 request side. It is filed as the next piece of work
+rather than folded in here, because it is N3's defect and this branch is N5's.
+
+### The switch had to be thrown before the dials, and the sim test said so
+
+The probe reads whether it is turned on **once**, when the connection it
+rides on is accepted. Turning it on in the runner alongside the other
+per-lane plans put it after the dials, so every probe task read `None` and
+returned, and the harness published nothing. The rows then reported
+themselves unexercised — which, in a list of greens, reads exactly like a
+pass.
+
+That is the whole reason `n5_sim_it.rs` asserts the receive rows were
+*exercised* before asserting they passed. The assertion was written against
+the sim, where the switch is thrown before `accept_loop`; the runner had it
+in the wrong place, and reading the two side by side is what found it. A
+lane whose failure mode is silence needs a test that can tell silence from
+agreement.
+
+### What the lane grades now
+
+Nineteen checks, up from sixteen: the two duty rows above and the frame row
+§53 added once the first live run showed the node refusing the judgment
+outright. They are the only rows in the harness that grade what the node does
+when the harness speaks *first* on a protocol the node is otherwise the
+author of.
+
+## 53. polkajam caps a CE 145 message at one positive judgment, so it cannot receive a negative one at all
+
+§52 built the probes. The first live run with them answered a question nobody
+had asked, because nobody had been able to: **the node under test will not
+accept a negative judgment.** Not "ignores it" — refuses the frame and closes
+the connection over it.
+
+Both probes, `sessions/ce145-recv-1`:
+
+```
+validator 4: closed by the peer: Message size 108 outside expected range 0..=103 (code 257)
+validator 3: closed by the peer: Message size 306 outside expected range 0..=103 (code 257)
+```
+
+The three numbers are the whole finding. `simple.md:787-792` gives
+
+```
+Judgment = Epoch Index ++ Validator Index ++ Validity ++ Work-Report Hash
+           ++ Ed25519 Signature
+```
+
+which is `4 + 2 + |Validity| + 32 + 64`. And `:793-794` gives
+
+```
+Validity = 0 ++ Guarantee (Invalid) OR 1 (Valid)
+```
+
+So a **positive** judgment is `102 + 1 = 103` bytes — exactly the cap. A
+negative one carries the guarantee inside the discriminator: `Guarantee =
+Slot ++ len++[GuaranteeSignature]`, so the smallest possible is `102 + 1 + 4 +
+1 = 108`, and one carrying the three guarantees `:807` asks for is `102 + 1 +
+4 + 1 + 3×66 = 306`. Both measured sizes are these two numbers exactly.
+
+The cap therefore admits the one judgment shape `:800-806` is never about. A
+positive judgment obliges a recipient nothing; the whole receive side —
+obtain the report, forward the judgment, audit and publish your own — is
+conditioned on *"receipt of a negative judgment"*. polkajam implements the
+send side of CE 145 correctly, to the current revision, with signatures that
+verify (§51). It cannot be told anything on it.
+
+There is a second consequence in the same number. `:792` makes the message
+`[Judgment]` — a **bare sequence**, as §51 established by decoding twenty
+live frames that had no length prefix. A sequence of two positive judgments
+is 206 bytes and also over the cap, so the cap admits only the degenerate
+one-element batch. A node batching its judgments, which the sequence exists
+to allow, would be cut off by this one.
+
+### It closes the connection, and when that lands decides what it costs
+
+The node does not reset the stream. It closes the connection with code 257,
+which is the §30 and §45 behaviour, and everything another lane had in
+flight on that connection dies with it.
+
+The first run with the probes said this cost nothing. `ce145-recv-1`
+(`n0..n6`) had the same seven hard failures as `ce145-1` without the probes,
+plus the one new row, while `ce145-2` — no probes at all — had eleven. The
+obvious reading was that run-to-run variance dwarfs the probes.
+
+**That reading was wrong, and the next run said so in the harness's own
+words.** `ce145-recv-2`, all eight lanes:
+
+```
+ce128_ascending_covers_reference: CE 128 ascending from genesis failed:
+  protocol error: closed by peer: Message size 108 outside expected range 0..=103
+ce129_served: protocol error:
+  closed by peer: Message size 108 outside expected range 0..=103
+ce128_both_halves_fin: the node did not FIN its CE 128 response stream
+```
+
+Three N0 rows, and the reason given is the harness's own 108-byte frame. The
+unknown-report probe was published at `t = 0`, on a connection N0 was using.
+`ce145-recv-1` escaped only because its close landed on a peer that happened
+to have nothing in flight; that is luck, and a lane that depends on it is not
+a lane.
+
+The timing data says where the probe can safely go, and where it cannot:
+
+| | `ce145-1` | `ce145-recv-1` | `ce145-recv-2` |
+|---|---|---|---|
+| CE 128 | 0.0–341.1 s | 0.0–326.9 s | 0.0–338.5 s |
+| CE 129 | 20.0 s | 20.0 s | **never happened** |
+| the node's own CE 145 | 71.6–113.6 s | 70.0–112.1 s | 79.7–121.7 s |
+
+CE 128 runs the whole window — it is the node's ongoing sync, not a probe —
+so no warm-up makes the close free. But CE 129 fires once, at twenty seconds,
+and in the damaged run it never fired at all.
+
+So both probes now wait for the node's **first judgment**, around eighty
+seconds in. That is not a tuned constant. It is the signal the forwarding
+probe already needed, and it is the right one on its own terms: `:800`
+conditions the entire receive side on a report *"that the node is
+responsible for auditing"*, and the harness's only evidence that the node is
+auditing anything is that it judged something. A run in which it never judged
+has no receive side to grade, and both rows report themselves unexercised
+rather than failing it.
+
+`ce145-recv-3`, the same command with the probes moved, says it worked:
+
+| | `ce145-recv-2` (probes at `t=0`) | `ce145-recv-3` (probes on first judgment) |
+|---|---|---|
+| CE 129 | never happened | **20.0 s**, as in every run without probes |
+| N0 rows failing | 3, naming the 108-byte frame | **0** |
+| probes published at | 0.0 s | **102.8 s**, 0.4 s after the node's first judgment |
+| hard failures | 10 | **7** — four standing node defects and the three N5 rows |
+
+What remains is a genuine cost and is recorded as one: a run grading N5 pays
+one connection close per probe, against a node that refuses negative
+judgments. N5 is opt-in by name, the re-dial recovers, and the finding is
+worth more than the churn — but the next person to weigh that trade should
+weigh it against `ce145-recv-2`, not against the run that got away with it.
+
+### What the lane does with it
+
+A third row, `n5_accepted_the_negative_judgment`, hard, and it is not a duty
+row — it grades the frame. `simple.md:823-827` gives CE 145 as `--> [Judgment]
+--> FIN <-- FIN`: there is no reply message, so what the node does with its
+half of the stream is the whole of its answer, and a clean end means it read
+the frame.
+
+Without it the lane was actively misleading. The first run's duty rows read:
+
+```
+n5_forwarded_the_negative_judgment: the negative judgment validator 3
+  published about report 0a0bb1e9 reached 0 of the 4 other connected auditor(s)
+n5_asked_for_the_judged_report: told report d1d1d1d1 was invalid by
+  validator 4, the NUT opened no CE 136 for it
+```
+
+Both true, and both pointing a node author at the wrong code. A node that
+refused the frame cannot forward it; the defect is one size check, not three
+unimplemented duties. The duty rows now say so in their own messages — *"and
+it never read the judgment, so this row reports a consequence and not a
+second defect"* — and still fail, because a consequence of a defect is not a
+pass.
+
+This is the same shape as §51's and §32's separation, applied once more: when
+a row can fail for a reason outside what it grades, the lane says which, and
+the reader is told what to go and fix.
+
+---
+
+## 54. The CE 135 distributor took the run's one distribution and never gave it back, so the harness has never distributed a report
+
+**Status:** fixed 2026-12-09, harness defect, open since the CE 135 lane was
+built. §52 named it and filed it as the next task; this is that task.
+
+`(135, 'rx')` is zero in every run on record -- `ce147-root-2`, `ce145-1`,
+`ce145-2`, `n5-live-1`, `ce145-recv-3` -- and `n3_ce135_inclusion` reports
+`not_exercised` every time. The row has never graded a node. Neither has
+anything downstream of it.
+
+### What the run said
+
+`ce145-recv-3`, three lines apart in the same log:
+
+```
+[assignment] distributing report on core 1 in slot 10172976
+[connectivity] validator 0: the NUT-initiated connection ended:
+  closed by the peer: Bad ticket: bad ticket epoch value 847747 (code 257)
+[distributor] could not open a stream to distribute the report in slot 10172976
+```
+
+Core 1's cohort at that slot is `[0, 1, 3]`, and the plan named validator 0 --
+`cohort.first()`. The node closed that connection over a bad ticket N1 had
+deliberately posed, which is the node behaving correctly (§45). The
+distributor was asleep until the distribution slot holding a `Conn` that was
+by then dead, and the report never left the harness.
+
+### The shape, which is §24's for the third time
+
+- `claim_report_plan(peer)` does `plan.take()` -- permanently, at plan time;
+- `start_report_distribution` captures a `Conn` and sleeps seven to eleven
+  slots waiting for the distribution slot;
+- `open_bi()` fails on the dead connection and the task returns;
+- every later connection's `claim_when_planned` finds `None`, because the
+  plan was taken and never put back.
+
+A once-per-run claim taken before the attempt and not returned when the
+attempt does not happen. §24 introduced the give-back for the availability
+fetch, §50 is where its absence cost a row, §52's judgment probes were
+written with it from the start -- and this is the one that was still
+outstanding.
+
+### Three changes, not one
+
+The give-back alone would not have been enough, and saying why is the point.
+
+**The claim moved to the send.** It is taken in the distribution slot, a few
+microseconds before `open_bi`, rather than when the plan is first read. A
+claim taken at plan time binds the run's one distribution to one connection
+for every slot the distributor spends asleep, which is exactly the window the
+node closes connections in. Composing is pure and costs the run nothing, so
+every connection in the cohort composes off a *peek*; only one of them
+claims, and it claims at the moment it can send.
+
+**Any cohort member may send it.** `cohort.first()` made the whole exercise
+depend on one validator still having a live connection in one slot. A
+guarantee is signed by two or three validators and any signer may distribute
+it -- the node's check is `No signature from peer`, not "the first signer" --
+so `ScheduledReport` now carries the whole cohort and the claim admits any of
+them. Three candidates instead of one.
+
+**The plan is handed back recomposed, not re-aimed.** A returned plan aims at
+a slot still ahead, and the core assignment and cohort are both properties of
+the slot: patching the slot and keeping the sender would offer the report to
+a peer the node refuses to accept it from. So the give-back recomposes
+through `report_to_distribute` for `next_slot() + lead + 1`, which also means
+a rotation can hand the plan to a validator with a live connection. Bounded
+at three resumptions, for the reason the ticket plans are bounded (§47): the
+close is the node's behaviour, not a transport error.
+
+### `ce147-req-1`, 2026-12-09: the first CE 135 the harness has ever sent
+
+```
+[distributor] could not open a stream to distribute the report in slot 10178532:
+  the connection to validator 2 died while the distributor waited for the slot
+[distributor] the report for slot 10178532 goes back on the shelf, aimed at slot
+  10178535 on core 1 for validator(s) [1, 2, 3] to send
+[distributor] waiting for a connection to one of validator(s) [1, 2, 3] to
+  distribute the report in slot 10178535
+```
+
+and three slots later the frame went out. `(135, 'rx')` in that run's trace is
+**1**, where it is 0 in every run before it.
+
+The row it unblocks is now live, and it **fails**:
+
+```
+n3_ce135_report_included: the report 626d2318 guaranteed on core 1 and
+  distributed in slot 10178535 was never included; the NUT's blocks carried []
+```
+
+The gate in front of it is strict -- `had_an_opportunity` requires a NUT block
+authored after the distribution, inside the rotation that signed it, with the
+core free -- and slot 10178539 met all three. The node logged nothing at all
+about the report: no `Invalid guarantee`, no rejection, no acknowledgement.
+
+**One run is not a verdict, and this is deliberately not filed as a node
+defect yet.** The node's own blocks carried *no* guarantees in this window
+either, its own four reports included, which is consistent with the reference
+authoring five slots in six and picking them up first. So the row may be
+seeing a scheduling fact rather than a refusal. What would settle it: a run
+where a NUT block carries one of the node's own guarantees and still not the
+harness's, or a node log line naming the report. Either is a measurement
+nobody has been able to take until today, which is the thing this section is
+actually about.
+
+### What it unblocks
+
+`n3_ce135_inclusion` is the row that has been waiting, and it is N3's. The
+rest are N5's and are in §55: a report the node did not guarantee is the
+precondition CE 147's request side and `:805-806`'s audit duty both wanted.
+§52 predicted that chain; §55 is where it turned out only half of it ran
+through here.
+
+---
+
+## 55. CE 145's receive side reaches all three duties once the harness withholds a report it guaranteed -- and CE 147's request side was being reset
+
+**Status:** open, two harness defects fixed and three rows added, 2026-12-09.
+The task §52 left: the third receive duty, CE 147's request side, and the
+fetch row's promotion to hard.
+
+### §52's prediction was half right
+
+§52 said all three were blocked on the CE 135 distributor, and that fixing it
+would unblock them. Fixing it (§54) unblocks `n3_ce135_inclusion`. It does
+**not** unblock the other three, and the reason is worth writing down because
+it is a reasoning error and not a missing feature.
+
+A report distributed over CE 135 is a report the node **holds**. `:801` asks
+it to obtain a report it does *not* hold; `:805-806` asks it to audit a
+report it has *not* audited. Handing the node the report over CE 135 and then
+asking whether it would go and fetch one is asking the wrong question. The
+distribution route reaches the node's own auditing, which is a different and
+much longer chain -- include, assure, become responsible, audit -- and
+depends on the node's initiative rather than the harness's.
+
+What the three rows actually needed was the opposite of a distribution: a
+report the harness guaranteed **and deliberately did not send**.
+
+### The withheld report
+
+The run now composes a second report on the same core as the distribution,
+from its own payload, and never puts it on the wire. The fetch probe's
+negative judgment names it and carries its guarantees, which `:807` asks a
+negative judgment to include.
+
+That is what makes `:801` gradeable without an inference. The old probe named
+`0xd1` repeated:
+
+```
+n5_asked_for_the_judged_report: told report d1d1d1d1 was invalid by
+  validator 4, the NUT opened no CE 136 for it -- either it did not chase a
+  report it does not hold (`simple.md:801`), or it decided it was not
+  responsible for one it cannot place (`:800`)
+```
+
+Two readings, and the row could not rule between them, which is why it was
+soft. The withheld report closes the second: the guarantees are signed by the
+cohort the node's own assignment names for that core and that slot, so the
+node can check them against what it already knows. The report is real, the
+node is in the epoch `:800` conditions on, and the one thing it does not have
+is the report itself. That is `:801` word for word. The row is **hard**.
+
+### The harness could not have answered either
+
+Posing a duty and then refusing the thing the duty needs grades the node on
+something the harness made impossible, so two serve sides had to exist first.
+
+**CE 136 was recorded and not answered.** `handle_inbound_report_request`
+decoded the request, logged which peer asked, and returned. A node that did
+exactly what `:801` asks got a bare FIN and could go no further. It now
+serves the report out of everything the reference composed for the run.
+
+**CE 147 was *reset*.** There was no `CE147` arm in the stream dispatch at
+all, so a bundle request fell through to the refusal the dispatch ends with.
+This is §51's defect exactly -- CE 145 fell through the same way, and a node
+doing its audit work correctly had every judgment it published dropped on the
+floor. §50 concluded that the node never making a CE 147 request was correct
+behaviour, because it held every bundle it was obliged to audit. That is
+still true, and it was not the only thing going on: had the node asked, the
+harness would have reset the stream and the row would have reported a node
+that never asked. A row whose silence has two causes and can distinguish
+neither is not a row.
+
+### Three rows
+
+- `n5_asked_for_the_judged_report` -- promoted **soft to hard**. Did the node
+  chase a report it was told was invalid and does not hold, asking the
+  publisher first (`:801`, `:495-496`)?
+- `n5_asked_a_guarantor_for_the_bundle` -- new, hard. Having obtained the
+  report, did the node ask a guarantor for the bundle it needs to audit it
+  (`:589-590`)? Gated on the harness having served the report, so a node with
+  nothing to audit is reported unexercised rather than failed. Which
+  guarantor is in the message and not in the pass condition: `:589` says
+  "from guarantors" and names no preference the way `:495-496` does.
+- `n5_published_its_own_judgment` -- new, hard. The third duty `:800` opens:
+  *"the node should audit the work-report, if it has not already done so,
+  publishing its own judgment following this."* Either verdict passes. `:806`
+  asks for a judgment, not for agreement -- the harness called the report
+  invalid and the node is entitled to disagree -- and a row that insisted on
+  agreement would be grading the node against the harness's claim.
+
+### A row that would have contradicted another
+
+`judges_only_what_it_owed` fails a judgment naming a report the run did not
+require the node to audit. Its own doc said: *"that route cannot open here:
+the harness never sends CE 145 ... the moment the harness starts publishing
+judgments of its own this row needs the exception."*
+
+It opened. A node doing exactly what `n5_published_its_own_judgment` asks
+publishes a judgment about a report no block obliged it to audit, and would
+have failed `n5_judged_a_report_it_owed` for it. Two rows disagreeing about
+one correct behaviour is the worst thing a lane can do to a node author, and
+the sim caught it on the first honest run -- `the honest auditor must pass
+n5_judged_a_report_it_owed; it reported [Pass, Fail(Hard)]`. A report the
+harness published a negative judgment about is now owed too, and the row's
+message says which of the two routes made it owed.
+
+That is the second time in two sections a comment predicting a future
+conflict turned out to be worth more than the code it sat above.
+
+### `ce147-req-1`, 2026-12-09: the rows behave, and two of them decline to grade
+
+| row | result | why |
+|---|---|---|
+| `n5_asked_for_the_judged_report` | **HARD FAIL** | *"told report 733c1a3c was invalid by validator 3, the NUT opened no CE 136 for it -- and it never read the judgment (`n5_accepted_the_negative_judgment`), so this row reports a consequence and not a second defect"* |
+| `n5_asked_a_guarantor_for_the_bundle` | not exercised | the node never asked for the report, so the harness never served one, so nothing owed a bundle request |
+| `n5_published_its_own_judgment` | not exercised | same gate, one step earlier |
+
+The probe went out at full strength -- **306 bytes**, carrying the three
+guarantees `:807` asks for -- and polkajam closed the connection over it with
+`Message size 306 outside expected range 0..=103`. That is §53 again, and
+every row below it is downstream of that one check.
+
+**The two unexercised rows are the design working, not a gap.** They are gated
+on the harness having served the node the report, and it never got the chance.
+A node that was never shown anything owes no bundle request and no audit, and
+a row that failed it for that would be reporting §53 a fourth time under three
+different names. The fetch row fails because it grades the *ask*, which the
+node could have made and did not; the two after it grade what follows from
+holding a report the node does not hold.
+
+So the receive side now has the shape it should: one row names the defect, one
+row fails as its consequence and says so, and two decline to grade rather than
+pile on. Against a node that reads a 306-byte judgment, all four run.
+
+### What the lane grades now
+
+Twenty-one checks, up from nineteen. The whole of `simple.md:800-806` and CE
+147 in both directions. What is still out of reach is `:805-806` against a
+report the node audits *on its own initiative* -- the CE 135 route §52
+expected -- and that is `n3_ce135_report_included`'s problem first (§54).
