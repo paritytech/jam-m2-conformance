@@ -670,7 +670,23 @@ pub fn n3_ce135_inclusion(ctx: &N3Ctx) -> Check {
             results.push(log::check_detail(
                 "n3_ce135_report_included",
                 ctx.included.iter().any(|carried| {
-                    carried.report_hash == report.report_hash && carried.slot > report.sent_in_slot
+                    // `>=`, not `>`. The distribution and the node's own
+                    // authoring both happen inside a slot, milliseconds
+                    // apart, so the slot number cannot order them: in
+                    // `pin1420-1` the frame arrived 2 ms into slot
+                    // 10181628 and the node authored that slot's block 6 ms
+                    // later, carrying the report. `>` read that as never
+                    // included and failed a node that had done exactly the
+                    // right thing, naming in its own message the hash the
+                    // block carried (`findings.md` §57).
+                    //
+                    // Nothing is lost by admitting the boundary. A NUT
+                    // block carrying this hash is itself proof the node
+                    // received the report: the harness composed it, on a
+                    // core the NUT does not hold, signed by the
+                    // reference's validators, so there is no way for a
+                    // block to carry it before it was sent.
+                    carried.report_hash == report.report_hash && carried.slot >= report.sent_in_slot
                 }),
                 Severity::Hard,
                 || {
@@ -1345,6 +1361,41 @@ mod tests {
             authored_slots: authored,
             ..ctx(vec![submission(false)], Vec::new())
         }
+    }
+
+    /// The node's own block for the distribution's *own* slot counts.
+    ///
+    /// Measured, not hypothetical: in `pin1420-1` the frame arrived 2 ms
+    /// into slot 10181628 and the node authored that slot's block 6 ms
+    /// later, carrying the report. A strict `>` called that "never
+    /// included" while printing the carried hash in its own failure
+    /// message (`findings.md` §57). A slot number cannot order two events
+    /// milliseconds apart inside it.
+    #[test]
+    fn a_distributed_report_carried_in_the_slot_it_was_sent_in_passes() {
+        let results = run(&n3_ce135_inclusion(&incl_ctx(
+            vec![(REPORT, 100)],
+            vec![100, 101],
+        )));
+        assert!(
+            !failed(&results, "n3_ce135_report_included", Severity::Hard),
+            "a block in the distribution's own slot carried it: {results:?}"
+        );
+    }
+
+    /// And a block before it still does not, so relaxing the boundary did
+    /// not relax the row: the guard that stops a block being credited for
+    /// a report it could not have held is still there, one slot over.
+    #[test]
+    fn a_block_before_the_distribution_does_not_count_as_carrying_it() {
+        let results = run(&n3_ce135_inclusion(&incl_ctx(
+            vec![(REPORT, 99)],
+            vec![99, 101],
+        )));
+        assert!(
+            failed(&results, "n3_ce135_report_included", Severity::Hard),
+            "a block a slot earlier cannot have carried it: {results:?}"
+        );
     }
 
     #[test]

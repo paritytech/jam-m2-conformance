@@ -123,10 +123,26 @@ check_published_crates() {
         crate=${entry%%:*}
         declared=$(sed -n 's/^'"$crate"' = "\([0-9][0-9A-Za-z.+-]*\)"$/\1/p' Cargo.toml | head -1)
         if [ -z "$declared" ]; then
-            echo "Cargo.toml does not take $crate from crates.io at a plain version." >&2
-            echo "If it has gone back to a git dependency, pin it to ${PINNED} and" >&2
-            echo "the revision check above will cover it; if the line just moved," >&2
-            echo "teach this check to find it. Do not leave it unchecked." >&2
+            # A git dependency at the pin is the state this check's own
+            # failure message prescribes, so recognise it instead of
+            # refusing it. It needs no content comparison: the crate *is*
+            # the pinned revision by construction, and `MISMATCHED` above
+            # has already proved every polkajam.git rev in this manifest
+            # equals ${PINNED}. Comparing bytes is what buys back the
+            # provenance a crates.io version cannot give; from git there is
+            # nothing to buy back.
+            #
+            # Still a hard failure for a line that is neither -- a crate
+            # that has quietly stopped being checked is the thing this
+            # whole function exists to prevent.
+            if grep -q "^$crate = {.*polkajam\.git\", rev = \"${PINNED}\"" Cargo.toml; then
+                echo "$crate: git dependency at ${PINNED}, covered by the revision check"
+                continue
+            fi
+            echo "Cargo.toml does not take $crate from crates.io at a plain version," >&2
+            echo "and is not a polkajam.git dependency at ${PINNED} either." >&2
+            echo "Pin it to ${PINNED} or restore the version line; do not leave" >&2
+            echo "it unchecked." >&2
             exit 1
         fi
         if [ "$declared" != "$wsver" ]; then
@@ -143,6 +159,9 @@ check_published_crates() {
         crate=${entry%%:*}
         path=${entry##*:}
         declared=$(sed -n 's/^'"$crate"' = "\([0-9][0-9A-Za-z.+-]*\)"$/\1/p' Cargo.toml | head -1)
+        # Taken from git: no published copy to compare against. The first
+        # loop has already accepted it and said why.
+        [ -n "$declared" ] || continue
 
         found=
         for registry in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$crate-$declared"; do
