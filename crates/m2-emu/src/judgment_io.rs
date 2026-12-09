@@ -39,7 +39,7 @@ use jamnp_s::transport::{Conn, RecvHalf};
 use m2_scenario::dsl::{ObsKind, ObsLog};
 use m2_scenario::scenarios::n5::{HeardJudgment, JudgmentAnswer, PublishedJudgment, ReportAsked};
 use m2_scenario::scenarios::obs::{
-    EMU_SENT_145, NUT_REFUSED_145, NUT_SENT_136, NUT_SENT_BAD_136, NUT_SENT_BAD_145,
+    EMU_SENT_145, EMU_SERVED_136, NUT_REFUSED_145, NUT_SENT_136, NUT_SENT_BAD_136, NUT_SENT_BAD_145,
 };
 
 use crate::emu::{lock, record};
@@ -98,12 +98,14 @@ fn decode_batch(payload: &[u8]) -> Option<Vec<Judgment>> {
 /// and a FIN is the whole truthful answer. What matters to the lane is that
 /// the question was asked, and of whom -- `:495-496` says to ask the
 /// validator that published the negative judgment first.
-pub fn handle_inbound_report_request(
+pub async fn handle_inbound_report_request(
     content: &[u8],
+    send: &mut jamnp_s::transport::SendHalf,
     peer: u16,
     at_wall_ms: u64,
     obs: &Mutex<ObsLog>,
     asked: &Mutex<Vec<ReportAsked>>,
+    reports: &Mutex<Vec<m2_reference::reports::ScheduledReport>>,
 ) {
     let mut input = content;
     let Ok(request) = WorkReportRequest::decode(&mut input) else {
@@ -115,11 +117,38 @@ pub fn handle_inbound_report_request(
         return;
     }
     record(obs, peer, ObsKind::Other(NUT_SENT_136));
+    let report_hash = request.report_hash.0;
     lock(asked).push(ReportAsked {
         peer,
         at_wall_ms,
-        report_hash: request.report_hash.0,
+        report_hash,
     });
+    // Served if the harness has it, which it does for both of this run's
+    // reports -- the one distributed over CE 135 and the one withheld. The
+    // duties after `:801` all need the node to end up holding the report,
+    // and a harness that asked a node to chase a report and then would not
+    // hand it over would be grading the node on something it had made
+    // impossible (`findings.md` §55).
+    //
+    // No reply at all for a hash the harness does not hold, which is what
+    // `:487-504` leaves for that case: the protocol has one answer shape
+    // and no refusal, so a bare FIN is the only thing a validator that does
+    // not have the report can send.
+    let served = lock(reports)
+        .iter()
+        .find(|r| r.report_hash == report_hash)
+        .map(|r| r.report_wire.clone());
+    if let Some(wire) = served {
+        record(obs, peer, ObsKind::Other(EMU_SERVED_136));
+        eprintln!(
+            "[judgment] validator {peer} served the NUT report {} over CE 136",
+            hex4(&report_hash)
+        );
+        let _ = send
+            .write_all(&jamnp_s::framing::frame_message(&wire))
+            .await;
+    }
+    send.finish();
 }
 
 /// Publish one negative judgment to the NUT over CE 145.
@@ -230,7 +259,16 @@ const PROBE_WAIT_MS: u64 = 1_000;
 ///   audited the report owes neither the fetch of `:801` nor the audit of
 ///   `:805-806`;
 /// - a judgment about a report the node has **never seen**, which reaches
-///   the fetch duty.
+///   the fetch duty of `:801`, the bundle request of `:589-590` and the
+///   audit of `:805-806`.
+///
+/// The second names a report the harness guaranteed for real and
+/// deliberately never distributed, carrying the guarantees `:807` asks for.
+/// It used to name `0xd1` repeated -- a hash nobody built -- and a node
+/// that declined to chase a report it cannot place had not broken anything,
+/// which is what kept the fetch row soft. A report the real cohort really
+/// signed closes that reading, and the harness serves it when asked
+/// (`findings.md` §55).
 ///
 /// Both wait for the node to judge something of its own, which is both the
 /// forwarding probe's subject and the harness's evidence that the node is
@@ -250,6 +288,7 @@ pub async fn drive_judgment_probes(
     peer: u16,
     judgments: &Arc<Mutex<Vec<HeardJudgment>>>,
     reports: &Arc<Mutex<Vec<m2_scenario::scenarios::n3::ReportSeen>>>,
+    withheld: &Arc<Mutex<Option<m2_reference::reports::ScheduledReport>>>,
     claimed_held: &Arc<Mutex<bool>>,
     claimed_unknown: &Arc<Mutex<bool>>,
     published: &Arc<Mutex<Vec<PublishedJudgment>>>,
@@ -276,17 +315,37 @@ pub async fn drive_judgment_probes(
             // that it is doing audit work at all is that it judged
             // something. A run where it never judged has no receive side to
             // grade, and both rows say so rather than failing it.
-            if claim_once(claimed_unknown) {
-                let judgment = m2_reference::judgment::sign_negative_judgment(
-                    peer,
-                    m2_reference::judgment::epoch_of(m2_reference::chain::wall_clock_slot()),
-                    UNKNOWN_REPORT,
-                    0,
-                    &[],
-                );
-                match publish_judgment(connection, judgment, false, peer, trace, obs).await {
-                    Some(sent) => lock(published).push(sent),
-                    None => *lock(claimed_unknown) = false,
+            // Cloned out of the lock before the `if let`, not inside its
+            // scrutinee: a guard in an `if let` lives for the whole body,
+            // and the body awaits.
+            let withheld_plan = lock(withheld).clone();
+            if let Some(plan) = withheld_plan {
+                if claim_once(claimed_unknown) {
+                    // The epoch the report's own slot sits in, not the one
+                    // echoed from the node. There is nothing to echo: the
+                    // node has never seen this report, which is the whole
+                    // point of it.
+                    let judgment = m2_reference::judgment::sign_negative_judgment(
+                        peer,
+                        m2_reference::judgment::epoch_of(plan.slot),
+                        plan.report_hash,
+                        plan.slot,
+                        &plan.guarantees,
+                    );
+                    match publish_judgment(connection, judgment, false, peer, trace, obs).await {
+                        Some(sent) => {
+                            eprintln!(
+                                "[judgment] validator {peer} told the NUT report {} -- which it \
+                                 has never seen, guaranteed by {:?} in slot {} -- is invalid; \
+                                 N5's CE 136 and CE 147 rows have a subject",
+                                hex4(&plan.report_hash),
+                                plan.cohort,
+                                plan.slot,
+                            );
+                            lock(published).push(sent);
+                        }
+                        None => *lock(claimed_unknown) = false,
+                    }
                 }
             }
             if claim_once(claimed_held) {
@@ -332,12 +391,6 @@ pub async fn drive_judgment_probes(
             .await;
     }
 }
-
-/// A report hash nobody built, for the fetch probe.
-///
-/// Fixed rather than random so a trace is readable across runs, and outside
-/// anything the engine produces because it is not the hash of any encoding.
-const UNKNOWN_REPORT: [u8; 32] = [0xd1; 32];
 
 /// A report the node has judged, with the epoch it declared about it and
 /// whatever guarantees the harness holds for it.

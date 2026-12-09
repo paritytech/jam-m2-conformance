@@ -19,7 +19,9 @@ use jamnp_s::{
     trace::{wall_ts, Direction as TraceDir, Trace},
     transport::{Conn, ReadError, SendHalf},
 };
-use m2_reference::reports::{ScheduledSubmission, SharingAnswer, SubmissionFault};
+use m2_reference::reports::{
+    ScheduledReport, ScheduledSubmission, SharingAnswer, SubmissionFault, WireItem,
+};
 use m2_scenario::dsl::{ObsKind, ObsLog};
 use m2_scenario::scenarios::n3::{
     DistributedReport, ReportSeen, SharedToNut, SharingSeen, SubmittedPackage,
@@ -370,89 +372,97 @@ pub async fn spawn_package_sender(
     }
 }
 
+/// Compose this run's distribution for `slot`, and wait until the slot
+/// begins.
+///
+/// Composed a short lead before its distribution, and told the slot it will
+/// be distributed in rather than the one it is composed in.
+///
+/// Two constraints that pull opposite ways, both in the node's own words.
+/// Composed when the run is planned, the report's refine-context anchor has
+/// aged out by the time it goes out seven to eleven slots later: `Invalid
+/// guarantee: anchor is not recent`. Composed against the very head, the
+/// guarantee names a slot the reference has reached and the node has not. A
+/// short lead keeps the anchor fresh; passing the distribution slot keeps
+/// the cohort and the declared slot on the right side of the epoch boundary
+/// the lane aims at, which a lead alone does not -- two slots before a
+/// phase-0 target is the *previous* epoch, with a different cohort entirely.
+///
+/// Returns once the distribution slot has begun, so the caller claims the
+/// run's one distribution at the moment it can send it and not slots
+/// earlier; see [`send_report`].
+pub async fn compose_report_for(
+    ref_chain: &m2_reference::chain::RefChain,
+    nut: u16,
+    slot: u32,
+) -> Option<ScheduledReport> {
+    sleep_until_slot(slot.saturating_sub(REPORT_COMPOSE_LEAD_SLOTS)).await;
+    let plan = match ref_chain.report_to_distribute(vec![distributed_item()], nut, slot) {
+        Ok(Some(plan)) => plan,
+        // Both arms are said rather than returned silently. A report that
+        // could not be composed leaves the CE 135 rows with nothing to
+        // grade, and a reader has no way to tell that from a node that
+        // ignored a report it was sent.
+        Ok(None) => {
+            eprintln!(
+                "[distributor] no report to distribute in slot {slot}: the NUT holds no core \
+                 there in the epoch view, or there is only one core"
+            );
+            return None;
+        }
+        Err(e) => {
+            eprintln!("[distributor] could not compose the report: {e}");
+            return None;
+        }
+    };
+    sleep_until_slot(slot).await;
+    Some(plan)
+}
+
 /// Distribute a reference-guaranteed work-report to the NUT over CE 135
 /// (`simple.md:460-485`), so the node can be graded on including it.
 ///
 /// One message, then FIN. Unlike CE 133 there is no judgement to read back:
 /// the spec's answer is a bare FIN, and whether the node accepted the report
 /// shows up in its next block, not on this stream.
-#[allow(clippy::too_many_arguments)]
-pub async fn spawn_report_sender(
-    connection: Conn,
-    slot: u32,
-    nut: u16,
-    ref_chain: Arc<m2_reference::chain::RefChain>,
-    trace: Arc<Mutex<Trace>>,
-    obs: Arc<Mutex<ObsLog>>,
-    distributed: Arc<Mutex<Vec<DistributedReport>>>,
+///
+/// `false` when the report never reached the wire, which is the caller's
+/// cue to hand the claim back (`findings.md` §54).
+pub async fn send_report(
+    connection: &Conn,
+    plan: &ScheduledReport,
+    trace: &Arc<Mutex<Trace>>,
+    obs: &Arc<Mutex<ObsLog>>,
+    distributed: &Arc<Mutex<Vec<DistributedReport>>>,
     peer: u16,
-) {
-    // Composed a short lead before its distribution, and told the slot it
-    // will be distributed in rather than the one it is composed in.
-    //
-    // Two constraints that pull opposite ways, both in the node's own words.
-    // Composed when the run is planned, the report's refine-context anchor
-    // has aged out by the time it goes out seven to eleven slots later:
-    // `Invalid guarantee: anchor is not recent`. Composed against the very
-    // head, the guarantee names a slot the reference has reached and the
-    // node has not. A short lead keeps the anchor fresh; passing the
-    // distribution slot keeps the cohort and the declared slot on the right
-    // side of the epoch boundary the lane aims at, which a lead alone does
-    // not -- two slots before a phase-0 target is the *previous* epoch, with
-    // a different cohort entirely.
-    sleep_until_slot(slot.saturating_sub(REPORT_COMPOSE_LEAD_SLOTS)).await;
-    let plan = match ref_chain.report_to_distribute(
-        // A payload of its own: built moments after the submission from the
-        // same template, an identical one would be the same package and the
-        // node would refuse whichever arrived second.
-        vec![m2_reference::reports::work_item_with_payload(
-            b"n3-distributed".to_vec(),
-        )],
-        nut,
-        slot,
-    ) {
-        Ok(Some(plan)) => plan,
-        // Said rather than returned silently, the same as the arm below. A
-        // report that could not be composed leaves the CE 135 rows with
-        // nothing to grade, and a reader has no way to tell that from a node
-        // that ignored a report it was sent.
-        Ok(None) => {
-            eprintln!(
-                "[distributor] no report to distribute in slot {slot}: the NUT holds no core \
-                 there in the epoch view, or there is only one core"
-            );
-            return;
-        }
-        Err(e) => {
-            eprintln!("[distributor] could not compose the report: {e}");
-            return;
-        }
-    };
-
-    sleep_until_slot(slot).await;
-
+) -> bool {
     // Both failures below are said rather than returned silently, the same
     // as the compose arms above. A report that never left the harness and a
     // report the node ignored both leave `n3_ce135_inclusion` reporting
     // *not exercised*, and those are different facts about a run.
     let Ok((mut send, _recv)) = connection.open_bi().await else {
         eprintln!(
-            "[distributor] could not open a stream to distribute the report in slot {}",
+            "[distributor] could not open a stream to distribute the report in slot {}: the \
+             connection to validator {peer} died while the distributor waited for the slot",
             plan.slot
         );
-        return;
+        return false;
     };
     let wire = frame(CE135, &plan.wire);
-    crate::emu::trace_record(peer, CE135, send.id(), &wire, &trace, TraceDir::Rx);
-    record(&obs, peer, ObsKind::Other(EMU_SENT_135));
+    crate::emu::trace_record(peer, CE135, send.id(), &wire, trace, TraceDir::Rx);
+    record(obs, peer, ObsKind::Other(EMU_SENT_135));
     if send.write_all(&wire).await.is_err() {
+        // `false` even though bytes may have reached the node: the stream
+        // dies with the connection, so a node that read half a frame
+        // discards it rather than decoding it, and a run that stopped here
+        // would grade the node on a report it was never shown.
         eprintln!(
             "[distributor] the stream closed before the report for slot {} was written",
             plan.slot
         );
-        return;
+        return false;
     }
-    crate::emu::lock(&distributed).push(DistributedReport {
+    crate::emu::lock(distributed).push(DistributedReport {
         peer,
         core: plan.core,
         report_hash: plan.report_hash,
@@ -460,6 +470,79 @@ pub async fn spawn_report_sender(
         sent_at_wall_ms: wall_ts(),
     });
     send.finish();
+    true
+}
+
+/// Recompose this run's distribution for a slot still ahead, so a connection
+/// that died before the send can hand the plan back for another to take.
+///
+/// Recomposed rather than re-aimed. The core a report is guaranteed on and
+/// the cohort that may sign it are both properties of the slot, so moving a
+/// plan forward across a rotation changes which validators are allowed to
+/// put it on the wire -- and the claim is keyed on exactly that set. A plan
+/// whose slot was patched and whose cohort was not would be offered to a
+/// peer the node refuses to accept it from, in the node's own words: `No
+/// signature from peer`.
+///
+/// `None` when there is nothing to aim at, which is the same set of reasons
+/// [`m2_reference::chain::RefChain::report_to_distribute`] returns `None`
+/// for, plus a reference view that has not moved past the slot that just
+/// failed.
+pub fn retarget(
+    ref_chain: &m2_reference::chain::RefChain,
+    nut: u16,
+    failed_slot: u32,
+) -> Option<ScheduledReport> {
+    // Far enough ahead that the next claimer still gets its composing lead.
+    // One more than the lead, not the lead exactly: `sleep_until_slot` on a
+    // slot that has already begun returns at once, and composing in the same
+    // instant the slot starts leaves the report racing the node's own block
+    // for it.
+    let aim = ref_chain.next_slot() + REPORT_COMPOSE_LEAD_SLOTS + 1;
+    if aim <= failed_slot {
+        return None;
+    }
+    match ref_chain.report_to_distribute(vec![distributed_item()], nut, aim) {
+        Ok(Some(plan)) => {
+            eprintln!(
+                "[distributor] the report for slot {failed_slot} goes back on the shelf, aimed \
+                 at slot {} on core {} for validator(s) {:?} to send",
+                plan.slot, plan.core, plan.cohort
+            );
+            Some(plan)
+        }
+        Ok(None) => {
+            eprintln!(
+                "[distributor] the report for slot {failed_slot} cannot be re-aimed: the NUT \
+                 holds no core at slot {aim} in the epoch view, or there is only one core"
+            );
+            None
+        }
+        Err(e) => {
+            eprintln!("[distributor] the report for slot {failed_slot} could not be re-aimed: {e}");
+            None
+        }
+    }
+}
+
+/// The work item the run's distributed report carries.
+///
+/// A payload of its own, distinct from the submission's: an identical one
+/// would be the same package, and the node refuses whichever arrived second
+/// as a duplicate.
+pub fn distributed_item() -> WireItem {
+    m2_reference::reports::work_item_with_payload(b"n3-distributed".to_vec())
+}
+
+/// The work item the run's **withheld** report carries.
+///
+/// Distinct from both the submission's and the distribution's for the same
+/// reason they are distinct from each other: two reports built from one
+/// payload are one package, and a node is right to treat the second as a
+/// duplicate. This one is never sent, so the node never sees it -- which is
+/// the point (`findings.md` §55).
+pub fn withheld_item() -> WireItem {
+    m2_reference::reports::work_item_with_payload(b"n5-withheld".to_vec())
 }
 
 /// Open a CE 134 share to the NUT and read the answer it gives

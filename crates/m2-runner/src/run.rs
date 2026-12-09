@@ -367,21 +367,28 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
                     // is guaranteed on a core the NUT does not hold, so the
                     // two never collide.
                     let t_dist = std::time::Instant::now();
+                    // A different payload from the submission's, or the two
+                    // are the same package and the node refuses the second as
+                    // a duplicate. The same item the distributor recomposes
+                    // from, so a plan handed back mid-run is the same
+                    // package it was at the start.
                     match ref_chain.report_to_distribute(
-                        // A different payload from the submission's, or the
-                        // two are the same package and the node refuses the
-                        // second as a duplicate.
-                        vec![m2_reference::reports::work_item_with_payload(
-                            b"n3-distributed".to_vec(),
-                        )],
+                        vec![m2_emu::report_io::distributed_item()],
                         nut_index as u16,
                         honest_slot,
                     ) {
                         Ok(Some(report)) => {
                             eprintln!(
-                                "[assignment] distributing report on core {} in slot {}",
-                                report.core, report.slot
+                                "[assignment] distributing report on core {} in slot {}, from \
+                                 validator(s) {:?}",
+                                report.core, report.slot, report.cohort
                             );
+                            // Servable as well as sendable: a node told this
+                            // report is invalid may ask for it over CE 136
+                            // and for its bundle over CE 147, and a harness
+                            // that could answer neither would be grading the
+                            // node on duties it had made impossible.
+                            emu.add_harness_report(report.clone());
                             emu.set_report_plan(report)
                         }
                         // One core, or no assignment: the inclusion row says
@@ -394,6 +401,47 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
                         Err(e) => conn_findings.push(no_package_plan_finding(&e)),
                     }
                     phase("plan_package.report_to_distribute", t_dist);
+                    // A second report on the same core, guaranteed the same
+                    // way and deliberately **never distributed**. N5's fetch
+                    // probe names it (`findings.md` §55): a negative judgment
+                    // about a report the real cohort really signed, carrying
+                    // those guarantees as `simple.md:807` asks, is one the
+                    // node cannot dismiss as unplaceable -- and the one thing
+                    // it does not have is the report.
+                    //
+                    // Planned whether or not N5 runs. It costs one oracle
+                    // call and nothing on the wire, and a report composed
+                    // only when a lane is selected would make the CE 136 and
+                    // CE 147 serve sides depend on which flags a run carried.
+                    let t_withheld = std::time::Instant::now();
+                    match ref_chain.report_to_distribute(
+                        vec![m2_emu::report_io::withheld_item()],
+                        nut_index as u16,
+                        honest_slot,
+                    ) {
+                        Ok(Some(report)) => {
+                            eprintln!(
+                                "[assignment] withholding report {} on core {} in slot {}, \
+                                 guaranteed by validator(s) {:?}",
+                                short_hash(&report.report_hash),
+                                report.core,
+                                report.slot,
+                                report.cohort
+                            );
+                            emu.add_harness_report(report.clone());
+                            emu.set_withheld_report(report);
+                        }
+                        Ok(None) => eprintln!(
+                            "[assignment] no report to withhold: the NUT holds no core at slot \
+                             {} in the epoch view, or there is only one core",
+                            honest_slot
+                        ),
+                        // Not a run-ending finding, unlike the distribution
+                        // above: the lane's other rows do not need it, and
+                        // the two rows that do report themselves unexercised.
+                        Err(e) => eprintln!("[assignment] no report to withhold: {e}"),
+                    }
+                    phase("plan_package.report_to_withhold", t_withheld);
                     // The harness also shares a bundle *to* the node, so
                     // the node does the refining for once. A rotation after
                     // the last submission, so the two never contend.
@@ -533,6 +581,8 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
             nut_announcements: Arc::clone(&shared.nut_announcements),
             nut_judgments: Arc::clone(&shared.nut_judgments),
             nut_reports_asked: Arc::clone(&shared.nut_reports_asked),
+            nut_bundles_asked: Arc::clone(&shared.nut_bundles_asked),
+            withheld_report: emu.withheld_report(),
             published_judgments: Arc::clone(&shared.published_judgments),
             nut_ed25519: nut_key,
             provocations: Arc::clone(&shared.provocations),
@@ -638,15 +688,17 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
 
     // A report nobody claimed never went out, and `n3_ce135_inclusion`
     // reports that the same way it reports a node that ignored one it was
-    // sent. Only one validator in the cohort may distribute it, so a plan
-    // still sitting here means the run never had a connection to that
-    // validator -- a fact about the run's topology, not about the node.
+    // sent. Only the core's cohort may distribute it, so a plan still
+    // sitting here means the run never had a live connection to any of them
+    // in a distribution slot -- a fact about the run's topology, not about
+    // the node.
     if let ObsSource::Emulator { emu, .. } = &source {
         if let Some(plan) = emu.unclaimed_report_plan() {
             eprintln!(
-                "[distributor] the report for slot {} was never distributed: no connection to \
-                 validator {}, the only member of core {}'s cohort that may send it",
-                plan.slot, plan.sender, plan.core
+                "[distributor] the report for slot {} was never distributed: no live connection \
+                 to any of validator(s) {:?}, core {}'s cohort and the only peers that may send \
+                 it",
+                plan.slot, plan.cohort, plan.core
             );
         }
     }
@@ -2636,6 +2688,11 @@ async fn provoke_node(
         }
     };
     *m2_emu::emu::lock(&shared.nut_alive_after) = Some(alive);
+}
+
+/// The first four bytes of a hash, hex, for a log line.
+fn short_hash(hash: &[u8; 32]) -> String {
+    hash[..4].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

@@ -232,3 +232,39 @@ pub const NUT_SENT_BAD_136: u8 = 76;
 /// node that refused the judgment exactly as they report one that read it
 /// and did nothing (`findings.md` §53).
 pub const NUT_REFUSED_145: u8 = 77;
+
+/// The harness answered a CE 136 report request with the report
+/// (`simple.md:487-504`).
+///
+/// Recorded because the duties after `:801` depend on it. A node that asked
+/// for a report and got nothing back cannot audit it, and a run that could
+/// not tell "the node never audited" from "the harness never answered"
+/// would grade the harness and report the node -- the same reason
+/// [`EMU_SENT_135`] exists.
+pub const EMU_SERVED_136: u8 = 78;
+
+/// The NUT opened CE 147 asking a guarantor for a work-package bundle.
+///
+/// `simple.md:589-590` makes this an auditor's first move on a report it
+/// must audit and whose bundle it does not hold, with CE 138 recovery as
+/// the fallback *"in case the guarantor fails to provide the valid
+/// bundle"*. The code carries the peer because the request goes to a
+/// guarantor, and whether the node picked one is half the row.
+pub const NUT_SENT_147: u8 = 79;
+
+/// The NUT sent a CE 147 frame that would not decode as a bundle request.
+pub const NUT_SENT_BAD_147: u8 = 80;
+
+/// The harness answered a CE 147 bundle request with the bundle.
+///
+/// The counterpart of [`EMU_SERVED_136`], and recorded for the same reason:
+/// the audit that `:805-806` asks for cannot happen without it.
+pub const EMU_SERVED_147: u8 = 81;
+
+/// The harness refused a CE 147 bundle request, holding no bundle under the
+/// root it named.
+///
+/// Not a defect on either side by itself: an auditor may ask a guarantor
+/// that does not hold what it wants, and `:590` is what it does next. The
+/// code separates that from the harness simply not answering.
+pub const EMU_REFUSED_147: u8 = 82;

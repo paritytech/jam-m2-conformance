@@ -506,6 +506,26 @@ pub enum SimFault {
     /// first. This node asks anybody else, so it fails the half of the row
     /// that is about *whom* and not about *whether*.
     AuditAsksTheWrongPeerForAJudgedReport,
+    /// Obtain the report, and never ask a guarantor for the bundle it needs
+    /// to audit it (`simple.md:589-590`).
+    ///
+    /// The quiet failure the CE 147 request-side row exists for: a node that
+    /// holds a report it must audit and asks nobody for the bundle looks,
+    /// on every other row, exactly like one that was never told anything.
+    AuditDoesNotAskForTheBundle,
+    /// Ask for the bundle, but of a validator that guaranteed nothing.
+    ///
+    /// `:589` says to ask guarantors. Separated from the row's pass
+    /// condition on purpose -- the row passes on having asked and names the
+    /// cohort in its message -- so this fault documents the distinction
+    /// rather than failing on it.
+    AuditAsksANonGuarantorForTheBundle,
+    /// Obtain the report, audit nothing, and publish no judgment of its own
+    /// (`simple.md:805-806`).
+    ///
+    /// The third of the three duties `:800` opens, and the one no run could
+    /// pose until the harness had a report the node had not already audited.
+    AuditDoesNotPublishItsOwnJudgment,
     /// Send a CE 145 frame that does not decode as `[Judgment]`.
     AuditJudgmentUnreadableBytes,
     /// Write the batch with `Vec`'s own compact length in front of it.
@@ -1453,7 +1473,14 @@ impl SimNode {
         }
     }
 
-    /// Ask for a report this node was told was invalid (`:801`, `:495-496`).
+    /// Ask for a report this node was told was invalid (`:801`, `:495-496`),
+    /// then do what holding it obliges.
+    ///
+    /// The whole of `simple.md:801`, `:589-590` and `:805-806` in order: get
+    /// the report, get its bundle from a guarantor, audit it and publish the
+    /// result. A stand-in that stopped at the first could only ever pose one
+    /// of the three rows, and the two after it would report themselves
+    /// unexercised against a node that would have failed them.
     async fn ask_for_report(&self, connection: &Conn, from: u16, judgment: &Judgment) {
         if self.fault == SimFault::AuditDoesNotAskForAJudgedReport {
             return;
@@ -1473,15 +1500,99 @@ impl SimNode {
         let request = ce131_136::WorkReportRequest {
             report_hash: jam_types::WorkReportHash(judgment.report_hash),
         };
-        let Ok((mut send, _recv)) = conn.open_bi().await else {
+        let Ok((mut send, recv)) = conn.open_bi().await else {
             return;
         };
         if send
             .write_all(&frame(CE136, &request.encode()))
             .await
+            .is_err()
+        {
+            return;
+        }
+        send.finish();
+        // `:487-504`: the answer is the work-report and then a FIN. A bare
+        // FIN means the validator did not have it, and there is nothing
+        // after this to do.
+        let Some((_, reply)) = StreamReader::for_reply(recv, CE136).next().await else {
+            return;
+        };
+        let Ok(report) = jam_std_common::WorkReport::decode(&mut &reply[..]) else {
+            return;
+        };
+        self.reports_held
+            .lock()
+            .expect("sim reports")
+            .push(judgment.report_hash);
+        self.ask_for_bundle(from, report.package_spec.erasure_root.0)
+            .await;
+        self.judge_what_it_was_told_about(judgment.report_hash)
+            .await;
+    }
+
+    /// Ask a guarantor for the bundle this node needs to audit
+    /// (`simple.md:589-590`).
+    ///
+    /// Asked of the validator that published the judgment, which `:495-496`
+    /// already made this node's first contact about the report. `:589` says
+    /// "from guarantors" and names no preference among them, so a stand-in
+    /// that picked the peer it was already talking to is posing the row the
+    /// way a node plausibly would.
+    async fn ask_for_bundle(&self, from: u16, erasure_root: [u8; 32]) {
+        if self.fault == SimFault::AuditDoesNotAskForTheBundle {
+            return;
+        }
+        let peers = self.peers.lock().expect("sim peers").clone();
+        // The fallback `:590` describes is CE 138 recovery, which this
+        // stand-in does not model; the fault it poses instead is asking a
+        // peer that guaranteed nothing, which the row names in its message.
+        let want = if self.fault == SimFault::AuditAsksANonGuarantorForTheBundle {
+            peers.iter().find(|(peer, _)| *peer != from)
+        } else {
+            peers.iter().find(|(peer, _)| *peer == from)
+        };
+        let Some((_, conn)) = want.cloned() else {
+            return;
+        };
+        let request = ce137_148::BundleRequest { erasure_root };
+        let Ok((mut send, _recv)) = conn.open_bi().await else {
+            return;
+        };
+        if send
+            .write_all(&frame(CE147, &request.encode()))
+            .await
             .is_ok()
         {
             send.finish();
+        }
+    }
+
+    /// Publish this node's own judgment about a report it was told was
+    /// invalid and has now obtained (`simple.md:805-806`).
+    ///
+    /// Valid, deliberately. `:806` asks for a judgment and not for a
+    /// particular one, and a stand-in that agreed with whatever it was told
+    /// would let a row that insisted on agreement look like it was grading
+    /// the protocol.
+    async fn judge_what_it_was_told_about(&self, report: [u8; 32]) {
+        if self.fault == SimFault::AuditDoesNotPublishItsOwnJudgment {
+            return;
+        }
+        let wire = self.judgment_frame(report);
+        let peers: Vec<Conn> = self
+            .peers
+            .lock()
+            .expect("sim peers")
+            .iter()
+            .map(|(_, conn)| conn.clone())
+            .collect();
+        for conn in &peers {
+            let Ok((mut send, _recv)) = conn.open_bi().await else {
+                continue;
+            };
+            if send.write_all(&wire).await.is_ok() {
+                send.finish();
+            }
         }
     }
 
@@ -2886,6 +2997,21 @@ impl StreamReader {
             reader: FrameReader::new(),
             buf: [0u8; 4096],
             opened_kind: None,
+        }
+    }
+
+    /// A reader for the *answer* half of a stream this node opened.
+    ///
+    /// The kind byte is written once, by whoever opens the stream
+    /// (`simple.md:122-124`), so the answer carries bare `len ++ content`
+    /// messages. A reader built by [`StreamReader::new`] takes the first
+    /// byte of the length prefix for the kind and reads nothing ever after.
+    fn for_reply(recv: RecvHalf, kind: u8) -> Self {
+        Self {
+            recv,
+            reader: FrameReader::with_kind(kind),
+            buf: [0u8; 4096],
+            opened_kind: Some(kind),
         }
     }
 

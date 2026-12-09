@@ -7,7 +7,12 @@
 //! so a lane cannot reach past the oracle into the engine.
 
 use jam_types::{CoreIndex, Decode};
-use m2_oracle_proto::{AssignmentView, Message, WireItem};
+use m2_oracle_proto::{AssignmentView, Message};
+
+/// Re-exported: the work item every helper here builds and every caller
+/// passes back in. `m2-emu` composes its own items and does not otherwise
+/// depend on the oracle's wire crate.
+pub use m2_oracle_proto::WireItem;
 
 use crate::chain::{ChainError, RefChain};
 
@@ -518,17 +523,43 @@ pub struct ScheduledReport {
     /// The node under test, carried so the sender can recompose near the
     /// slot without re-deriving which core to avoid.
     pub nut: u16,
-    /// The emulated validator that must put this on the wire.
+    /// The emulated validators that may put this on the wire.
     ///
     /// A node validates a received guarantee against the peer that sent it
     /// and refuses one carrying `No signature from peer` -- in those words.
     /// So the sender has to be one of the signers, which is a property of
     /// the cohort and not of whichever connection happened to claim the plan.
-    pub sender: u16,
+    ///
+    /// All of them, not the first. Any signer may distribute a report it
+    /// signed, and naming one made the run's whole CE 135 exercise depend on
+    /// that one validator still having a live connection in the
+    /// distribution slot -- which, in a run that deliberately provokes the
+    /// node into closing connections, it often did not (`findings.md` §54).
+    pub cohort: Vec<u16>,
     /// Hash of the report, which is what a block's guarantees are read by.
     pub report_hash: [u8; 32],
     /// The encoded `Guaranteed Work-Report` (`simple.md:478`).
     pub wire: Vec<u8>,
+    /// The encoded work-report on its own, which is what CE 136 serves
+    /// (`simple.md:487-504`).
+    ///
+    /// A different message from `wire`: CE 135 carries the report wrapped in
+    /// the guarantee that justifies it, CE 136 carries the report and
+    /// nothing else. A harness that answered a report request with the
+    /// guaranteed form would be serving the wrong protocol's message.
+    pub report_wire: Vec<u8>,
+    /// The work-package bundle, which is what CE 147 serves
+    /// (`simple.md:585-598`).
+    pub bundle: Vec<u8>,
+    /// The erasure root a CE 147 request names, and the key the bundle above
+    /// is served under.
+    pub erasure_root: [u8; 32],
+    /// The guarantees `simple.md:807` asks a negative judgment about this
+    /// report to carry, for the slot in `slot`.
+    ///
+    /// At most three, and ascending by validator index, because that is what
+    /// a guarantee's signatures must be.
+    pub guarantees: Vec<(u16, [u8; 64])>,
 }
 
 /// What an emulated co-guarantor answers a CE 134 share with
@@ -924,6 +955,11 @@ impl RefChain {
         // Strictly ascending, which is what a guarantee's signatures must be.
         cohort.sort_unstable();
         cohort.dedup();
+        if cohort.is_empty() {
+            return Err(ChainError::Chain(format!(
+                "core {core} has no holders at slot {slot}"
+            )));
+        }
         let signed = work.sharing_answer_for(&cohort);
         let distribution = jamnp_s::codec::ce131_136::GuaranteedWorkReport {
             report: work.report.clone(),
@@ -939,11 +975,13 @@ impl RefChain {
             slot,
             core,
             nut,
-            sender: *cohort.first().ok_or_else(|| {
-                ChainError::Chain(format!("core {core} has no holders at slot {slot}"))
-            })?,
+            cohort,
             report_hash: work.report.hash().0,
             wire: jam_types::Encode::encode(&distribution),
+            report_wire: jam_types::Encode::encode(&work.report),
+            bundle: work.bundle,
+            erasure_root: work.report.package_spec.erasure_root.0,
+            guarantees: distribution.signatures.clone(),
         }))
     }
 

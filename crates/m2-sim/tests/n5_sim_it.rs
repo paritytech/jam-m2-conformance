@@ -77,6 +77,14 @@ const PROBE_BUDGET_SECS: u64 = 60;
 /// block is genesis itself.
 const WALK_SLOTS: u32 = 12;
 
+/// How many slots are tried when looking for one the NUT holds a core at.
+///
+/// The core assignment rotates, and a report to withhold has to be
+/// guaranteed on a core the NUT does *not* hold -- so the composer needs a
+/// slot where the NUT holds one at all. A rotation's worth is more than
+/// enough.
+const WITHHELD_SLOT_SCAN: u32 = 16;
+
 fn san_of(index: usize) -> String {
     san_for_key(&verification_key(index))
 }
@@ -100,6 +108,14 @@ struct Obliging {
     entropy: Entropy,
     /// `(core, report)` pairs the NUT's own key requires it to announce.
     required: Vec<(u16, [u8; 32])>,
+    /// A report the reference guaranteed for real and the harness never
+    /// distributes: the fetch probe's subject (`findings.md` §55).
+    ///
+    /// Composed once for the whole file, like the chain above and for a
+    /// sharper reason: composing it per fault walks the reference's epoch
+    /// view forward with the virtual clock, and by the twelfth fault the
+    /// view can no longer answer for the slot being asked about.
+    withheld: m2_reference::reports::ScheduledReport,
 }
 
 /// Guarantee one package and assure it to availability, and return the block
@@ -162,11 +178,30 @@ fn drive_to_availability() -> Obliging {
             .expect("the parent state is available")
             .expect("the parent of an authored block is on the chain");
         if !required.is_empty() {
+            // Scanned for a slot the NUT holds a core at rather than taking
+            // the next one: the assignment rotates, and
+            // `report_to_distribute` guarantees on a core the NUT does
+            // *not* hold, which it can only pick once it knows which one
+            // the NUT has.
+            let from = chain.next_slot();
+            let withheld = (from..from + WITHHELD_SLOT_SCAN)
+                .find_map(|s| {
+                    chain
+                        .report_to_distribute(
+                            vec![m2_emu::report_io::withheld_item()],
+                            NUT_INDEX as u16,
+                            s,
+                        )
+                        .ok()
+                        .flatten()
+                })
+                .expect("some slot in the scan assigns the NUT a core to guarantee beside");
             return Obliging {
                 header_hash: block.header.hash().0,
                 entropy: m2_reference::audit::header_entropy(&block.header.entropy_source),
                 required: required.into_iter().map(|(c, r)| (c, r.0)).collect(),
                 chain: Arc::new(chain),
+                withheld,
             };
         }
     }
@@ -211,6 +246,14 @@ async fn grade(
     // the start of the connection it rides on, so a run that turned this on
     // afterwards would publish nothing and the receive-side rows would
     // report themselves unexercised against a node that would have passed.
+    // The fetch probe's subject: a report the reference guaranteed for real
+    // and the harness never distributes. Without it the probe has nothing
+    // credible to name, and `n5_ce136_request`, `n5_ce147_request` and
+    // `n5_ce145_audit` all report themselves unexercised (`findings.md`
+    // §55).
+    let withheld = obliging.withheld.clone();
+    emu.add_harness_report(withheld.clone());
+    emu.set_withheld_report(withheld.clone());
     emu.publish_negative_judgments(PROBE_BUDGET_SECS);
     let accepting = emu.accept_loop(Arc::clone(&obliging.chain));
 
@@ -238,6 +281,7 @@ async fn grade(
     let judged = emu.nut_judgments();
     let published = emu.published_judgments();
     let asked = emu.nut_reports_asked();
+    let bundles_asked = emu.nut_bundles_asked();
     let ctx = N5Ctx {
         heard: heard.lock().expect("the announcements").clone(),
         // The same mapping a real run makes, through the same function.
@@ -251,6 +295,12 @@ async fn grade(
         judgments: judged.lock().expect("the judgments").clone(),
         published: published.lock().expect("the published").clone(),
         reports_asked: asked.lock().expect("the requests").clone(),
+        bundles_asked: bundles_asked.lock().expect("the bundle requests").clone(),
+        withheld: Some(n5::WithheldReport {
+            report_hash: withheld.report_hash,
+            erasure_root: withheld.erasure_root,
+            cohort: withheld.cohort.clone(),
+        }),
         // The public half of the key the stand-in signs its judgments with,
         // derived the same way `san_of` derives a certificate name, so the
         // signature row is checking a real agreement between two
@@ -324,10 +374,12 @@ const DECLARED_DUTY_ROWS: [&str; 4] = [
 /// them.
 /// The receive side: what `simple.md:800-806` asks of a node *told* that a
 /// report is invalid.
-const RECEIVE_ROWS: [&str; 3] = [
+const RECEIVE_ROWS: [&str; 5] = [
     "n5_accepted_the_negative_judgment",
     "n5_forwarded_the_negative_judgment",
     "n5_asked_for_the_judged_report",
+    "n5_asked_a_guarantor_for_the_bundle",
+    "n5_published_its_own_judgment",
 ];
 
 const JUDGMENT_ROWS: [&str; 6] = [
@@ -511,6 +563,16 @@ async fn the_n5_announce_checks_catch_an_auditor_that_announces_wrongly() {
             SimFault::AuditAsksTheWrongPeerForAJudgedReport,
             "n5_asked_for_the_judged_report",
             12_000,
+        ),
+        (
+            SimFault::AuditDoesNotAskForTheBundle,
+            "n5_asked_a_guarantor_for_the_bundle",
+            12_100,
+        ),
+        (
+            SimFault::AuditDoesNotPublishItsOwnJudgment,
+            "n5_published_its_own_judgment",
+            12_200,
         ),
     ] {
         let rows = grade(fault, &obliging, port).await;

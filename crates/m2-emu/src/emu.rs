@@ -22,7 +22,7 @@ use jamnp_s::{
     endpoint::{EndpointConfig, EndpointError},
     framing::{
         frame, frame_message, FrameReader, CE128, CE129, CE131, CE132, CE134, CE135, CE136, CE141,
-        CE142, CE144, CE145, UP,
+        CE142, CE144, CE145, CE147, UP,
     },
     trace::{mono_ts, wall_ts, Direction as TraceDir, Trace, TraceRecord},
     transport::{
@@ -95,7 +95,12 @@ pub struct Emulator {
     ticket_resumptions: Arc<Mutex<HashMap<u16, u8>>>,
     /// Published to [`EmuShared::plans_set`] by `set_ticket_plans` and
     /// `set_submission_plan`.
-    plans_set: watch::Sender<bool>,
+    ///
+    /// Behind an `Arc` so [`EmuShared`] can carry the sending half too: a
+    /// plan handed back mid-run has to wake the tasks already parked on the
+    /// receiving half, and a plan that only new connections could see would
+    /// go nowhere on a peer the node does not re-dial.
+    plans_set: Arc<watch::Sender<bool>>,
     /// The CE 133 submission for this run, claimed by the first connection
     /// to the NUT. One per run, not one per peer: a work package is submitted
     /// by a builder, and one builder is enough to pose the row.
@@ -107,6 +112,15 @@ pub struct Emulator {
     sharing_answer: Arc<Mutex<Option<SharingAnswer>>>,
     /// The reference-guaranteed report this run distributes to the NUT.
     report_plan: Arc<Mutex<Option<ScheduledReport>>>,
+    /// Resumption counter behind [`EmuShared::return_report_plan`].
+    report_resumptions: Arc<Mutex<u8>>,
+    /// Every report the reference composed for this run, servable over
+    /// CE 136 and CE 147.
+    harness_reports: Arc<Mutex<Vec<ScheduledReport>>>,
+    /// The report this run guarantees, judges invalid and never distributes.
+    withheld_report: Arc<Mutex<Option<ScheduledReport>>>,
+    /// CE 147 bundle requests the NUT opened.
+    nut_bundles_asked: Arc<Mutex<Vec<m2_scenario::scenarios::n5::BundleAsked>>>,
     /// Reports the emulator distributed, for the inclusion rows.
     distributed: Arc<Mutex<Vec<DistributedReport>>>,
     /// CE 134 shares the emulator opened to the NUT.
@@ -235,6 +249,13 @@ pub struct EmuShared {
     /// connection the instant a ticket lands would otherwise have the plan
     /// bouncing between re-dials for the whole window.
     pub ticket_resumptions: Arc<Mutex<HashMap<u16, u8>>>,
+    /// The sending half of the same watch, for handing a claimed plan back.
+    ///
+    /// A connection task parked in `claim_when_planned` wakes only on a
+    /// change, so a plan returned without a nudge here would wait for the
+    /// next connection -- and for a peer the node is the preferred initiator
+    /// for, nothing on this side dials one.
+    pub plans_bump: Arc<watch::Sender<bool>>,
     /// Flips once [`Emulator::set_ticket_plans`] has run.
     ///
     /// The plans are laid out after the connections are up, because a
@@ -251,6 +272,28 @@ pub struct EmuShared {
     pub sharing_answer: Arc<Mutex<Option<SharingAnswer>>>,
     /// The reference-guaranteed report this run distributes to the NUT.
     pub report_plan: Arc<Mutex<Option<ScheduledReport>>>,
+    /// Every report the reference composed for this run.
+    ///
+    /// What the harness can answer a CE 136 or a CE 147 with. A node told a
+    /// report is invalid asks the publisher for it (`simple.md:495-496`),
+    /// and then asks a guarantor for its bundle (`:589-590`) -- and a
+    /// harness that published the judgment and could serve neither would be
+    /// grading the node on duties it had made impossible.
+    pub harness_reports: Arc<Mutex<Vec<ScheduledReport>>>,
+    /// The report this run guarantees, judges invalid and never distributes.
+    ///
+    /// The fetch probe's subject; see
+    /// [`m2_scenario::scenarios::n5::WithheldReport`].
+    pub withheld_report: Arc<Mutex<Option<ScheduledReport>>>,
+    /// CE 147 bundle requests the NUT opened, by the peer each reached.
+    pub nut_bundles_asked: Arc<Mutex<Vec<m2_scenario::scenarios::n5::BundleAsked>>>,
+    /// How many times the report plan has been handed back and resumed.
+    ///
+    /// Bounded by [`MAX_REPORT_RESUMPTIONS`], the same way the ticket plans
+    /// are: a node that closes every connection the instant a report lands
+    /// would otherwise have the distribution bouncing between re-dials for
+    /// the whole window.
+    pub report_resumptions: Arc<Mutex<u8>>,
     /// Reports the emulator distributed.
     pub distributed: Arc<Mutex<Vec<DistributedReport>>>,
     /// CE 134 shares the emulator opened to the NUT.
@@ -387,6 +430,15 @@ pub const NO_ADVERTISED_FINAL: u32 = 0;
 /// fresh connection; see [`EmuShared::return_ticket_plan`].
 pub const MAX_TICKET_RESUMPTIONS: u8 = 3;
 
+/// How many times this run's report distribution may be handed back and
+/// resumed; see [`EmuShared::return_report_plan`].
+///
+/// Three, the same as the tickets. One would not be enough: the connections
+/// that die are the ones the node closed over a deliberate fault, and a run
+/// poses several of those -- `ce145-recv-3` closed four connections on bad
+/// tickets before the distribution slot arrived.
+pub const MAX_REPORT_RESUMPTIONS: u8 = 3;
+
 impl EmuShared {
     /// Take `peer`'s ticket plan, leaving nothing behind.
     ///
@@ -443,19 +495,78 @@ impl EmuShared {
         lock(&self.report_plan).take()
     }
 
-    /// Take this run's CE 135 distribution, but only on the connection to the
-    /// validator that must send it.
+    /// Read this run's CE 135 distribution without taking it, if `peer` is
+    /// one of the validators that may send it.
+    ///
+    /// The slot and the NUT index are all a distributor needs to compose,
+    /// and composing is pure -- so it happens off a peek, and the claim is
+    /// taken in the distribution slot, at the moment the frame can go out.
+    /// Taken at plan time instead, it bound the run's one distribution to
+    /// one connection for the seven to eleven slots the distributor spent
+    /// asleep (`findings.md` §54).
+    pub fn peek_report_plan(&self, peer: u16) -> Option<(u32, u16)> {
+        lock(&self.report_plan)
+            .as_ref()
+            .filter(|p| p.cohort.contains(&peer))
+            .map(|p| (p.slot, p.nut))
+    }
+
+    /// Take this run's CE 135 distribution, but only on a connection to a
+    /// validator that may send it.
     ///
     /// Checked before taking, not after: a peer that took a plan it may not
     /// send would have to put it back, and another connection could claim it
     /// in between.
+    ///
+    /// Any member of the core's cohort, not one named validator. Every
+    /// signer of a guarantee may distribute it, and insisting on one made
+    /// the whole exercise depend on that validator having a live connection
+    /// in the distribution slot.
     pub fn claim_report_plan(&self, peer: u16) -> Option<ScheduledReport> {
         let mut plan = lock(&self.report_plan);
-        if plan.as_ref().is_some_and(|p| p.sender == peer) {
+        if plan.as_ref().is_some_and(|p| p.cohort.contains(&peer)) {
             plan.take()
         } else {
             None
         }
+    }
+
+    /// Give this run's report distribution back, for another connection to
+    /// send.
+    ///
+    /// The claim is taken before the attempt -- it has to be, or two
+    /// connections to the same cohort member would distribute the same
+    /// report and the node would be right to drop the second as a
+    /// duplicate. Taken and not returned, it cost the run its whole CE 135
+    /// exercise: `claim_report_plan` binds the plan to one connection, the
+    /// distributor then sleeps until the distribution slot, and a node that
+    /// closed the connection over a bad ticket in between (`findings.md`
+    /// §45) left `open_bi` failing on a dead connection with the plan gone.
+    /// `(135, 'rx')` was zero in every run on record and
+    /// `n3_ce135_inclusion` reported *not exercised* every time
+    /// (`findings.md` §54).
+    ///
+    /// `plan` is recomposed by the caller for a slot still ahead, not the
+    /// one that has just passed: the core assignment and the cohort are
+    /// properties of the slot, so a plan moved forward names a different
+    /// sender when the rotation says so, and the next claimer may be a
+    /// different peer than the one that just failed.
+    ///
+    /// Bounded, and `false` once the bound is reached, for the reason
+    /// [`EmuShared::return_ticket_plan`] is bounded: the close is the node's
+    /// behaviour, not a transport error.
+    pub fn return_report_plan(&self, plan: ScheduledReport) -> bool {
+        let mut taken = lock(&self.report_resumptions);
+        if *taken >= MAX_REPORT_RESUMPTIONS {
+            return false;
+        }
+        *taken += 1;
+        drop(taken);
+        *lock(&self.report_plan) = Some(plan);
+        // Always notifies, even though the value does not change: the
+        // waiters are waiting on the change, not on the value.
+        self.plans_bump.send_replace(true);
+        true
     }
 
     /// Take this run's CE 133 submission, leaving nothing behind.
@@ -551,11 +662,15 @@ impl Emulator {
             nut_blocks: Arc::new(Mutex::new(Vec::new())),
             ticket_plans: Arc::new(Mutex::new(HashMap::new())),
             ticket_resumptions: Arc::new(Mutex::new(HashMap::new())),
-            plans_set: watch::channel(false).0,
+            plans_set: Arc::new(watch::channel(false).0),
             submission_plan: Arc::new(Mutex::new(Vec::new())),
             submissions: Arc::new(Mutex::new(Vec::new())),
             sharing_answer: Arc::new(Mutex::new(None)),
             report_plan: Arc::new(Mutex::new(None)),
+            report_resumptions: Arc::new(Mutex::new(0)),
+            harness_reports: Arc::new(Mutex::new(Vec::new())),
+            withheld_report: Arc::new(Mutex::new(None)),
+            nut_bundles_asked: Arc::new(Mutex::new(Vec::new())),
             distributed: Arc::new(Mutex::new(Vec::new())),
             share_plan: Arc::new(Mutex::new(Vec::new())),
             shared_to_nut: Arc::new(Mutex::new(Vec::new())),
@@ -642,6 +757,37 @@ impl Emulator {
     pub fn set_report_plan(&self, plan: ScheduledReport) {
         *lock(&self.report_plan) = Some(plan);
         self.plans_set.send_replace(true);
+    }
+
+    /// Record a report the reference composed, so the harness can serve it.
+    ///
+    /// Both of this run's reports go here: the one distributed over CE 135
+    /// and the one deliberately withheld. A node that is told either is
+    /// invalid may ask for it over CE 136 and for its bundle over CE 147,
+    /// and `simple.md:801` and `:589-590` are duties the harness has to
+    /// make answerable before it can grade them.
+    pub fn add_harness_report(&self, plan: ScheduledReport) {
+        lock(&self.harness_reports).push(plan);
+    }
+
+    /// Set the report this run guarantees, judges invalid and withholds.
+    ///
+    /// Also added to [`Emulator::add_harness_report`] by the caller: the
+    /// point of withholding it is that the node has not *received* it, not
+    /// that the harness cannot answer for it. Withholding it and then
+    /// refusing to serve it would pose `:801` and make passing impossible.
+    pub fn set_withheld_report(&self, plan: ScheduledReport) {
+        *lock(&self.withheld_report) = Some(plan);
+    }
+
+    /// The report this run withheld, for the lane's `withheld` field.
+    pub fn withheld_report(&self) -> Option<ScheduledReport> {
+        lock(&self.withheld_report).clone()
+    }
+
+    /// CE 147 bundle requests the NUT opened.
+    pub fn nut_bundles_asked(&self) -> Arc<Mutex<Vec<m2_scenario::scenarios::n5::BundleAsked>>> {
+        Arc::clone(&self.nut_bundles_asked)
     }
 
     /// Take back a report plan no connection claimed.
@@ -810,10 +956,15 @@ impl Emulator {
             ticket_plans: Arc::clone(&self.ticket_plans),
             ticket_resumptions: Arc::clone(&self.ticket_resumptions),
             plans_set: self.plans_set.subscribe(),
+            plans_bump: Arc::clone(&self.plans_set),
             submission_plan: Arc::clone(&self.submission_plan),
             submissions: Arc::clone(&self.submissions),
             sharing_answer: Arc::clone(&self.sharing_answer),
             report_plan: Arc::clone(&self.report_plan),
+            report_resumptions: Arc::clone(&self.report_resumptions),
+            harness_reports: Arc::clone(&self.harness_reports),
+            withheld_report: Arc::clone(&self.withheld_report),
+            nut_bundles_asked: Arc::clone(&self.nut_bundles_asked),
             distributed: Arc::clone(&self.distributed),
             share_plan: Arc::clone(&self.share_plan),
             avail_plan: Arc::clone(&self.avail_plan),
@@ -1366,26 +1517,78 @@ fn start_report_distribution(connection: &Conn, peer: u16, shared: &EmuShared) {
     let mut plans_set = shared.plans_set.clone();
     let shared = shared.clone();
     tokio::spawn(async move {
-        // Not this connection's to send unless it is the cohort member the
-        // plan names, so every other connection waits here for the whole
-        // run. Whether *anyone* claimed it is a question for after the
-        // window, where the run asks it.
-        let Some(plan) =
-            claim_when_planned(&mut plans_set, || shared.claim_report_plan(peer)).await
-        else {
+        loop {
+            // Peeked, not claimed: not this connection's to send unless this
+            // peer is in the core's cohort, so every other connection waits
+            // here for the whole run. Whether *anyone* sent it is a question
+            // for after the window, where the run asks it.
+            let Some((slot, nut)) =
+                claim_when_planned(&mut plans_set, || shared.peek_report_plan(peer)).await
+            else {
+                return;
+            };
+            // Composing is pure and costs the run nothing, so every
+            // connection in the cohort does it. Returns once the
+            // distribution slot has begun.
+            let Some(plan) =
+                crate::report_io::compose_report_for(&shared.ref_chain, nut, slot).await
+            else {
+                // Nothing another connection could do better: it would
+                // compose from the same reference view and reach the same
+                // answer. Looping here would spin.
+                return;
+            };
+            // Claimed in the distribution slot, microseconds before the
+            // frame goes out, so a connection that died while this task
+            // slept cannot be holding the run's one distribution.
+            if shared.claim_report_plan(peer).is_none() {
+                // Another cohort member sent it while this task composed.
+                // Back to waiting rather than returning: if that send fails
+                // and the plan comes back, this connection is a candidate.
+                continue;
+            }
+            if crate::report_io::send_report(
+                &connection,
+                &plan,
+                &shared.trace,
+                &shared.obs,
+                &shared.distributed,
+                peer,
+            )
+            .await
+            {
+                // Servable under the hash that actually went out. The plan
+                // run.rs recorded was composed against an older anchor, so
+                // its report hash is not this one, and a node asking CE 136
+                // for what it was sent would be told the harness does not
+                // have it.
+                lock(&shared.harness_reports).push(plan);
+                return;
+            }
+            // It never reached the wire, so the claim goes back, aimed at a
+            // slot still ahead, and this task stops. It does not try again
+            // itself: the connection it holds is the one that just died, and
+            // re-claiming on it would spend the whole resumption budget in a
+            // few milliseconds without a frame leaving the harness
+            // (`findings.md` §54).
+            let Some(fresh) = crate::report_io::retarget(&shared.ref_chain, nut, plan.slot) else {
+                return;
+            };
+            let (slot, cohort) = (fresh.slot, fresh.cohort.clone());
+            if shared.return_report_plan(fresh) {
+                eprintln!(
+                    "[distributor] waiting for a connection to one of validator(s) {cohort:?} to \
+                     distribute the report in slot {slot}"
+                );
+            } else {
+                eprintln!(
+                    "[distributor] the report aimed at slot {slot} is not being handed back \
+                     again: {MAX_REPORT_RESUMPTIONS} resumptions is the bound, and a node that \
+                     closes every connection must not keep the harness re-sending"
+                );
+            }
             return;
-        };
-        crate::report_io::spawn_report_sender(
-            connection,
-            plan.slot,
-            plan.nut,
-            Arc::clone(&shared.ref_chain),
-            Arc::clone(&shared.trace),
-            Arc::clone(&shared.obs),
-            Arc::clone(&shared.distributed),
-            peer,
-        )
-        .await;
+        }
     });
 }
 
@@ -1407,6 +1610,7 @@ fn start_judgment_probes(connection: &Conn, peer: u16, shared: &EmuShared) {
             peer,
             &shared.nut_judgments,
             &shared.reports_seen,
+            &shared.withheld_report,
             &shared.claimed_held_judgment,
             &shared.claimed_unknown_judgment,
             &shared.published_judgments,
@@ -1691,11 +1895,33 @@ async fn handle_stream(
         CE136 => {
             crate::judgment_io::handle_inbound_report_request(
                 &content,
+                &mut send,
                 peer_index,
                 wall_ts(),
                 obs,
                 &shared.nut_reports_asked,
-            );
+                &shared.harness_reports,
+            )
+            .await;
+        }
+        // An auditor asking a guarantor for the bundle it needs to audit
+        // (`simple.md:585-598`). Recorded and served, not refused: this arm
+        // did not exist until 2026-12-09 and CE 147 fell through to the
+        // stream refusal below, so a node asking for a bundle the way
+        // `:589-590` describes had the stream reset and the row would have
+        // read it as a node that never asked -- the same defect CE 145 had,
+        // and the same fix (`findings.md` §51, §55).
+        CE147 => {
+            crate::audit_io::handle_inbound_bundle_request(
+                &content,
+                &mut send,
+                peer_index,
+                wall_ts(),
+                obs,
+                &shared.nut_bundles_asked,
+                &shared.harness_reports,
+            )
+            .await;
         }
         CE145 => {
             crate::judgment_io::handle_inbound_judgment(
@@ -2153,6 +2379,70 @@ mod tests {
         );
         assert!(
             shared.take_ticket_plan(1).is_none(),
+            "and nothing is left for another connection to take"
+        );
+        Ok(())
+    }
+
+    /// A report plan handed back is claimable again, by whichever cohort
+    /// member the returned plan names -- and only so many times.
+    ///
+    /// The claim is keyed on the sender, so the test checks the thing that
+    /// actually went wrong: the plan was gone, and `claim_report_plan`
+    /// answered `None` to every later connection for the rest of the run
+    /// (`findings.md` §54).
+    #[tokio::test]
+    async fn a_returned_report_plan_is_claimable_a_bounded_number_of_times() -> Result<(), EmuError>
+    {
+        let emu = Emulator::n0(vec![1], [0xad; 32], 40700).await?;
+        let ref_chain = Arc::new(
+            RefChain::tiny(&m2_reference::oracle::Oracle::for_tests(), 0).map_err(chain_err)?,
+        );
+        let shared = emu.shared(ref_chain);
+        let plan = || ScheduledReport {
+            slot: 9,
+            core: 1,
+            nut: 5,
+            cohort: vec![0, 2, 3],
+            report_hash: [0xbe; 32],
+            wire: vec![0u8; 4],
+            report_wire: vec![0u8; 2],
+            bundle: vec![0u8; 3],
+            erasure_root: [0xe1; 32],
+            guarantees: Vec::new(),
+        };
+
+        shared.plans_bump.send_replace(true);
+        *lock(&shared.report_plan) = Some(plan());
+        assert!(
+            shared.claim_report_plan(1).is_none(),
+            "a peer the plan does not name may not take it"
+        );
+        assert!(
+            shared.claim_report_plan(2).is_some(),
+            "the cohort member it names may"
+        );
+        assert!(
+            shared.claim_report_plan(2).is_none(),
+            "and only once: the same report sent twice is a duplicate"
+        );
+
+        for attempt in 1..=MAX_REPORT_RESUMPTIONS {
+            assert!(
+                shared.return_report_plan(plan()),
+                "resumption {attempt} is within the bound"
+            );
+            assert!(
+                shared.claim_report_plan(2).is_some(),
+                "and the next connection to the sender picks it up"
+            );
+        }
+        assert!(
+            !shared.return_report_plan(plan()),
+            "past the bound the distribution is dropped"
+        );
+        assert!(
+            shared.claim_report_plan(2).is_none(),
             "and nothing is left for another connection to take"
         );
         Ok(())

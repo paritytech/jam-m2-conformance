@@ -1,11 +1,18 @@
 //! CE 144: receiving the audit announcements the NUT broadcasts
-//! (`simple.md:746-785`).
+//! (`simple.md:746-785`), and CE 147's serve side (`:585-598`).
 //!
-//! The lane this feeds is N5, and it is receive-only. `simple.md:749-751`
+//! The lane this feeds is N5. CE 144 is receive-only: `simple.md:749-751`
 //! makes the announcement a duty of *"auditors of a block (defined to be the
 //! prior validator set)"*, broadcast to all other such auditors, so the
 //! harness's emulated validators are the audience and have nothing to send
-//! back: the protocol is `--> [Announcement] --> FIN <-- FIN`.
+//! back -- the protocol is `--> [Announcement] --> FIN <-- FIN`.
+//!
+//! CE 147 is not. There the node is the auditor and the harness is the
+//! guarantor it asks for a bundle (`:589-590`), so this module answers. It
+//! had to start answering before the request-side row could exist: until
+//! 2026-12-09 the stream dispatch had no CE 147 arm and **reset** anything
+//! the node opened on it, which a row grading "did the node ask" reads as a
+//! node that never asked (`findings.md` §55).
 //!
 //! What arrives may be either revision's shape, which is
 //! `jamnp_s::codec::ce144_wire`'s problem and not this module's. Here the
@@ -17,10 +24,15 @@
 
 use std::sync::Mutex;
 
+use jam_types::Decode;
+use jamnp_s::codec::ce137_148::BundleRequest;
 use jamnp_s::codec::ce144_wire::{self, SeenAnnouncement, Shape};
 use m2_scenario::dsl::{ObsKind, ObsLog};
-use m2_scenario::scenarios::n5::HeardAnnouncement;
-use m2_scenario::scenarios::obs::{NUT_SENT_144, NUT_SENT_BAD_144, NUT_SENT_SUPERSEDED_144};
+use m2_scenario::scenarios::n5::{BundleAsked, HeardAnnouncement};
+use m2_scenario::scenarios::obs::{
+    EMU_REFUSED_147, EMU_SERVED_147, NUT_SENT_144, NUT_SENT_147, NUT_SENT_BAD_144,
+    NUT_SENT_BAD_147, NUT_SENT_SUPERSEDED_144,
+};
 
 use crate::emu::{lock, record};
 
@@ -62,6 +74,71 @@ pub fn by_peer(heard: &[HeardAnnouncement], peer: u16) -> Vec<&SeenAnnouncement>
         .filter(|h| h.peer == peer)
         .map(|h| &h.announcement)
         .collect()
+}
+
+/// Serve a CE 147 bundle request the NUT opened (`simple.md:585-598`).
+///
+/// The request side of a protocol the harness only ever served before --
+/// and, until this existed, *refused*: CE 147 had no arm in the stream
+/// dispatch, so a node that did ask a guarantor for a bundle had the stream
+/// reset, and `n5_requested_the_bundle_for_auditing` would have reported
+/// silence where the node was asking. The same defect as CE 145's, found
+/// the same way and worth the same sentence (`findings.md` §51, §55).
+///
+/// `--> Erasure-Root --> FIN <-- Work-Package Bundle <-- FIN`. The reply
+/// carries no kind byte: the node opened the stream, so what comes back on
+/// it is a bare message.
+///
+/// A root the harness holds no bundle for gets a bare FIN. That is not a
+/// defect on either side -- an auditor may ask a guarantor that does not
+/// hold what it wants, and `:590`'s CE 138 recovery is what it does next --
+/// so it is recorded as a request that was not served rather than not
+/// recorded at all.
+pub async fn handle_inbound_bundle_request(
+    content: &[u8],
+    send: &mut jamnp_s::transport::SendHalf,
+    peer: u16,
+    at_wall_ms: u64,
+    obs: &Mutex<ObsLog>,
+    asked: &Mutex<Vec<BundleAsked>>,
+    reports: &Mutex<Vec<m2_reference::reports::ScheduledReport>>,
+) {
+    let mut input = content;
+    let Ok(request) = BundleRequest::decode(&mut input) else {
+        record(obs, peer, ObsKind::Other(NUT_SENT_BAD_147));
+        return;
+    };
+    if !input.is_empty() {
+        record(obs, peer, ObsKind::Other(NUT_SENT_BAD_147));
+        return;
+    }
+    record(obs, peer, ObsKind::Other(NUT_SENT_147));
+    let erasure_root = request.erasure_root;
+    let bundle = lock(reports)
+        .iter()
+        .find(|r| r.erasure_root == erasure_root)
+        .map(|r| r.bundle.clone());
+    lock(asked).push(BundleAsked {
+        peer,
+        at_wall_ms,
+        erasure_root,
+        served: bundle.is_some(),
+    });
+    match bundle {
+        Some(bundle) => {
+            record(obs, peer, ObsKind::Other(EMU_SERVED_147));
+            eprintln!(
+                "[audit] validator {peer} served the NUT a {} byte bundle over CE 147; N5's \
+                 request-side row has its subject",
+                bundle.len()
+            );
+            let _ = send
+                .write_all(&jamnp_s::framing::frame_message(&bundle))
+                .await;
+        }
+        None => record(obs, peer, ObsKind::Other(EMU_REFUSED_147)),
+    }
+    send.finish();
 }
 
 #[cfg(test)]
