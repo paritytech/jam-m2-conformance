@@ -1982,8 +1982,6 @@ name = "m2-oracle-proto"
 version = "0.1.0"
 dependencies = [
  "jam-codec",
- "jam-std-common",
- "jam-types",
  "thiserror 2.0.21",
 ]
 
