@@ -5912,3 +5912,322 @@ the new pin would have kept a green row with nothing behind it.
 Worth checking elsewhere: this is unlikely to be the only proof in
 `m2-sim` that leans on the engine doing something wrong rather than on the
 stand-in doing it. Nobody has audited for that.
+
+## 59. The third-party launch path was broken in five places, and nothing had ever found out
+
+`RUNNING.md` told implementors to expect this:
+
+> **This preset has never been run against a real image.** Only its command
+> string is under test; the polkajam preset is the only launch path with live
+> evidence behind it. Expect to be its first user and budget for a round of
+> fixes.
+
+That was honest, and it was not enough. "Never run" was being carried as a
+caveat on an otherwise finished feature. It was not a caveat. The `docker`
+preset could not have worked, and the first person to try it would have spent
+their first day on our bugs while believing they were looking at their own.
+
+### What a conforming image would actually have hit
+
+Five defects, in the order a run meets them.
+
+| # | Defect | What the implementor would have seen |
+|---|---|---|
+| 1 | `JAM_M2_SPEC` and `JAM_M2_DATA_PATH` were host paths with **no mount behind them** | the node cannot open its spec; looks like a spec-parsing bug in their node |
+| 2 | teardown killed `docker run`, **not the container** | the next run dies with `AddrInUse`; looks like a port-cleanup bug in their node |
+| 3 | no `--rm`/`--name`, so nothing was reachable at teardown | containers accumulate silently |
+| 4 | the **image pull was timed as startup** | a cold pull over `--startup-timeout` reads as a node that never came up |
+| 5 | the contract handed over the Ed25519 **secret but not the identity it implies** | the node's cert SAN will not match unless it reimplements base32-over-Ed25519 |
+
+Defect 1 is the one that matters most, because it is the one that makes the
+caveat wrong rather than merely cautious. A path is not a value you can hand
+across a container boundary. The preset was written as though the contract
+were a list of strings, when half of it is a list of *things the node must be
+able to reach*. Everything the contract promises now lives under one mount, at
+the path it already had on the host, so an implementor needs no path
+translation and the handed-over strings stay true on both sides.
+
+Defect 5 is a judgment call rather than a bug. The peer id is derivable from
+the secret, so the contract was formally complete. But deriving it means
+base32 over an Ed25519 public key *before the node starts*, and the first real
+image could not do it in its entrypoint. `JAM_M2_PEER_ID` is now handed over
+as well. The harness still checks the SAN it gets back, so a node that ignores
+it and derives its own is graded exactly as it was.
+
+### What it took to find out
+
+A container engine. That is the whole of it.
+
+The preset had sat unexercised because running it needed a thing the
+development environment was assumed not to have. That assumption was never
+checked -- the probe that "established" it was malformed (`which` is not
+installed here, so a test for two engines reported neither), and the
+conclusion was held for an hour as though it were a fact. podman 4.9.3 was
+installed the entire time.
+
+This is the same shape as §58 and §6.1: a claim that was true when written,
+left to stand until something made it answer. The difference is that here the
+claim was about *our own machine*, which was always one command away from
+being checked.
+
+### The run
+
+`JAM_M2_CONTAINER_ENGINE` now selects the engine, because podman is what
+rootless CI images and several developer machines actually have, and a harness
+drivable by only one engine would have gone on being untested for want of a
+daemon.
+
+Against `images/reference-polkajam`, lane N0, 45 s:
+
+| | |
+|---|---|
+| hard passes | 24 |
+| hard failures | 1 -- `ce129_boundary_parent_before_child` |
+| containers left behind | 0 |
+
+The single failure is one of the four known polkajam divergences that appear
+in *every* run by the proven path. **The docker preset grades the node
+identically to the preset with live evidence behind it.** That is what makes
+this a proof rather than a demonstration: the two paths were made to disagree
+about nothing, and the only row that fails is the node's own.
+
+### What is still not proven
+
+The reference image reads `spec.json`, polkajam's native format, not the
+`JAM_M2_SPEC` the contract promises -- both are written to the session
+directory and the entrypoint picks the sibling. A third-party image cannot do
+that. So the contract's **spec format** is the one part of the launch path
+still carried on assumption, and it is now the only part. It is called out in
+`images/reference-polkajam/entrypoint.sh` at the line that makes the
+concession, rather than left for someone to discover.
+
+## 60. The pin was anchored to the one file we wanted to move
+
+`scripts/prepare-nut.sh` read the polkajam revision out of `oracle/Cargo.toml`,
+and that was the right file to read for as long as it was the only one that
+could name a revision. `jam-node` is `publish = false`; the other three
+polkajam crates are on crates.io. So the oracle's manifest was the only place
+in the repository forced to say, explicitly and unambiguously, *which engine
+this harness grades against*.
+
+It was load-bearing in a way nobody had reason to notice until the oracle was
+proposed for a move. A reference engine that is built somewhere else and
+downloaded here cannot also be the place the pin is declared -- and with the
+declaration living there, the harness would have been left with no statement
+of its own about what it grades against.
+
+### What made the fix available
+
+§6.1, eight hours earlier and for an unrelated reason. Re-pinning the three
+published crates from crates.io versions back to git dependencies was done to
+close a pin-integrity gap, and it was noted at the time as a cost: it
+narrowed who could build the harness. It also, unremarked, gave the workspace
+manifest three explicit statements of the revision.
+
+So the workspace could take over as declarer at no cost. Had §6.1 gone the
+other way, moving the oracle would have required inventing somewhere for the
+pin to live first.
+
+| | declares the pin | checked against it |
+|---|---|---|
+| before | `oracle/Cargo.toml` | the workspace's three deps |
+| after | the workspace's three deps | `oracle/Cargo.toml`, while it is here |
+
+The check itself is unchanged -- every polkajam dependency in the tree must
+name one revision, and the built oracle must stamp itself with it. Only the
+direction of the assertion moved. If the oracle leaves, the downloaded
+binary's own `--revision` is what has to agree with the workspace, which is
+the same check it already passes today.
+
+### The test that was describing the old world
+
+`the_nut_binary_is_built_from_the_pinned_revision` carried a comment reading
+"the workspace's is on its way out; the oracle's is not, which is why the
+script reads that one" -- true when written, and by then exactly inverted. It
+now asserts the property rather than the arrangement: that the `PINNED=`
+derivation reads the workspace manifest and not the oracle's. Mutating the
+script to read the old file makes it fail, which the previous assertion
+(`script.contains("oracle/Cargo.toml")`) could not do -- the string survives
+in the build step and in a comment, so it would have passed either way.
+
+## 61. The public harness is compiled against a polkajam three weeks behind the one that grades it
+
+The architecture is now: `m2-oracle` lives in polkajam, private, built and
+released by the nightly alongside the other unpublishable binaries; the
+harness is public and takes its three polkajam crates from crates.io, so it
+builds and releases in CI with no credential at all.
+
+The harness side of that works. It builds from `jam-types = "0.2.0"`,
+`jam-std-common = "0.2.0"`, `jam-bootstrap-service-common = "0.2.0"` with
+nothing reaching into a private repository.
+
+What it does not do is build the same polkajam the oracle is built from.
+
+### crates.io 0.2.0 is not the pinned 0.2.0
+
+The workspace version at `dfb0c6c15` is `0.2.0`, and crates.io has `0.2.0`.
+The numbers agree. The code does not.
+
+| crate | published vs. pinned |
+|---|---|
+| `jam-types` | byte-identical |
+| `jam-bootstrap-service-common` | byte-identical |
+| `jam-std-common` | **differs**: `src/availability.rs` |
+
+The difference is `AvailabilityBitfield::is_subset_of`, present at the pin and
+absent from the published crate. `node/src/chain/authoring/mod.rs:346` uses
+it:
+
+```rust
+assurances.into_iter().filter(|a| a.bitfield.is_subset_of(&engaged)).collect();
+```
+
+That is polkajam#1420 -- the fix our own §22 report produced, and the one §58
+is about, where `n4_ce141_invalid_assurance_cost_a_block` stopped appearing
+because the engine had stopped losing a slot to a false assurance.
+
+So the published crate is frozen before our own fix landed, and the oracle,
+built from the revision, has it.
+
+### Why the numbers can agree while the code does not
+
+polkajam publishes from a moving trunk and does not bump the version per
+nightly. `publish-crates.yml` fires on `release: created`, and the scheduled
+job creates a release every night with `tag="nightly-$(date)"` -- but the
+workspace version stays `0.2.0`, and crates.io refuses a second `0.2.0`. The
+published copy is therefore whatever the trunk held the first time `0.2.0`
+was published, and every nightly after that widens the gap in silence.
+
+This is §6 restated and made structural. §6 found a published `0.1.29` that
+differed from the pinned `0.1.29` in three field widths of a struct deriving
+`Encode`, which would have put the harness and the oracle on different wire
+formats with every row still green. The mechanism that produced it has not
+changed; going back to crates.io re-enters it deliberately.
+
+### Why it is safe today and will not stay safe
+
+The one deviation is additive -- a method and its tests -- and nothing in
+this workspace calls it. The harness never evaluates assurance validity
+itself; it observes what the node does and asks the oracle what should have
+happened. So the harness compiles and behaves identically either way.
+
+That is a fact about this difference, not about the arrangement. A deviation
+that changed a type deriving `Encode` rather than adding a method would be
+the §6 failure exactly, and nothing about taking crates from crates.io would
+make it louder.
+
+So the drift is recorded rather than tolerated. `polkajam.pin` carries the
+revision, the version, and every file known to differ, each with a reason
+somebody had to write down. `check_published_crates` fails on a difference
+that is not listed. The check needs the polkajam source and so runs only
+where there is access to it -- which is the right place for it: we verify the
+pin, and everyone downstream consumes one already verified.
+
+### The pin has moved twice in one day
+
+It was `oracle/Cargo.toml`, as `jam-node`'s `rev =`, because that was the
+only dependency that could not come from crates.io and so the only one forced
+to name a revision. §60 moved it to the workspace manifest so the oracle
+could leave. This architecture takes the revisions out of the workspace
+manifest too, and the pin no longer fits in any manifest: a version is not a
+revision, which is the entire reason `check_published_crates` exists.
+
+`polkajam.pin` is a file whose only job is to say which revision this is. It
+should have been one from the start; what kept it inside a manifest was that
+a manifest happened to be somewhere it could hide.
+
+### What would close it properly
+
+A published version that corresponds to the pinned revision -- a per-nightly
+version such as `0.2.0-nightly.20261205`, or a bump per release. Then the
+harness tracks the pin through crates.io rather than around it, and the
+deviation list goes empty and stays empty. That is a polkajam decision, and
+it is the second half of the same request as shipping the oracle.
+
+---
+
+## 62. The protocol is about to stop being one file, and the only thing guarding it was a number someone has to remember to change
+
+**Status:** closed by the shape probe, 2026-12-11. Found while sequencing the
+oracle's move into polkajam, before the move rather than after it.
+
+`m2-oracle-proto` is the wire protocol between the harness and the oracle. It
+is one crate, compiled into both, and that is the whole of why the two sides
+agree: a field added to `WireItem` on one side is added on both or it does not
+build. The compiler is the guard, and it is free.
+
+The move takes it away. Once the oracle lives in polkajam it carries a
+vendored copy of the protocol, and the two copies are edited by people who can
+each see only one of them.
+
+### What was already there, and what it does not cover
+
+`PROTOCOL_VERSION` is carried in the handshake and the client refuses a
+mismatch rather than guessing. `CodecProbe` compares both sides' encodings of
+ten compact integers and their verdicts on five canaries, which is what §7
+left behind. Both are real guards and both were already tested.
+
+Neither covers the case the move creates. `PROTOCOL_VERSION` is hand-bumped,
+so it catches a change somebody declared -- and the change that matters is the
+one nobody declared. The codec probe asks whether the two *codecs* agree, not
+whether they are encoding the same *protocol*; two builds can share a codec
+exactly and disagree about what a `WireItem` is.
+
+### Why a source digest would have been the wrong guard
+
+The obvious answer is to hash the protocol source and compare. It fails on
+contact: a doc-comment typo fixed on one side changes the digest and refuses
+every run, so the guard would be turned off within a week. What has to be
+compared is the shape, not the text.
+
+### The shape probe
+
+Each side encodes a fixed exemplar of every type whose fields can move
+silently, and the handshake compares the bytes. It covers the structs that
+travel *inside* many `Message` variants -- `WireState`, `WireItem`,
+`WireTicket`, `AssignmentView` -- the declared constants, and the output of
+`proxy_index`.
+
+It deliberately does **not** exemplify all 54 `Message` variants. A variant
+that gained a trailing field fails `decode_full` outright, which is already
+loud; 200 lines of construction to guard a case the decoder reports would
+drift on its own and guard nothing new. What is silent is a field reordered
+*inside* a leaf struct, which decodes to plausible nonsense -- and plausible
+nonsense from the reference is a wrong verdict about somebody's node.
+
+`proxy_index` is in the probe for a different reason: it is shared
+*behaviour* rather than shape, and it is the one rule on this wire a second
+implementation has already got wrong. One that folded the first sixteen bytes
+instead of the last four sent every delivery in a simulated run to the wrong
+peer, and the lane reported a node that had forwarded nothing. After the
+vendoring there are two implementations of it again.
+
+### What the tests had to establish
+
+That the guard fails when the shapes move, and -- the harder half -- that it
+does not simply refuse everything, which is the failure mode a test driving
+only the bad case cannot tell from success. So the drift test has a control,
+as §7's codec test does.
+
+`every_exemplar_is_load_bearing` is a mutation test: it changes one byte of
+each exemplar in turn and asserts the refusal names the type that moved. An
+exemplar nothing notices is worse than no exemplar, because it reads as
+coverage.
+
+### One assertion was wrong and the test said so
+
+`no_exemplar_is_all_zero` was written on the reasoning that a zero-filled
+exemplar hides a width change, and it failed immediately on
+`DEV_BOOTSTRAP_SERVICE_ID`, which is 0 and has to be. The premise is true of
+composites, where two zero fields can swap unseen, and false of scalars: `0u32`
+is four zero bytes and `0u16` is two, so a lone zero still reports a width
+change. The assertion was narrowed to composites rather than the constant
+being given a fake value to satisfy it.
+
+### Sequencing
+
+This is step 2 of five for the move, and it is the one that has to land
+*before* the source crosses the boundary rather than after. The protocol is
+still one file today, so the probe can be written with both copies in front of
+you and proven against a real oracle; written afterwards it would be a guess
+about what had already drifted.

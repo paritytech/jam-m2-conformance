@@ -430,7 +430,14 @@ control where the codecs agree and the connection is accepted. The
 protocol-version guard, which had also never been driven over a socket, is
 tested there too.
 
-**`PROTOCOL_VERSION` is 9**, because `PeerInfo` changed shape. An oracle
+**`PROTOCOL_VERSION` is 10**, because `PeerInfo` changed shape again: it now
+carries a second probe, over the wire *shapes* rather than the codec. The
+codec probe asks whether the two sides encode alike; the shape probe asks
+whether they are encoding the same protocol, which are different questions
+once the oracle stops compiling against this crate and starts carrying a copy
+of it (`findings.md` §62). It exemplifies the structs that travel inside many
+`Message` variants, the declared constants and `proxy_index`, and is driven
+over a socket with a control, as the codec probe is. An oracle
 binary older than that cannot report itself as a version mismatch -- reading
 the version is what fails -- so the handshake names the likely cause and the
 command that fixes it. **Anyone pulling this runs `./scripts/prepare-nut.sh`
@@ -1948,7 +1955,8 @@ have been failed for it.
 | ~~`--lanes` is parsed but never consumed~~ | **closed 2026-10-30** — parsed into a `LaneSet` (an unknown lane name is refused rather than ignored) and consumed by `evaluate`. A lane left out is neither graded nor exercised: `--lanes n0` skips ticket proving entirely | — |
 | ~~`spec-m2.json` declares three ticket attempts per validator; the run uses four~~ | **closed 2026-11-02** — a third-party node configured from the §7 environment contract would have made three attempts an epoch and been graded against four, and the fourth attempt of every emulated author would have looked to it like a ticket over the cap. polkajam never saw it: it reads its own `spec.json`. The nine named parameters are now derived from `jam_types` rather than hand-written literals, so the contract cannot drift from the run | — |
 | No capability handshake | the report cannot distinguish *not attempted* from *not exercised* | declared-lane negotiation, per the delivery plan's rollout section |
-| The `docker` preset has never been exercised live | only its command string is under test; the polkajam preset is the only path with live evidence | run it against a real image before onboarding anyone |
+| ~~The `docker` preset has never been exercised live~~ | **closed 2026-12-09** -- it was not merely untested, it was broken in five places: no mount behind the paths it handed over, a teardown that killed the `docker run` client rather than the container, an image pull timed as startup, and no peer id. Against `images/reference-polkajam` it now grades the node identically to the polkajam preset. See `findings.md` §59 | -- |
+| The contract's **spec format** has never been read by a node that only has the contract | the reference image reads polkajam's native `spec.json`, not the `JAM_M2_SPEC` the contract promises, so a third-party node is the first to parse `spec-m2.json` for real | ask the first implementor to report a parse failure rather than work around it |
 | The oracle is polkajam | a genuine state-transition disagreement between a third-party node and polkajam surfaces as an N1 state-root failure | expected; M1 state-transition conformance is `davxy/jam-conformance`'s job, and a client should be M1-green before attempting M2 |
 
 ---
@@ -1978,8 +1986,9 @@ cargo run -p m2-runner -- --seed 1 --validator-index 5 --base-port 40000 \
   --startup-timeout 60 --observe-secs 90
 ```
 
-The polkajam revision is pinned in `oracle/Cargo.toml` and read from there by
-`scripts/prepare-nut.sh`, which also checks it against the workspace's pin, so the node
+The polkajam revision is pinned in the workspace `Cargo.toml` and read from there by
+`scripts/prepare-nut.sh`, which also holds every other polkajam dependency in the tree --
+the oracle's manifest included, for as long as it is here -- to the same value, so the node
 under test and the engine that grades it are the same build.
 
 ---

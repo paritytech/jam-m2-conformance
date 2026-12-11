@@ -384,7 +384,7 @@ an `ImportInto` request.
 
 **The same-revision rule.** The oracle's answers are a standard to grade a node by only if the
 two are the same engine. `scripts/prepare-nut.sh` builds `third_party/bin/{polkajam,m2-oracle}`
-from one revision, read from `oracle/Cargo.toml`; the oracle reports that revision in its
+from one revision, read from the workspace `Cargo.toml`; the oracle reports that revision in its
 handshake and `--revision`, and the script refuses to finish if the binary disagrees with the
 pin.
 
@@ -396,6 +396,16 @@ fixed set of canaries *with its own codec*, and the client refuses an oracle who
 Behaviour rather than a version string, because two builds can carry one number and act
 differently, and because `m2-oracle-proto` is compiled once in each tree, which makes one source
 run in both places.
+
+**The same-protocol rule.** Compiled once in each tree is what makes the codec probe work, and it
+is also what is about to end: when the oracle moves into polkajam it carries a vendored copy of
+`m2-oracle-proto`, and the compiler stops being the thing that keeps the two in step. So the
+handshake carries a second probe, over the shapes rather than the codec -- an encoded exemplar of
+every type whose fields can move silently (`WireState`, `WireItem`, `WireTicket`,
+`AssignmentView`), the declared constants, and the output of `proxy_index`, which is shared
+behaviour rather than shape and the one rule here a second implementation has already got wrong.
+`PROTOCOL_VERSION` is hand-bumped and catches a change somebody declared; this catches the one
+nobody did (`findings.md` §62).
 
 **What the protocol crate is for.** `m2-oracle-proto` holds the messages and, more importantly,
 every rule both sides must compute identically. Two defects found while building this were each
