@@ -2,10 +2,27 @@
 //!
 //! Five of DESIGN §11 N4's seven rows. The two missing ones are the ones
 //! where the *harness* must serve shards to the node — CE 137 fetch and
-//! CE 139/140 fetch — and they are blocked upstream: `bundle_justification`
-//! takes a proof nothing outside `jam-node` can build (findings.md §9).
-//! Every row here is the node producing and the harness checking, which the
-//! exported `check_bundle_proof` and `check_segment_proof` cover.
+//! CE 139/140 fetch. Every row here is the node producing and the harness
+//! checking, which the exported `check_bundle_proof` and
+//! `check_segment_proof` cover.
+//!
+//! **The two are no longer blocked upstream, and this header said they were
+//! for three weeks after they stopped being.** The cited reason — that
+//! `bundle_justification` takes a proof nothing outside `jam-node` can
+//! build — closed with polkajam#1401 on 2026-11-19 (findings.md §9), which
+//! re-exported the Merkle layer through `hazmat::merkle`. Nothing swept the
+//! comment; it was last touched six days later.
+//!
+//! What they need now is in this repository. `Message::AvailableShards`
+//! already carries every byte a serve needs — bundle shards, segment
+//! shards, and the CE 137, CE 138 and CE 140 justifications — and `m2-sim`
+//! already serves all four protocols out of it (`serve_bundle_shard`,
+//! `serve_segment_shards`), faults included. The gap is that `m2-emu`'s
+//! inbound dispatch has no arm for CE 137/138/139/140: it handles tickets,
+//! sharing, reports, assurances, preimages, announcements, bundles and
+//! judgments, and a shard request from the node reaches nothing. So the
+//! work is an emulator serve path mirroring the simulator's, not an oracle
+//! message and not a polkajam change.
 //!
 //! **What this lane does not re-implement.** Erasure coding, justification
 //! checking and assurance signing all come from the engine, through

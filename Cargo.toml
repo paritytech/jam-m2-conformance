@@ -68,9 +68,9 @@ repository = "https://github.com/paritytech/jam-m2-conformance"
 # service misreads, and the harness would be submitting work nobody asked
 # for with every row still green.
 [workspace.dependencies]
-jam-types = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466" }
-jam-std-common = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466" }
-jam-bootstrap-service-common = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466" }
+jam-types = "0.2.0"
+jam-std-common = "0.2.0"
+jam-bootstrap-service-common = "0.2.0"
 
 async-trait = "0.1"
 quinn = { version = "0.11", features = ["rustls", "runtime-tokio", "log"] }

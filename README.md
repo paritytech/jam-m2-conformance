@@ -363,10 +363,13 @@ four runs of that check and what each found.
 The reference oracle (`oracle/`) is **outside the workspace** and keeps its
 git pin, permanently: it needs `jam_node::hazmat`, and `jam-node` is not
 published -- crates.io has the name at 0.0.0, a single `main.rs` printing
-"Hello, world!". `prepare-nut.sh` reads the revision from
-`oracle/Cargo.toml`, the manifest that still names `jam-node`, and refuses to
-build unless each of the three published crates matches that revision's code,
-file for file. (Two guards ago it looked for `jam-node` in the workspace
+"Hello, world!". `prepare-nut.sh` reads the revision from the workspace
+`Cargo.toml`, which has declared it since the three published crates went
+back to git dependencies at the pin (§6.1), and refuses to build unless each
+of them matches that revision's code, file for file. The oracle's manifest
+was the declarer until 2026-12-09; it is held to the same value while it is
+here, but it is no longer the thing that states it, so the oracle can be
+moved without the pin losing its anchor. (Two guards ago it looked for `jam-node` in the workspace
 manifest, which has never had one, so it read an empty string and could not
 fire; the guard after that compared revision strings, which the workspace
 stopped having.) The one that would drift quietly is

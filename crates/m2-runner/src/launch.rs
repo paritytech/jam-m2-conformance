@@ -28,6 +28,18 @@ pub struct LaunchConfig {
     pub data_path: PathBuf,
     /// NUT log level.
     pub log_level: String,
+    /// The node's peer id: `"e"` + base32 of its Ed25519 public key, which
+    /// is also the SAN its certificate must carry.
+    ///
+    /// Derivable from `ed25519_secret_hex` and handed over anyway. A node
+    /// holds the secret, so it *can* compute this -- but the first real
+    /// image the docker preset met could not, because deriving it in a
+    /// container entrypoint means doing base32 over an Ed25519 public key
+    /// before the node has started. Passing a value the harness has already
+    /// computed costs one variable and saves every implementor the same
+    /// derivation; the harness still checks the SAN it gets back, so a node
+    /// that ignores this and derives its own is graded exactly as before.
+    pub peer_id: String,
 }
 
 /// Replaces the DESIGN.md §7 placeholders `{spec} {m2_spec} {ed25519_secret}
@@ -64,6 +76,7 @@ fn value_of<'a>(name: &str, cfg: &'a LaunchConfig) -> Result<&'a str, LaunchErro
         "public_addr" => Ok(&cfg.public_addr),
         "data" => path_str(&cfg.data_path),
         "log_level" => Ok(&cfg.log_level),
+        "peer_id" => Ok(&cfg.peer_id),
         other => Err(LaunchError::MalformedTemplate(format!(
             "unknown placeholder {{{other}}}"
         ))),
@@ -96,10 +109,53 @@ pub fn preset_polkajam(cfg: &LaunchConfig) -> String {
     )
 }
 
+/// The container engine the docker preset drives: `docker` unless
+/// `JAM_M2_CONTAINER_ENGINE` says otherwise.
+///
+/// podman is the reason this is not hard-coded. Its CLI is docker-compatible
+/// for everything the preset uses, it is what rootless CI images and several
+/// developer machines actually have, and the first run of this preset against
+/// a real image was made with it. A harness that could only be driven by one
+/// engine would have gone on being untested for want of a daemon.
+pub fn container_engine() -> String {
+    std::env::var("JAM_M2_CONTAINER_ENGINE").unwrap_or_else(|_| "docker".to_string())
+}
+
+/// The container name a docker-preset run gives its NUT.
+///
+/// Deterministic and per-session rather than random, because teardown has to
+/// be able to name it without having kept anything: see [`kill`], and the
+/// case where the run dies before teardown ever runs.
+pub fn docker_container_name(session_dir: &Path) -> String {
+    let slug: String = session_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "session".to_string())
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    format!("m2-nut-{slug}")
+}
+
 /// Docker preset (DESIGN.md §7): host network (QUIC is UDP; the NUT must
 /// initiate connections under the preferred-initiator rule). Config values are
 /// substituted; `{image}` is left for the caller to fill in.
-pub fn preset_docker(cfg: &LaunchConfig) -> String {
+///
+/// # What the container can actually see
+///
+/// The environment contract hands over *paths* -- `JAM_M2_SPEC` and
+/// `JAM_M2_DATA_PATH` -- and a path means nothing to a container that cannot
+/// reach it. Until 2026-12-09 this preset passed both as bare host paths with
+/// no mount behind them, so the only thing a conforming image could do was
+/// fail to open its spec. The session directory is now mounted at the same
+/// path it has on the host, which keeps the handed-over strings true inside
+/// the container and means a third-party image needs no path translation.
+///
+/// `--rm` and `--name` are teardown, not tidiness. `docker run` is a client:
+/// killing it does not stop the container, which would hold the QUIC port
+/// past the end of the run and fail the next one with `AddrInUse`. [`kill`]
+/// names the container and removes it.
+pub fn preset_docker(cfg: &LaunchConfig, container: &str) -> String {
     // `spec-m2.json`, not polkajam's native `spec.json`. The environment
     // contract (§5.3) is the one thing a third-party node is told to parse,
     // and handing it the oracle's internal format asked it to read a file it
@@ -112,8 +168,20 @@ pub fn preset_docker(cfg: &LaunchConfig) -> String {
     let public_addr = &cfg.public_addr;
     let data = cfg.data_path.display();
     let log_level = &cfg.log_level;
+    let peer_id = &cfg.peer_id;
+    // One mount covering both the spec and the data directory, at the path
+    // they already have. `spec-m2.json`, the secrets and the data directory
+    // all live under the session directory, so its parent-most common
+    // ancestor is the session directory itself.
+    let mount = cfg
+        .m2_spec_path
+        .parent()
+        .unwrap_or(&cfg.data_path)
+        .display();
+    let engine = container_engine();
     format!(
-        "docker run --network host \
+        "{engine} run --rm --name {container} --network host \
+         -v {mount}:{mount} \
          -e JAM_M2=1 \
          -e JAM_M2_SPEC={spec} \
          -e JAM_M2_ED25519_SECRET={ed25519_secret} \
@@ -122,6 +190,7 @@ pub fn preset_docker(cfg: &LaunchConfig) -> String {
          -e JAM_M2_PUBLIC_ADDR={public_addr} \
          -e JAM_M2_DATA_PATH={data} \
          -e JAM_M2_LOG_LEVEL={log_level} \
+         -e JAM_M2_PEER_ID={peer_id} \
          {{image}}"
     )
 }
@@ -152,6 +221,12 @@ pub struct NutProcess {
     pub child: Child,
     pub stdout: PathBuf,
     pub stderr: PathBuf,
+    /// Name of the container the NUT runs in, for the docker preset.
+    ///
+    /// `None` for a NUT that is an ordinary child process, where killing the
+    /// child is the whole of the teardown. For a container it is not: see
+    /// [`kill`].
+    pub container: Option<String>,
 }
 
 /// Tokenizes `cmd` by whitespace — deliberately no shell, so no quoting,
@@ -204,6 +279,7 @@ pub async fn spawn_tagged(cmd: &str, session_dir: &Path, tag: &str) -> std::io::
         child,
         stdout,
         stderr,
+        container: None,
     })
 }
 
@@ -214,7 +290,24 @@ pub async fn spawn_tagged(cmd: &str, session_dir: &Path, tag: &str) -> std::io::
 /// Returns an I/O error if the child cannot be reaped.
 pub async fn kill(mut nut: NutProcess) -> std::io::Result<()> {
     let _ = nut.child.kill().await;
-    nut.child.wait().await.map(drop)
+    let res = nut.child.wait().await.map(drop);
+    if let Some(container) = nut.container.as_deref() {
+        // `docker run` is a client, not the container. SIGKILL on it leaves
+        // the container running, holding the QUIC port the next run needs --
+        // and `kill_on_drop` has exactly the same gap. Naming the container
+        // at launch is what makes it reachable from here.
+        //
+        // Best effort on purpose: a container that has already exited makes
+        // this fail, and that is the good case, not an error worth failing a
+        // completed run over.
+        let _ = tokio::process::Command::new(container_engine())
+            .args(["rm", "-f", container])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await;
+    }
+    res
 }
 
 /// Errors from composing or launching a NUT command.
@@ -233,7 +326,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        preset_docker, preset_polkajam, spawn, split_host_port, substitute, LaunchConfig,
+        docker_container_name, preset_docker, preset_polkajam, spawn, split_host_port, substitute,
+        LaunchConfig,
         LaunchError,
     };
 
@@ -247,6 +341,7 @@ mod tests {
             public_addr: "2001:db8::1:40000".to_string(),
             data_path: PathBuf::from("/tmp/m2-test/data"),
             log_level: "info".to_string(),
+            peer_id: "eabcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrst".to_string(),
         }
     }
 
@@ -342,31 +437,67 @@ mod tests {
     ///
     /// Two manifests pin polkajam now -- the workspace's and the oracle's --
     /// and they have to name the same revision, or the reference is built
-    /// from one engine and the oracle from another. The workspace's is on
-    /// its way out; the oracle's is not, which is why the script reads that
-    /// one. This checks whichever are present.
+    /// from one engine and the oracle from another.
+    ///
+    /// The declarer is `polkajam.pin`, and nothing else. It was
+    /// `oracle/Cargo.toml` while `jam-node`'s `rev =` was the only
+    /// dependency forced to name a revision, then briefly the workspace
+    /// manifest. Neither survives the architecture: the oracle moves to
+    /// polkajam, and the workspace takes its three polkajam crates from
+    /// crates.io at a version. A version is not a revision, so the pin needs
+    /// a home that is not a manifest (findings.md §60, §61).
     #[test]
     fn the_nut_binary_is_built_from_the_pinned_revision() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-        let oracle = std::fs::read_to_string(root.join("oracle/Cargo.toml")).unwrap();
+        let pin = std::fs::read_to_string(root.join("polkajam.pin")).unwrap();
 
+        let revision = pin
+            .lines()
+            .find_map(|l| l.strip_prefix("revision = "))
+            .expect("polkajam.pin must declare a revision");
+        assert!(
+            revision.len() == 40 && revision.chars().all(|c| c.is_ascii_hexdigit()),
+            "the pin must be a full 40-character revision, not a tag or a branch: {revision}"
+        );
+
+        // Whatever still names a revision anywhere in the tree has to name
+        // this one. The oracle's manifest does while it is here; once it
+        // moves, the downloaded binary's own `--revision` is what has to
+        // agree, which is the same assertion against a different source.
+        let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        let oracle = std::fs::read_to_string(root.join("oracle/Cargo.toml")).unwrap_or_default();
         let mut revs = pinned_revisions(&manifest);
-        let oracle_revs = pinned_revisions(&oracle);
-        assert!(
-            !oracle_revs.is_empty(),
-            "the oracle must pin polkajam by revision, not by branch"
-        );
-        revs.extend(oracle_revs);
-        assert!(
-            revs.windows(2).all(|w| w[0] == w[1]),
-            "every polkajam dependency in the tree must name one revision; got {revs:?}"
-        );
+        revs.extend(pinned_revisions(&oracle));
+        for rev in &revs {
+            assert!(
+                rev == &revision,
+                "a polkajam dependency names {rev}, but polkajam.pin declares {revision}"
+            );
+        }
+
+        // The workspace must take its polkajam crates from crates.io at the
+        // version the pin names: the whole point of the public harness is
+        // that it builds without reaching into a private repository.
+        let version = pin
+            .lines()
+            .find_map(|l| l.strip_prefix("version = "))
+            .expect("polkajam.pin must declare the crates.io version");
+        for crate_name in ["jam-types", "jam-std-common", "jam-bootstrap-service-common"] {
+            let line = format!("{crate_name} = \"{version}\"");
+            assert!(
+                manifest.contains(&line),
+                "the workspace must take {crate_name} from crates.io at {version}"
+            );
+        }
 
         let script = std::fs::read_to_string(root.join("scripts/prepare-nut.sh")).unwrap();
+        let derivation = script
+            .lines()
+            .find(|l| l.trim_start().starts_with("PINNED="))
+            .expect("prepare-nut.sh must derive the pin");
         assert!(
-            script.contains("oracle/Cargo.toml"),
-            "prepare-nut.sh must read the revision out of the oracle's manifest"
+            derivation.contains("polkajam.pin"),
+            "prepare-nut.sh must read the revision out of polkajam.pin: {derivation}"
         );
         let copies: Vec<&str> = script
             .lines()
@@ -392,8 +523,8 @@ mod tests {
     #[test]
     fn preset_docker_shape() {
         let cfg = test_config();
-        let cmd = preset_docker(&cfg);
-        assert!(cmd.contains("docker run"));
+        let cmd = preset_docker(&cfg, "m2-nut-test");
+        assert!(cmd.contains(" run --rm"));
         assert!(cmd.contains("--network host"));
         assert!(cmd.contains("JAM_M2=1"));
         assert!(cmd.contains("JAM_M2_SPEC=/tmp/m2-test/spec-m2.json"));
@@ -402,6 +533,64 @@ mod tests {
             "the docker contract hands over the M2 spec, never polkajam's own"
         );
         assert!(cmd.contains("JAM_M2_ED25519_SECRET"));
+    }
+
+    /// Every path the contract hands over must be reachable from inside the
+    /// container, at the string it was handed.
+    ///
+    /// This is the defect that made the preset unusable: it passed host
+    /// paths with no mount behind them, so the only thing a conforming image
+    /// could do with `JAM_M2_SPEC` was fail to open it. Asserting the mount
+    /// *covers* the handed-over paths, rather than that some `-v` is
+    /// present, is what stops it regressing to a mount of the wrong
+    /// directory.
+    #[test]
+    fn preset_docker_mounts_every_path_it_hands_over() {
+        let cfg = test_config();
+        let cmd = preset_docker(&cfg, "m2-nut-test");
+        let mount = cmd
+            .split_whitespace()
+            .skip_while(|t| *t != "-v")
+            .nth(1)
+            .expect("the command mounts something");
+        let (host, guest) = mount.split_once(':').expect("a host:guest mount");
+        assert_eq!(host, guest, "the mount must keep the path it had on the host");
+        for handed_over in ["/tmp/m2-test/spec-m2.json", "/tmp/m2-test/data"] {
+            assert!(
+                handed_over.starts_with(host),
+                "{handed_over} is handed to the container but {host} does not cover it"
+            );
+        }
+    }
+
+    /// Teardown has to be able to name the container, and the name has to be
+    /// legal: docker takes `[a-zA-Z0-9][a-zA-Z0-9_.-]*`, and a session
+    /// directory is a path the user chose.
+    #[test]
+    fn the_container_name_is_derived_from_the_session_and_is_legal() {
+        let name = docker_container_name(Path::new("/tmp/sessions/team a/run:1"));
+        assert!(
+            name.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'),
+            "illegal docker container name: {name}"
+        );
+        assert!(name.starts_with("m2-nut-"));
+        assert_eq!(
+            docker_container_name(Path::new("/a/run-1")),
+            docker_container_name(Path::new("/b/run-1")),
+            "the name is derived from the session, so teardown can recompute it"
+        );
+    }
+
+    /// `--rm` and `--name` are what make the container reachable at
+    /// teardown; without them a killed `docker run` leaves the node holding
+    /// the QUIC port and the next run fails with `AddrInUse`.
+    #[test]
+    fn preset_docker_names_its_container_for_teardown() {
+        let cfg = test_config();
+        let cmd = preset_docker(&cfg, "m2-nut-session-7");
+        assert!(cmd.contains("--name m2-nut-session-7"));
+        assert!(cmd.contains("--rm"));
     }
 
     #[tokio::test]

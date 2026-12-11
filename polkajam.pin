@@ -1,0 +1,42 @@
+# The polkajam revision this harness grades against.
+#
+# This file is the declaration. It used to live in `oracle/Cargo.toml`, as
+# `jam-node`'s `rev =`, because that was the only dependency forced to name a
+# revision -- `jam-node` is `publish = false` and the other three polkajam
+# crates are on crates.io. When the oracle moved out and the workspace went
+# back to published versions, nothing in any manifest named a revision any
+# more, and the pin had nowhere left to live (findings.md §60, §61).
+#
+# Everything downstream agrees with this value or fails:
+#   - `scripts/prepare-nut.sh` checks out polkajam here
+#   - the oracle binary's `--revision` must print it
+#   - the published crates below are diffed against this revision's source
+revision = dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466
+
+# The crates.io version the workspace depends on, and which must correspond
+# to the revision above.
+version = 0.2.0
+
+# Recorded deviations: files where the published crate differs from the
+# pinned revision, with a reason. An unlisted difference fails the build.
+#
+# These are not waivers. polkajam publishes from a moving trunk and does not
+# bump the version per nightly, so crates.io 0.2.0 is frozen at whatever the
+# trunk held when it was first published while the pin moves on. Every entry
+# here is a thing the harness is compiled against an older copy of than the
+# oracle is, and the point of writing them down is that somebody has to look
+# at each one and say it does not matter.
+#
+# crates/jam-std-common/src/availability.rs:
+#   The pinned revision adds `AvailabilityBitfield::is_subset_of` and its
+#   tests; crates.io 0.2.0 has neither. This is polkajam#1420, the fix our
+#   own §22 report produced: `node/src/chain/authoring/mod.rs:346` uses it to
+#   drop assurances whose bitfield is not a subset of the engaged cores.
+#   Accepted because the addition is additive and nothing in this workspace
+#   calls it -- the harness never evaluates assurance validity itself, it
+#   observes what the node does. The oracle, built from the pinned revision,
+#   has the fix. If a future deviation changes a type that derives `Encode`
+#   rather than adding a method, it must not be accepted: that is exactly the
+#   §6 failure, where the harness and the oracle disagree about a wire format
+#   while every row stays green.
+deviation = crates/jam-std-common/src/availability.rs

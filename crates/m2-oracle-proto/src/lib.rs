@@ -30,7 +30,11 @@ use codec::{Decode, Encode};
 /// Bumped whenever a message changes shape. The client refuses a mismatch
 /// rather than guessing, because a silently misread response is a wrong
 /// conformance verdict rather than an error.
-pub const PROTOCOL_VERSION: u16 = 9;
+///
+/// It is hand-bumped, which is why [`ShapeProbe`] exists beside it: this
+/// catches a change somebody declared, and once the oracle carries its own
+/// copy of this file the change that matters is the one nobody did.
+pub const PROTOCOL_VERSION: u16 = 10;
 
 /// Largest frame either side will read, matching the fuzz protocol's.
 pub const MAX_MESSAGE_SIZE: u32 = 256 * 1024 * 1024;
@@ -659,6 +663,10 @@ pub struct PeerInfo {
     /// [`PROBE_CANARIES`], so the two sides can refuse to run on codecs that
     /// disagree. See [`CodecProbe`].
     pub codec: CodecProbe,
+    /// What the sender's own build makes of the wire shapes and the shared
+    /// rules, so the two sides can refuse to run on protocols that disagree.
+    /// See [`ShapeProbe`].
+    pub shape: ShapeProbe,
 }
 
 /// Values each side encodes, to be compared byte for byte.
@@ -781,6 +789,161 @@ impl CodecProbe {
     }
 }
 
+/// Deterministic byte pattern, so no exemplar field is all-zero.
+///
+/// A zero-filled exemplar hides the change it is here to catch: two fields
+/// that swapped places, or one that changed width, encode the same bytes
+/// when both are zero.
+const fn ramp(seed: u8) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    let mut i = 0;
+    while i < 32 {
+        out[i] = seed.wrapping_add(i as u8).wrapping_mul(7);
+        i += 1;
+    }
+    out
+}
+
+/// Ticket ids and validator counts [`proxy_index`] is asked about.
+///
+/// Two counts, because a rule that folded the wrong bytes can still agree
+/// by accident at one modulus.
+pub const PROBE_PROXY_INPUTS: [([u8; 32], usize); 4] = [
+    (ramp(0), 6),
+    (ramp(91), 6),
+    (ramp(91), 7),
+    (ramp(214), 1023),
+];
+
+/// What one build makes of the shapes and the shared rules on this wire.
+///
+/// [`CodecProbe`] asks whether the two sides' *codecs* agree. This asks
+/// whether they are the same *protocol*: that a `WireItem` has the fields it
+/// had, that the constants read the same, and that a rule both sides
+/// implement gives both the same answer.
+///
+/// It exists because the protocol is about to stop being one file. While the
+/// harness and the oracle compile against a single copy, the compiler is the
+/// guard: a field added on one side is added on both or it does not build.
+/// Once the oracle lives in polkajam and carries a vendored copy, nothing
+/// checks that. [`PROTOCOL_VERSION`] is the declared guard and is
+/// hand-bumped, so it catches a change someone remembered to declare -- and
+/// the change that matters is the one nobody remembered.
+///
+/// # What it covers, and what it does not
+///
+/// Encoded exemplars of the structs that travel *inside* many [`Message`]
+/// variants, the declared constants, and the output of [`proxy_index`].
+/// Those are the drifts that are silent: a `Message` variant that gained a
+/// trailing field fails `decode_full` outright, which is already loud, but a
+/// field reordered inside `WireItem` decodes to plausible nonsense.
+///
+/// It does *not* exemplify all 54 `Message` variants. That would be 200
+/// lines of construction that drifts on its own, to guard the case the
+/// decoder already reports.
+///
+/// `proxy_index` is here because it is shared *behaviour* rather than
+/// shape, and the only rule on this wire that a second implementation has
+/// already got wrong: one that folded the first sixteen bytes instead of the
+/// last four sent every delivery in a simulated run to the wrong peer. After
+/// the vendoring there are two implementations again.
+#[derive(Clone, Debug, Encode, Decode, PartialEq, Eq, Default)]
+pub struct ShapeProbe {
+    /// `(what was encoded, the bytes)`, in a fixed order.
+    pub exemplars: Vec<(String, Vec<u8>)>,
+}
+
+/// Run the shape probe against *this* build's definitions.
+pub fn shape_probe() -> ShapeProbe {
+    fn put<T: Encode>(into: &mut Vec<(String, Vec<u8>)>, name: &str, value: &T) {
+        into.push((name.to_string(), value.encode()));
+    }
+
+    let mut exemplars = Vec::new();
+
+    put(&mut exemplars, "PROTOCOL_VERSION", &PROTOCOL_VERSION);
+    put(&mut exemplars, "MAX_MESSAGE_SIZE", &MAX_MESSAGE_SIZE);
+    put(
+        &mut exemplars,
+        "DEV_BOOTSTRAP_SERVICE_ID",
+        &DEV_BOOTSTRAP_SERVICE_ID,
+    );
+
+    put(
+        &mut exemplars,
+        "WireState",
+        &WireState {
+            root: ramp(1),
+            keyvals: vec![(ramp(2)[..31].to_vec(), vec![0xa5, 0x5a, 0x00, 0xff])],
+        },
+    );
+    put(
+        &mut exemplars,
+        "WireItem",
+        &WireItem {
+            service: 0x0123_4567,
+            payload: vec![0xde, 0xad, 0xbe, 0xef],
+            ref_gas: 0x0011_2233_4455_6677,
+            acc_gas: u64::MAX,
+            xts: vec![vec![0x01], vec![0x02, 0x03]],
+            imports: vec![ramp(3).to_vec()],
+            export_count: 0xbeef,
+        },
+    );
+    put(
+        &mut exemplars,
+        "WireTicket",
+        &WireTicket {
+            id: ramp(4),
+            author: 0x1234,
+            attempt: 0xfe,
+            proof: ramp(5).to_vec(),
+            proxy: 0x4321,
+        },
+    );
+    put(&mut exemplars, "AssignmentView::Storage", &AssignmentView::Storage);
+    put(&mut exemplars, "AssignmentView::Epoch", &AssignmentView::Epoch);
+
+    let proxies: Vec<u32> = PROBE_PROXY_INPUTS
+        .iter()
+        .map(|(id, count)| proxy_index(id, *count) as u32)
+        .collect();
+    put(&mut exemplars, "proxy_index", &proxies);
+
+    ShapeProbe { exemplars }
+}
+
+impl ShapeProbe {
+    /// How this probe differs from `other`, or `None` if they agree.
+    ///
+    /// Names what differed, for the same reason [`CodecProbe::disagreement`]
+    /// does: the two sides are different checkouts, and whoever reads this
+    /// cannot diff them.
+    pub fn disagreement(&self, other: &Self) -> Option<String> {
+        for (name, ours) in &self.exemplars {
+            match other.exemplars.iter().find(|(their_name, _)| their_name == name) {
+                None => return Some(format!("{name}: this build encodes it, the other does not define it")),
+                Some((_, theirs)) if theirs != ours => {
+                    return Some(format!(
+                        "{name}: this build encodes {}, the other {}",
+                        hex(ours),
+                        hex(theirs)
+                    ))
+                }
+                Some(_) => {}
+            }
+        }
+        for (name, _) in &other.exemplars {
+            if !self.exemplars.iter().any(|(ours, _)| ours == name) {
+                return Some(format!(
+                    "{name}: the other build encodes it, this one does not define it"
+                ));
+            }
+        }
+        None
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -867,6 +1030,7 @@ mod tests {
                 polkajam_revision: "e3d216c2".into(),
                 name: "m2-oracle".into(),
                 codec: codec_probe(),
+                shape: shape_probe(),
             }),
             Message::ImportBlock(vec![0x01; 16]),
             Message::GetState([0x22; 32]),
@@ -1201,6 +1365,7 @@ mod tests {
                     polkajam_revision: String::new(),
                     name: String::new(),
                     codec: CodecProbe::default(),
+                    shape: ShapeProbe::default(),
                 }),
                 0u8,
             ),
@@ -1275,6 +1440,115 @@ mod tests {
             read_frame(&wire),
             Err(FrameError::TooLarge(MAX_MESSAGE_SIZE + 1)),
             "the length prefix alone decides, before anything is allocated"
+        );
+    }
+
+    /// The probe must name every type whose fields can move silently. A
+    /// type added to the wire and not added here is a gap the guard does
+    /// not cover, and this is the only place that would notice.
+    #[test]
+    fn the_shape_probe_covers_every_silent_type() {
+        let probe = shape_probe();
+        let names: Vec<&str> = probe.exemplars.iter().map(|(n, _)| n.as_str()).collect();
+        for expected in [
+            "PROTOCOL_VERSION",
+            "MAX_MESSAGE_SIZE",
+            "DEV_BOOTSTRAP_SERVICE_ID",
+            "WireState",
+            "WireItem",
+            "WireTicket",
+            "AssignmentView::Storage",
+            "AssignmentView::Epoch",
+            "proxy_index",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "{expected} is not exemplified; {names:?}"
+            );
+        }
+    }
+
+    /// A probe that disagreed with itself would refuse every oracle, which
+    /// is a failure the drift tests alone could not tell from success.
+    #[test]
+    fn the_shape_probe_agrees_with_itself() {
+        assert_eq!(shape_probe().disagreement(&shape_probe()), None);
+    }
+
+    /// Mutation test: the guard is only worth having if it fails when the
+    /// shapes really move. One byte, in each exemplar in turn.
+    #[test]
+    fn every_exemplar_is_load_bearing() {
+        let ours = shape_probe();
+        for index in 0..ours.exemplars.len() {
+            let mut theirs = ours.clone();
+            theirs.exemplars[index].1.push(0xff);
+            let how = ours.disagreement(&theirs).unwrap_or_else(|| {
+                panic!(
+                    "changing {} went unreported",
+                    ours.exemplars[index].0
+                )
+            });
+            assert!(
+                how.contains(&ours.exemplars[index].0),
+                "the refusal must name what moved, got {how}"
+            );
+        }
+    }
+
+    /// A type dropped on one side is as much a divergence as one that
+    /// changed, and it is reported from whichever side still has it.
+    #[test]
+    fn a_type_only_one_side_defines_is_reported_either_way() {
+        let ours = shape_probe();
+        let mut theirs = ours.clone();
+        theirs.exemplars.retain(|(name, _)| name != "WireTicket");
+        assert!(ours
+            .disagreement(&theirs)
+            .expect("a dropped type is a divergence")
+            .contains("WireTicket"));
+        assert!(theirs
+            .disagreement(&ours)
+            .expect("and from the other direction too")
+            .contains("WireTicket"));
+    }
+
+    /// An all-zero exemplar of a *composite* hides the drift it exists to
+    /// catch: two fields that swapped places encode alike when both are
+    /// zero. `ramp` exists for this reason, so assert it did its job.
+    ///
+    /// Scalars are exempt, and `DEV_BOOTSTRAP_SERVICE_ID` is one: it is 0
+    /// and has to be. A lone zero still reports a width change, because
+    /// `0u32` is four zero bytes and `0u16` is two, and it reports a value
+    /// change because the value is all there is.
+    #[test]
+    fn no_composite_exemplar_is_all_zero() {
+        for (name, bytes) in shape_probe().exemplars {
+            if !matches!(
+                name.as_str(),
+                "WireState" | "WireItem" | "WireTicket" | "proxy_index"
+            ) {
+                continue;
+            }
+            assert!(
+                bytes.iter().any(|b| *b != 0),
+                "{name} encodes to all zeroes, so two of its fields could swap unseen"
+            );
+        }
+    }
+
+    /// `proxy_index` is the one shared *rule* on this wire rather than a
+    /// shape, and the probe is worthless if every input lands on the same
+    /// answer -- a wrong implementation would agree by accident.
+    #[test]
+    fn the_proxy_probe_inputs_do_not_all_agree() {
+        let answers: Vec<usize> = PROBE_PROXY_INPUTS
+            .iter()
+            .map(|(id, count)| proxy_index(id, *count))
+            .collect();
+        assert!(
+            answers.iter().collect::<std::collections::HashSet<_>>().len() > 1,
+            "every probe input gives {answers:?}; a wrong rule could match by luck"
         );
     }
 }

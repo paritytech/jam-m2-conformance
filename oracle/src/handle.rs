@@ -50,6 +50,11 @@ fn dispatch(sessions: &mut Sessions, request: Message) -> Message {
             polkajam_revision: POLKAJAM_REVISION.to_string(),
             name: "m2-oracle".to_string(),
             codec: m2_oracle_proto::codec_probe(),
+            // Likewise run here rather than taken from the request: after
+            // the move into polkajam this file and the harness's compile
+            // against separate copies of the protocol, and an exemplar
+            // echoed back would agree with itself by construction.
+            shape: m2_oracle_proto::shape_probe(),
         }),
 
         Message::Open {
@@ -1156,6 +1161,7 @@ mod tests {
                 polkajam_revision: String::new(),
                 name: "client".into(),
                 codec: m2_oracle_proto::codec_probe(),
+                shape: m2_oracle_proto::shape_probe(),
             }),
         );
         match reply {
@@ -1177,6 +1183,15 @@ mod tests {
                     None
                 );
                 assert!(!info.codec.decodes.is_empty() && !info.codec.encodings.is_empty());
+                // The same for the shape probe: answered from this tree's
+                // own definitions, and not empty. Once the protocol is two
+                // files this is the only thing standing between a silent
+                // field reorder and a wrong verdict.
+                assert_eq!(
+                    info.shape.disagreement(&m2_oracle_proto::shape_probe()),
+                    None
+                );
+                assert!(!info.shape.exemplars.is_empty());
             }
             other => panic!("expected PeerInfo, got {other:?}"),
         }

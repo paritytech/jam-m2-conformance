@@ -21,7 +21,7 @@ cargo build --workspace
 ```
 
 `prepare-nut.sh` builds two binaries from **one** polkajam revision, pinned in
-`oracle/Cargo.toml`:
+the workspace `Cargo.toml`:
 
 - `m2-oracle` — the reference engine. The harness needs it whatever node you are
   grading: it is what builds the chain the node is tested against, and what
@@ -101,11 +101,26 @@ runner's own `JAM_M2_IMAGE` (default `polkajam`), and the container is given:
 | `JAM_M2_PUBLIC_ADDR` | `<ipv6>:<port>`, as carried in genesis metadata |
 | `JAM_M2_DATA_PATH` | writable state directory |
 | `JAM_M2_LOG_LEVEL` | log level |
+| `JAM_M2_PEER_ID` | `"e"` + base32 of the Ed25519 public key, the SAN the certificate must carry. Derivable from the secret and handed over anyway, so an entrypoint need not do base32 over a public key before the node starts |
 
-**This preset has never been run against a real image.** Only its command string
-is under test; the polkajam preset is the only launch path with live evidence
-behind it (`M2-status.md` §5.7). Expect to be its first user and budget for a
-round of fixes.
+**Proven against a real image on 2026-12-09** (`findings.md` §59). Before that
+it had only ever been checked as a command string, and it was broken in five
+places -- no mounts behind the paths it handed over, a teardown that killed
+the client instead of the container, an image pull timed as startup, and no
+peer id. A run against `images/reference-polkajam` now grades the node
+identically to the polkajam preset: 24 hard passes on N0 and the one hard
+failure that path reports too.
+
+One part is still carried on assumption. The reference image reads polkajam's
+native `spec.json`, not the `JAM_M2_SPEC` this contract promises, so the spec
+*format* has not been exercised by a node that only has the contract to go
+on. If your node fails to parse `spec-m2.json`, tell us rather than working
+around it -- that is the row we cannot yet check ourselves.
+
+| Variable | Meaning |
+|---|---|
+| `JAM_M2_CONTAINER_ENGINE` | `docker` by default; set `podman` to drive podman instead |
+| `JAM_M2_IMAGE` | the image to run |
 
 ### A local binary instead
 

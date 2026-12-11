@@ -24,9 +24,18 @@ REPO=${POLKAJAM_REPO:-ssh://git@github.com/paritytech/polkajam.git}
 DEST=third_party/polkajam
 BIN=third_party/bin
 
-PINNED=$(sed -n 's/^jam-node = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' oracle/Cargo.toml | head -1)
+# The pin is declared by polkajam.pin, and by nothing else.
+#
+# It lived in oracle/Cargo.toml while `jam-node`'s `rev =` was the only
+# dependency forced to name a revision, then briefly in the workspace
+# manifest. Neither survives the architecture: the oracle moves to polkajam,
+# and the workspace takes its three polkajam crates from crates.io at a
+# version. A version is not a revision -- see check_published_crates below,
+# which exists entirely because those two can disagree -- so the revision
+# needs a home that is not a manifest at all (findings.md §60, §61).
+PINNED=$(sed -n 's/^revision = \([0-9a-f]\{40\}\)$/\1/p' polkajam.pin | head -1)
 if [ -z "$PINNED" ]; then
-    echo "could not read the polkajam revision from oracle/Cargo.toml" >&2
+    echo "could not read the polkajam revision from polkajam.pin" >&2
     exit 1
 fi
 
@@ -175,9 +184,31 @@ check_published_crates() {
             exit 1
         fi
 
-        if ! diff -r -q "$DEST/$path/src" "$found/src" >/dev/null 2>&1; then
+        # Differences recorded in polkajam.pin are expected; anything else
+        # is not. polkajam publishes from a moving trunk and does not bump
+        # the version per nightly, so crates.io freezes at whatever the
+        # trunk held when the version was first published while the pin
+        # moves on. That makes some drift normal and none of it safe to
+        # ignore: each one is written down with a reason, and a difference
+        # nobody has looked at still stops the build.
+        unrecorded=
+        while IFS= read -r differing; do
+            [ -n "$differing" ] || continue
+            if grep -qxF "deviation = $differing" polkajam.pin; then
+                echo "$crate: $differing differs from ${PINNED}, recorded in polkajam.pin"
+            else
+                unrecorded="$unrecorded $differing"
+            fi
+        done <<EOF
+$(diff -r -q "$DEST/$path/src" "$found/src" 2>/dev/null |
+    sed -n 's|^Files '"$DEST"'/\(.*\) and .* differ$|\1|p')
+EOF
+
+        if [ -n "$unrecorded" ]; then
             echo "published $crate $declared is not the code at ${PINNED}:" >&2
-            diff -r -q "$DEST/$path/src" "$found/src" >&2 || true
+            for differing in $unrecorded; do
+                echo "  $differing (not recorded in polkajam.pin)" >&2
+            done
             echo >&2
             echo "The harness would decode the node's bytes with one of these and" >&2
             echo "the oracle would produce them with the other. Put $crate back on" >&2

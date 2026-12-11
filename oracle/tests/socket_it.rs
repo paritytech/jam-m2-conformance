@@ -83,6 +83,7 @@ fn a_session_runs_over_the_socket() {
             polkajam_revision: String::new(),
             name: "test".into(),
             codec: m2_oracle_proto::codec_probe(),
+            shape: m2_oracle_proto::shape_probe(),
         }),
     );
     match reply {
