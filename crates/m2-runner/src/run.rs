@@ -147,18 +147,46 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
         ce133_detail: None,
     });
     if !cli.dry_run {
-        let cfg = launch_config(&keys, &cli, spec_path, m2_spec_path);
+        let cfg = launch_config(&keys, &cli, spec_path, m2_spec_path, nut_san.clone());
         // The peer-id is the 53-char text form ("e" + base32 of the Ed25519
         // key) — the same string as the certificate SAN.
         let peer_id = nut_san.clone();
         let image = std::env::var("JAM_M2_IMAGE").unwrap_or_else(|_| "polkajam".to_string());
+        let container = launch::docker_container_name(session_dir);
         let cmd = match cli.preset {
             Preset::Polkajam => launch::preset_polkajam(&cfg).replace("{peer-id}", &peer_id),
-            Preset::Docker => launch::preset_docker(&cfg).replace("{image}", &image),
+            Preset::Docker => {
+                // Pull before the clock starts. `--startup-timeout` measures
+                // how long the *node* took to answer, and a first-run image
+                // pull can take minutes on a cold CI runner -- which, timed
+                // as startup, reads as a node that never came up. Pulling
+                // here makes the timeout mean what it says.
+                //
+                // Failure is not fatal: a locally built image that was never
+                // pushed is a legitimate thing to grade, and `docker run`
+                // will say so more usefully than a pull error would.
+                eprintln!("[launch] pulling {image} before the startup clock starts");
+                let pull = tokio::process::Command::new(launch::container_engine())
+                    .args(["pull", &image])
+                    .status()
+                    .await;
+                match pull {
+                    Ok(st) if st.success() => eprintln!("[launch] pulled {image}"),
+                    _ => eprintln!(
+                        "[launch] could not pull {image}; continuing in case it is local"
+                    ),
+                }
+                launch::preset_docker(&cfg, &container).replace("{image}", &image)
+            }
             Preset::Mock => "sleep 30".to_string(),
         };
         nut_cmd = Some(cmd.clone());
         nut = Some(launch::spawn(&cmd, session_dir).await.map_err(startup)?);
+        if cli.preset == Preset::Docker {
+            if let Some(nut) = nut.as_mut() {
+                nut.container = Some(container.clone());
+            }
+        }
         if !wait_for_nut(nut_addr, &nut_san, genesis_hash, cli.startup_timeout).await {
             if let Some(nut) = nut.take() {
                 let _ = launch::kill(nut).await;
@@ -2099,6 +2127,7 @@ fn launch_config(
     cli: &Cli,
     spec_path: std::path::PathBuf,
     m2_spec_path: std::path::PathBuf,
+    peer_id: String,
 ) -> LaunchConfig {
     LaunchConfig {
         spec_path,
@@ -2112,6 +2141,7 @@ fn launch_config(
         ),
         data_path: cli.session_dir.clone(),
         log_level: "info".to_string(),
+        peer_id,
     }
 }
 

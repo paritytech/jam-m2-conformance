@@ -1,0 +1,23 @@
+# The reference node image: polkajam behind the JAM_M2_* launch contract.
+#
+# Its purpose is not to ship polkajam. It is to give the `docker` preset a
+# real image to be proven against, built from a node the harness already
+# grades by another path -- so that when the two disagree, the preset is what
+# is wrong (RUNNING.md §3, findings.md §59).
+#
+# The binary is copied in rather than built here: `jam-node` is publish=false
+# and reachable only over SSH, so a build stage would need repository
+# credentials inside the image build. `scripts/prepare-nut.sh` has already
+# produced the binary from the pinned revision, and that is the one the rest
+# of the harness runs against.
+FROM docker.io/library/ubuntu:24.04
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY polkajam /usr/local/bin/polkajam
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/polkajam /usr/local/bin/entrypoint.sh
+
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
