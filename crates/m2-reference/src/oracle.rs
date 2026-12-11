@@ -158,12 +158,14 @@ impl Oracle {
         });
 
         let ours = m2_oracle_proto::codec_probe();
+        let our_shape = m2_oracle_proto::shape_probe();
         let reply = oracle
             .request(Message::PeerInfo(PeerInfo {
                 protocol_version: PROTOCOL_VERSION,
                 polkajam_revision: String::new(),
                 name: "m2-reference".to_string(),
                 codec: ours.clone(),
+                shape: our_shape.clone(),
             }))
             // A handshake that will not decode is almost always an oracle
             // binary older than this build: the version check cannot report
@@ -204,6 +206,20 @@ impl Oracle {
                  separate cargo trees asking for `jam-codec` by a caret requirement, so \
                  they can resolve differently: compare `cargo tree -p jam-codec` here \
                  with the same in `oracle/`, pin both to one version, and rebuild both."
+            )));
+        }
+        // The protocol is one file today and two once the oracle moves into
+        // polkajam and carries a vendored copy. `PROTOCOL_VERSION` above is
+        // hand-bumped, so it catches a shape change someone declared; this
+        // catches the one nobody did. A reordered field inside `WireItem`
+        // decodes to plausible nonsense rather than failing, and plausible
+        // nonsense from the reference is a wrong verdict about a node.
+        if let Some(how) = our_shape.disagreement(&info.shape) {
+            return Err(ChainError::Oracle(format!(
+                "the oracle's protocol and this build's do not agree -- {how}. The two \
+                 copies of `m2-oracle-proto` have diverged without `PROTOCOL_VERSION` \
+                 moving: bring them back into step and bump it, so the next mismatch \
+                 reports itself as a version rather than as a shape."
             )));
         }
 

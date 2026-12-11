@@ -93,6 +93,7 @@ fn an_oracle_whose_codec_is_laxer_is_refused_with_the_input_it_took() {
             polkajam_revision: "d92cadd30".into(),
             name: "stand-in".into(),
             codec: lax_codec_probe(),
+            shape: m2_oracle_proto::shape_probe(),
         },
     );
 
@@ -127,6 +128,7 @@ fn an_oracle_whose_codec_agrees_is_accepted() {
             polkajam_revision: "d92cadd30".into(),
             name: "stand-in".into(),
             codec: m2_oracle_proto::codec_probe(),
+            shape: m2_oracle_proto::shape_probe(),
         },
     );
 
@@ -185,6 +187,7 @@ fn an_oracle_speaking_another_protocol_is_refused() {
             polkajam_revision: "d92cadd30".into(),
             name: "stand-in".into(),
             codec: m2_oracle_proto::codec_probe(),
+            shape: m2_oracle_proto::shape_probe(),
         },
     );
 
@@ -197,6 +200,79 @@ fn an_oracle_speaking_another_protocol_is_refused() {
         "the refusal names the version the oracle speaks: {said}"
     );
 
+    let _ = served.join();
+    let _ = std::fs::remove_file(&socket);
+}
+
+/// A build whose `WireItem` gained a field, or moved one, without anybody
+/// bumping [`PROTOCOL_VERSION`]. The exact drift does not matter -- what
+/// matters is that it is a shape change the version does not declare, which
+/// is the case the version check cannot see.
+fn drifted_shape_probe() -> m2_oracle_proto::ShapeProbe {
+    let mut probe = m2_oracle_proto::shape_probe();
+    for (name, bytes) in probe.exemplars.iter_mut() {
+        if name == "WireItem" {
+            bytes.push(0x00);
+        }
+    }
+    probe
+}
+
+#[test]
+fn an_oracle_whose_wire_shapes_drifted_is_refused_with_the_type_that_moved() {
+    let socket = socket_path("shape");
+    let _ = std::fs::remove_file(&socket);
+    let served = stand_in(
+        socket.clone(),
+        PeerInfo {
+            protocol_version: PROTOCOL_VERSION,
+            polkajam_revision: "d92cadd30".into(),
+            name: "stand-in".into(),
+            codec: m2_oracle_proto::codec_probe(),
+            shape: drifted_shape_probe(),
+        },
+    );
+
+    let said = match Oracle::connect(&socket) {
+        Err(refused) => refused.to_string(),
+        Ok(_) => panic!("a drifted wire shape must be refused"),
+    };
+    assert!(
+        said.contains("WireItem"),
+        "the refusal names the type whose shape moved: {said}"
+    );
+    assert!(
+        said.contains("PROTOCOL_VERSION"),
+        "and says what should have moved with it: {said}"
+    );
+
+    let _ = served.join();
+    let _ = std::fs::remove_file(&socket);
+}
+
+/// The control for the shape guard, for the reason the codec guard has one:
+/// a check that refused every oracle would pass the test above and be
+/// useless. The version is deliberately identical on both sides here, so
+/// nothing but the shapes can be doing the work.
+#[test]
+fn an_oracle_whose_wire_shapes_agree_is_accepted() {
+    let socket = socket_path("shape-ok");
+    let _ = std::fs::remove_file(&socket);
+    let served = stand_in(
+        socket.clone(),
+        PeerInfo {
+            protocol_version: PROTOCOL_VERSION,
+            polkajam_revision: "d92cadd30".into(),
+            name: "stand-in".into(),
+            codec: m2_oracle_proto::codec_probe(),
+            shape: m2_oracle_proto::shape_probe(),
+        },
+    );
+
+    let oracle = Oracle::connect(&socket).expect("agreeing wire shapes are accepted");
+    assert_eq!(oracle.revision(), "d92cadd30");
+
+    drop(oracle);
     let _ = served.join();
     let _ = std::fs::remove_file(&socket);
 }
