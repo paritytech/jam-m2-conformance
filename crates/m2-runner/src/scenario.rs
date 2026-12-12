@@ -690,11 +690,31 @@ pub(crate) fn fabricated_run_ctx(
         shards_served: vec![served(137), served(138)],
         segment_shards_served: vec![segments_served(139), segments_served(140)],
         segments_served: vec![whole_segments],
-        // Nothing reads these yet: the serve path fills them and the row
-        // that grades them is the next commit.
-        shards_asked: Vec::new(),
+        // A conforming CE 137 fetch: the node asked a guarantor, for its
+        // own index, after the report naming that root went out. The
+        // baseline has to *grade* every row rather than merely not fail
+        // one, so a fetch row with nothing to read would pass this
+        // scenario while grading nothing.
+        shards_asked: vec![n4::ShardAsked {
+            peer: n0::PEER_1,
+            at_wall_ms: 2_000,
+            protocol: 137,
+            erasure_root: FAB_ERASURE_ROOT,
+            shard_index: FAB_NUT_INDEX,
+            served: true,
+            fault: None,
+        }],
+        // CE 139/140 fetch is not posed here. It needs a package the
+        // harness exported and the node imported from, which the
+        // fabricated context has no shape for, and a row that read an
+        // empty vector would report itself unexercised rather than lie.
         segment_shards_asked: Vec::new(),
-        harness_roots: Vec::new(),
+        harness_roots: vec![n4::HarnessRoot {
+            erasure_root: FAB_ERASURE_ROOT,
+            cohort: vec![n0::PEER_1],
+            core: 0,
+            distributed_at_wall_ms: 1_000,
+        }],
         assurances_seen: vec![n4::AssuranceSeen {
             from: FAB_NUT_INDEX,
             anchor: FAB_ANCHOR,
