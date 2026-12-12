@@ -1676,6 +1676,7 @@ fn start_report_distribution(connection: &Conn, peer: u16, shared: &EmuShared) {
                     &shared.ref_chain,
                     &shared.servable,
                     &shared.harness_roots,
+                    &shared.serve_faults,
                     &plan,
                 );
                 lock(&shared.harness_reports).push(plan);

@@ -1348,6 +1348,7 @@ pub fn hold_report_shards(
     ref_chain: &m2_reference::chain::RefChain,
     servable: &Mutex<Vec<ServableShards>>,
     roots: &Mutex<Vec<HarnessRoot>>,
+    faults: &Mutex<ServeFaults>,
     plan: &m2_reference::reports::ScheduledReport,
 ) {
     if lock(servable)
@@ -1414,6 +1415,40 @@ pub fn hold_report_shards(
         core: plan.core,
         distributed_at_wall_ms: wall_ts(),
     });
+    *lock(faults) = spoil_the_cohort(&plan.cohort);
+}
+
+/// Which of a report's guarantors answer a shard request badly.
+///
+/// DESIGN §11 pairs the CE 137 fetch row with two faults -- a wrong shard
+/// and a justification that will not walk -- and what they grade is
+/// `simple.md:530-543`'s *"tries another guarantor"*. Posing them is what
+/// makes the row's index check mean anything: a run distributes one report,
+/// a node that is answered honestly asks once, and one index is trivially
+/// one index.
+///
+/// **The last guarantor is always honest.** The point is to make the node
+/// work for its shard, not to make availability impossible: with every
+/// guarantor lying the node cannot verify a shard from anyone, does not
+/// assure the core, and the row would be grading a run the harness broke
+/// rather than a node that gave up. One honest guarantor leaves a node that
+/// behaves correctly able to finish, and leaves a node that asks once and
+/// stops visibly short.
+///
+/// A cohort of one is left alone for the same reason: spoiling it would
+/// leave nowhere to turn.
+fn spoil_the_cohort(cohort: &[u16]) -> ServeFaults {
+    ServeFaults {
+        shard: Vec::new(),
+        // CE 139/140 are untouched. The distributed package exports
+        // nothing, so there are no slices to serve under this root and no
+        // reply to spoil.
+        segment: Vec::new(),
+        // A cohort of one is left alone: spoiling it would leave the node
+        // nowhere to turn, and the row would be grading the harness's own
+        // sabotage rather than a node that gave up.
+        spoil_the_first_asker: cohort.len() > 1,
+    }
 }
 
 /// Which emulated validators spoil the shards they serve.
@@ -1436,15 +1471,47 @@ pub struct ServeFaults {
     pub shard: Vec<(u16, ShardServeFault)>,
     /// How each named validator spoils a CE 139/140 reply.
     pub segment: Vec<(u16, SegmentServeFault)>,
+    /// Spoil whichever guarantor the node asks **first**, and only that
+    /// one, for the rest of the run.
+    ///
+    /// Naming the liars up front and letting the node choose made the row a
+    /// coin flip: a cohort of three with two liars leaves the node asking an
+    /// honest guarantor first about one run in three, and in `n4-fault-2` it
+    /// did exactly that -- the fault never fired and the retry row reported
+    /// itself absent. Which is honest, and useless.
+    ///
+    /// Resolving the liar from who asks first poses the fault every run
+    /// while keeping the property the row depends on: once chosen, that
+    /// validator lies for the rest of the run, so a node that re-asks *it*
+    /// is told the same thing again and cannot be confused with a node that
+    /// turned to someone else. Every other guarantor stays honest, so a node
+    /// that does turn can still finish.
+    pub spoil_the_first_asker: bool,
 }
 
 /// How `peer` spoils a CE 137/138 reply, if it does.
+///
+/// Takes the lock to *write* under [`ServeFaults::spoil_the_first_asker`]:
+/// the first guarantor to ask becomes the liar and is recorded, so every
+/// later request -- from it or from anyone else -- reads the same answer.
 pub fn shard_fault_for(faults: &Mutex<ServeFaults>, peer: u16) -> Option<ShardServeFault> {
-    lock(faults)
-        .shard
-        .iter()
-        .find(|(v, _)| *v == peer)
-        .map(|(_, f)| *f)
+    let mut faults = lock(faults);
+    if let Some((_, kind)) = faults.shard.iter().find(|(v, _)| *v == peer) {
+        return Some(*kind);
+    }
+    if !faults.spoil_the_first_asker || !faults.shard.is_empty() {
+        return None;
+    }
+    // Both faults get posed across a rotation, and which one this validator
+    // poses is fixed by its index rather than chosen at random: a run that
+    // cannot be repeated cannot be bisected.
+    let kind = if peer % 2 == 0 {
+        ShardServeFault::WrongBytes
+    } else {
+        ShardServeFault::BadJustification
+    };
+    faults.shard.push((peer, kind));
+    Some(kind)
 }
 
 /// How `peer` spoils a CE 139/140 reply, if it does.
@@ -1726,6 +1793,7 @@ mod tests {
         let faults = Mutex::new(ServeFaults {
             shard: vec![(3, ShardServeFault::WrongBytes)],
             segment: vec![(4, SegmentServeFault::CorruptSlice)],
+            spoil_the_first_asker: false,
         });
         assert_eq!(
             shard_fault_for(&faults, 3),
@@ -1745,6 +1813,63 @@ mod tests {
             Some(SegmentServeFault::CorruptSlice)
         );
         assert_eq!(segment_fault_for(&faults, 0), None);
+    }
+
+    /// Nobody is named up front. Naming the liars and letting the node
+    /// choose made the fault fire only when the node happened to ask one of
+    /// them first, which in `n4-fault-2` it did not.
+    #[test]
+    fn spoiling_a_cohort_names_nobody_and_waits_for_the_first_asker() {
+        let faults = spoil_the_cohort(&[1, 2, 3]);
+        assert!(faults.shard.is_empty(), "the liar is whoever asks first");
+        assert!(faults.spoil_the_first_asker);
+        assert!(
+            faults.segment.is_empty(),
+            "the distributed package exports nothing, so CE 139/140 have no reply to spoil"
+        );
+    }
+
+    /// A cohort of one is left alone: spoiling it would leave the node
+    /// nowhere to turn, which grades the harness and not the node.
+    #[test]
+    fn a_lone_guarantor_is_not_spoiled() {
+        for cohort in [vec![4], Vec::new()] {
+            let faults = spoil_the_cohort(&cohort);
+            assert!(!faults.spoil_the_first_asker, "cohort {cohort:?}");
+            assert_eq!(shard_fault_for(&Mutex::new(faults), 4), None);
+        }
+    }
+
+    /// The first guarantor to ask becomes the liar, and stays the liar. A
+    /// node that re-asks *it* is told the same thing again, so it cannot be
+    /// mistaken for a node that turned to someone else -- which is the one
+    /// thing the retry row has to be able to tell apart.
+    #[test]
+    fn the_first_asker_lies_and_keeps_lying() {
+        let faults = Mutex::new(spoil_the_cohort(&[1, 2, 3]));
+        let first = shard_fault_for(&faults, 1);
+        assert_eq!(first, Some(ShardServeFault::BadJustification));
+        assert_eq!(shard_fault_for(&faults, 1), first, "and again, the same");
+        assert_eq!(
+            shard_fault_for(&faults, 2),
+            None,
+            "every other guarantor stays honest, so a node that turns can finish"
+        );
+        assert_eq!(shard_fault_for(&faults, 3), None);
+    }
+
+    /// Which fault a validator poses is fixed by its index, so both are
+    /// posed across a rotation and a failing run can be bisected.
+    #[test]
+    fn the_fault_a_validator_poses_is_fixed_by_its_index() {
+        assert_eq!(
+            shard_fault_for(&Mutex::new(spoil_the_cohort(&[2, 3])), 2),
+            Some(ShardServeFault::WrongBytes)
+        );
+        assert_eq!(
+            shard_fault_for(&Mutex::new(spoil_the_cohort(&[3, 4])), 3),
+            Some(ShardServeFault::BadJustification)
+        );
     }
 
     /// The default serves every request honestly. A serve path that posed

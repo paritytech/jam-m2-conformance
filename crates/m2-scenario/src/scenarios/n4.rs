@@ -617,6 +617,41 @@ pub fn n4_ce137_fetch(ctx: &N4Ctx) -> Check {
             },
         ));
 
+        // Tries another guarantor. `simple.md:530-543` has an assurer that
+        // was answered badly turn to a different guarantor rather than
+        // assure on a shard it could not verify, and the harness poses
+        // exactly that: every guarantor of the distributed report but the
+        // last answers with a wrong shard or a justification that will not
+        // walk (`spoil_the_cohort`).
+        //
+        // Soft, as DESIGN §11 marks it. `:590` offers CE 138 recovery as
+        // an alternative route, so a node that gives up on CE 137 and
+        // recovers the bundle instead has done something defensible, and a
+        // hard row here would fail it for choosing the other path.
+        //
+        // Reported rather than graded where nothing was spoiled: the node
+        // may have asked the one honest guarantor first, which is not a
+        // node that failed to retry.
+        let lied_to: Vec<&&ShardAsked> = asked.iter().filter(|a| a.fault.is_some()).collect();
+        if let Some(first_lie) = lied_to.iter().min_by_key(|a| a.at_wall_ms) {
+            let (lying_peer, root, lied_at) =
+                (first_lie.peer, first_lie.erasure_root, first_lie.at_wall_ms);
+            let retried = asked
+                .iter()
+                .any(|a| a.erasure_root == root && a.peer != lying_peer && a.at_wall_ms > lied_at);
+            results.push(log::check_detail(
+                "n4_ce137_fetch_tries_another_guarantor",
+                retried,
+                Severity::Soft,
+                move || {
+                    format!(
+                        "validator {lying_peer} answered the NUT's request for root {} with a                          shard it could not verify, and the NUT asked no other guarantor for it",
+                        short(&root)
+                    )
+                },
+            ));
+        }
+
         // After it was told. A fetch for a root the node had not been sent
         // a report for means it learned the root somewhere else, which is a
         // different finding from fetching at the wrong moment.
@@ -1515,6 +1550,57 @@ mod tests {
                 "{row} must not fail on a root it cannot judge: {out:?}"
             );
         }
+    }
+
+    fn lied_to(peer: u16, at_wall_ms: u64) -> ShardAsked {
+        ShardAsked {
+            fault: Some(ShardServeFault::WrongBytes),
+            ..asked(peer, 2, at_wall_ms)
+        }
+    }
+
+    /// A node answered with a shard it cannot verify turns to another
+    /// guarantor rather than assuring on it (`simple.md:530-543`).
+    #[test]
+    fn turning_to_another_guarantor_after_a_bad_reply_passes() {
+        let ctx = fetch_ctx(vec![lied_to(3, 2_000), asked(4, 2, 2_100)], vec![3, 4, 5]);
+        let out = results(n4_ce137_fetch(&ctx));
+        assert_eq!(
+            out.iter()
+                .find(|(n, _)| n == "n4_ce137_fetch_tries_another_guarantor")
+                .map(|(_, o)| *o),
+            Some(Outcome::Pass),
+            "{out:?}"
+        );
+    }
+
+    /// Asking the *same* guarantor again is not turning to another one: it
+    /// is asking the validator that just lied to tell the truth.
+    #[test]
+    fn re_asking_the_liar_is_not_trying_another_guarantor() {
+        let ctx = fetch_ctx(vec![lied_to(3, 2_000), lied_to(3, 2_100)], vec![3, 4, 5]);
+        let out = results(n4_ce137_fetch(&ctx));
+        assert_eq!(
+            out.iter()
+                .find(|(n, _)| n == "n4_ce137_fetch_tries_another_guarantor")
+                .map(|(_, o)| *o),
+            Some(Outcome::Fail(Severity::Soft)),
+            "{out:?}"
+        );
+    }
+
+    /// A run where nothing was spoiled says nothing about retrying. The
+    /// node may have asked the one honest guarantor first, which is not a
+    /// node that failed to retry.
+    #[test]
+    fn a_run_with_no_bad_reply_does_not_grade_the_retry() {
+        let ctx = fetch_ctx(vec![asked(4, 2, 2_000)], vec![3, 4, 5]);
+        let out = results(n4_ce137_fetch(&ctx));
+        assert!(
+            !out.iter()
+                .any(|(n, _)| n == "n4_ce137_fetch_tries_another_guarantor"),
+            "the row is absent, not passed: {out:?}"
+        );
     }
 
     /// CE 138 is an auditor's recovery path, not an assurer's duty. A node
