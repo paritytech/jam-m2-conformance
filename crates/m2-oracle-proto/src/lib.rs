@@ -901,8 +901,16 @@ pub fn shape_probe() -> ShapeProbe {
             proxy: 0x4321,
         },
     );
-    put(&mut exemplars, "AssignmentView::Storage", &AssignmentView::Storage);
-    put(&mut exemplars, "AssignmentView::Epoch", &AssignmentView::Epoch);
+    put(
+        &mut exemplars,
+        "AssignmentView::Storage",
+        &AssignmentView::Storage,
+    );
+    put(
+        &mut exemplars,
+        "AssignmentView::Epoch",
+        &AssignmentView::Epoch,
+    );
 
     let proxies: Vec<u32> = PROBE_PROXY_INPUTS
         .iter()
@@ -921,8 +929,16 @@ impl ShapeProbe {
     /// cannot diff them.
     pub fn disagreement(&self, other: &Self) -> Option<String> {
         for (name, ours) in &self.exemplars {
-            match other.exemplars.iter().find(|(their_name, _)| their_name == name) {
-                None => return Some(format!("{name}: this build encodes it, the other does not define it")),
+            match other
+                .exemplars
+                .iter()
+                .find(|(their_name, _)| their_name == name)
+            {
+                None => {
+                    return Some(format!(
+                        "{name}: this build encodes it, the other does not define it"
+                    ))
+                }
                 Some((_, theirs)) if theirs != ours => {
                     return Some(format!(
                         "{name}: this build encodes {}, the other {}",
@@ -1483,12 +1499,9 @@ mod tests {
         for index in 0..ours.exemplars.len() {
             let mut theirs = ours.clone();
             theirs.exemplars[index].1.push(0xff);
-            let how = ours.disagreement(&theirs).unwrap_or_else(|| {
-                panic!(
-                    "changing {} went unreported",
-                    ours.exemplars[index].0
-                )
-            });
+            let how = ours
+                .disagreement(&theirs)
+                .unwrap_or_else(|| panic!("changing {} went unreported", ours.exemplars[index].0));
             assert!(
                 how.contains(&ours.exemplars[index].0),
                 "the refusal must name what moved, got {how}"
@@ -1547,7 +1560,11 @@ mod tests {
             .map(|(id, count)| proxy_index(id, *count))
             .collect();
         assert!(
-            answers.iter().collect::<std::collections::HashSet<_>>().len() > 1,
+            answers
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                > 1,
             "every probe input gives {answers:?}; a wrong rule could match by luck"
         );
     }

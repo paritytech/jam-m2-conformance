@@ -327,8 +327,7 @@ mod tests {
 
     use super::{
         docker_container_name, preset_docker, preset_polkajam, spawn, split_host_port, substitute,
-        LaunchConfig,
-        LaunchError,
+        LaunchConfig, LaunchError,
     };
 
     fn test_config() -> LaunchConfig {
@@ -482,7 +481,11 @@ mod tests {
             .lines()
             .find_map(|l| l.strip_prefix("version = "))
             .expect("polkajam.pin must declare the crates.io version");
-        for crate_name in ["jam-types", "jam-std-common", "jam-bootstrap-service-common"] {
+        for crate_name in [
+            "jam-types",
+            "jam-std-common",
+            "jam-bootstrap-service-common",
+        ] {
             let line = format!("{crate_name} = \"{version}\"");
             assert!(
                 manifest.contains(&line),
@@ -554,7 +557,10 @@ mod tests {
             .nth(1)
             .expect("the command mounts something");
         let (host, guest) = mount.split_once(':').expect("a host:guest mount");
-        assert_eq!(host, guest, "the mount must keep the path it had on the host");
+        assert_eq!(
+            host, guest,
+            "the mount must keep the path it had on the host"
+        );
         for handed_over in ["/tmp/m2-test/spec-m2.json", "/tmp/m2-test/data"] {
             assert!(
                 handed_over.starts_with(host),
