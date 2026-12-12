@@ -6231,3 +6231,102 @@ This is step 2 of five for the move, and it is the one that has to land
 still one file today, so the probe can be written with both copies in front of
 you and proven against a real oracle; written afterwards it would be a guess
 about what had already drifted.
+
+---
+
+## 64. A shard index is not a validator index, and the rule that maps them is not exported
+
+The emulator gained an inbound serve path for CE 137/138/139/140 on
+2026-12-12. Until then `handle_stream` had no arm for any of the four, so a
+node asking a reference validator for a shard had the stream reset and the
+run recorded a node that never asked. The same defect as CE 145 (§51) and CE
+147 (§55), and the third time it has cost a row.
+
+The arm works. In `n4-serve-1`, against polkajam, the harness distributed a
+report on core 1, coded its bundle into six shards under the root the report
+declares, and the node fetched:
+
+```
+tx peer 3 kind 137  7e457043…  0200
+```
+
+Root `7e457043`, shard index 2. The node under test is **validator 5**.
+
+The first version of the fetch row read that as a defect, because it asserted
+the index a node asks for is its own validator index. That assertion was
+wrong, and the node was right. `jam-node`'s `availability::our_shard_index`
+is:
+
+```rust
+(core_start_pos + our_val_index) % num_vals
+   where core_start_pos = core_index * recovery_threshold(num_vals)
+```
+
+For validator 5 on core 1 with six validators: `(1 * 3 + 5) mod 6 = 2`.
+Exactly what went on the wire.
+
+**Why the harness's own requests look like they contradict this.** The same
+trace shows the harness asking validator *N* for index *N*, five times over,
+and the node serving all five. That is not a different rule — it is the same
+rule on core 0, where the rotation is the identity. The availability plan's
+package sits on a core where `core_start_pos` is zero, so the harness has
+been asking for indices that happen to be right for a reason it does not
+know, and a run against a plan on any other core would have had it asking for
+other validators' shards without noticing.
+
+**The gap.** `recovery_threshold` is exported through
+`hazmat::erasure::recovery_threshold`. The rotation that uses it is not:
+`availability::our_shard_index` and `availability::availability_shard_indices`
+are private to `jam-node`, and both carry the comment *"WARNING: THIS FUNCTION
+IS CRITICAL TO CONSENSUS"*. So the harness can reach one half of the mapping
+and not the other, and composing the half it has into the whole would be
+grading a node against a second copy of a consensus rule — which is the
+`proxy_index` mistake this repository already made once.
+
+So the row grades what is sound without that rule:
+
+- the node asked a **guarantor** of the root it named;
+- it asked **after** the report naming that root went out;
+- it asked for **one** index of one bundle, however many guarantors it asked.
+
+The last is the substitute for the index check and it is weaker on purpose. A
+node fetching to assure holds one shard and owes one request; a node asking
+two guarantors for two different indices is reconstructing rather than
+assuring, and that is wrong whatever the right index turns out to be. It does
+not catch a node that consistently asks for the wrong single index.
+
+**And as a run is shaped today it cannot fail.** A run distributes one report,
+the node asks once, and one index is trivially one index. The check acquires
+teeth only when the harness spoils a reply and the node re-asks -- which is
+the fault DESIGN §11 pairs with this row, is implemented
+(`ServeFaults`), and is **off**. It is off because a serve path that spoiled
+replies before the rows existed to grade them would cost the node its
+assurance of that core and fail inclusion rows that pass today, with nothing
+to show for it. Turning it on is the next piece of work on this row, and it
+wants a live run to confirm the node still assures from an honest guarantor
+rather than giving up. Recorded here because a row that cannot fail reads
+exactly like a row that passed.
+
+**This is the answer to a question that was open and had been answered "no".**
+Asked on 2026-12-11 whether any further hazmat change was needed for grading,
+the answer given was that nothing was outstanding. That was reasoning from the
+rows that existed. Building the next row found one in a day: the CE 137 fetch
+row cannot state its central assertion until `our_shard_index` is reachable,
+and no amount of reading the harness would have shown that — it took a live
+node asking for an index the harness thought was wrong.
+
+### What it would take
+
+One function in `hazmat`, next to `erasure::recovery_threshold`:
+
+```rust
+pub mod availability {
+    pub use crate::availability::{availability_shard_indices, our_shard_index};
+}
+```
+
+and one oracle message pair carrying it. Neither changes a type that derives
+`Encode`, so neither trips the rule `polkajam.pin` records about deviations.
+
+Until then the fetch row is three assertions rather than four, and this entry
+is why.
