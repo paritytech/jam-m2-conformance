@@ -179,6 +179,12 @@ async fn grade(fault: SimFault) -> Vec<(&'static str, Outcome)> {
         shards_served,
         segment_shards_served,
         segments_served,
+        // The serve rows below read what the stand-in served, not what it
+        // asked for: this test grades the node under test as a server, and
+        // the fetch rows are the other direction.
+        shards_asked: Vec::new(),
+        segment_shards_asked: Vec::new(),
+        harness_roots: Vec::new(),
         assurances_seen,
         // Not graded here: this stand-in cannot carry a received assurance
         // in a block, so the inclusion rows have nothing to say.

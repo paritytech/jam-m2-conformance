@@ -21,8 +21,8 @@ use jamnp_s::{
     codec::up0::{Announcement, Final, Handshake},
     endpoint::{EndpointConfig, EndpointError},
     framing::{
-        frame, frame_message, FrameReader, CE128, CE129, CE131, CE132, CE134, CE135, CE136, CE141,
-        CE142, CE144, CE145, CE147, UP,
+        frame, frame_message, FrameReader, CE128, CE129, CE131, CE132, CE134, CE135, CE136, CE137,
+        CE138, CE139, CE140, CE141, CE142, CE144, CE145, CE147, UP,
     },
     trace::{mono_ts, wall_ts, Direction as TraceDir, Trace, TraceRecord},
     transport::{
@@ -156,6 +156,19 @@ pub struct Emulator {
     asked_exportless_bundle: Arc<Mutex<bool>>,
     segment_shards_served: Arc<Mutex<Vec<m2_scenario::scenarios::n4::SegmentShardsServed>>>,
     segments_served: Arc<Mutex<Vec<m2_scenario::scenarios::n4::SegmentsServed>>>,
+    /// Shards the harness holds and will serve; see
+    /// [`Emulator::hold_available`].
+    servable: Arc<Mutex<Vec<crate::avail_io::ServableShards>>>,
+    /// Which validators spoil the shards they serve; see
+    /// [`Emulator::set_serve_faults`].
+    serve_faults: Arc<Mutex<crate::avail_io::ServeFaults>>,
+    /// Roots the harness guaranteed and holds shards of, with who
+    /// guaranteed each.
+    harness_roots: Arc<Mutex<Vec<m2_scenario::scenarios::n4::HarnessRoot>>>,
+    /// CE 137/138 requests the NUT made of the harness.
+    shards_asked: Arc<Mutex<Vec<m2_scenario::scenarios::n4::ShardAsked>>>,
+    /// CE 139/140 requests the NUT made of the harness.
+    segment_shards_asked: Arc<Mutex<Vec<m2_scenario::scenarios::n4::SegmentShardsAsked>>>,
     assurances_offered: Arc<Mutex<Vec<m2_scenario::scenarios::n4::AssuranceOffered>>>,
     shared_to_nut: Arc<Mutex<Vec<SharedToNut>>>,
     deliveries: Arc<Mutex<Vec<DeliveredTicket>>>,
@@ -333,6 +346,21 @@ pub struct EmuShared {
     pub asked_unknown_bundle: Arc<Mutex<bool>>,
     pub exportless_root: Arc<Mutex<Option<[u8; 32]>>>,
     pub asked_exportless_bundle: Arc<Mutex<bool>>,
+    /// Shards the harness holds and will serve over CE 137/138/139/140.
+    ///
+    /// Written once, before the run opens a connection, and read from every
+    /// stream after -- so a `Vec` behind one lock rather than a map: the run
+    /// holds two roots at most and a linear scan of two is not worth a
+    /// second structure to keep in step.
+    pub servable: Arc<Mutex<Vec<crate::avail_io::ServableShards>>>,
+    /// Which validators spoil the shards they serve. Empty serves honestly.
+    pub serve_faults: Arc<Mutex<crate::avail_io::ServeFaults>>,
+    /// Roots the harness guaranteed and holds shards of.
+    pub harness_roots: Arc<Mutex<Vec<m2_scenario::scenarios::n4::HarnessRoot>>>,
+    /// CE 137/138 requests the NUT made of the harness.
+    pub shards_asked: Arc<Mutex<Vec<m2_scenario::scenarios::n4::ShardAsked>>>,
+    /// CE 139/140 requests the NUT made of the harness.
+    pub segment_shards_asked: Arc<Mutex<Vec<m2_scenario::scenarios::n4::SegmentShardsAsked>>>,
     /// CE 139/140 replies the NUT served.
     pub segment_shards_served: Arc<Mutex<Vec<m2_scenario::scenarios::n4::SegmentShardsServed>>>,
     /// CE 148 replies the NUT served.
@@ -679,6 +707,11 @@ impl Emulator {
             fetched_shards: Arc::new(Mutex::new(std::collections::HashSet::new())),
             last_assured: Arc::new(Mutex::new(std::collections::HashMap::new())),
             shards_served: Arc::new(Mutex::new(Vec::new())),
+            servable: Arc::new(Mutex::new(Vec::new())),
+            serve_faults: Arc::new(Mutex::new(crate::avail_io::ServeFaults::default())),
+            harness_roots: Arc::new(Mutex::new(Vec::new())),
+            shards_asked: Arc::new(Mutex::new(Vec::new())),
+            segment_shards_asked: Arc::new(Mutex::new(Vec::new())),
             bundles_requested: Arc::new(Mutex::new(Vec::new())),
             asked_unknown_bundle: Arc::new(Mutex::new(false)),
             exportless_root: Arc::new(Mutex::new(None)),
@@ -855,6 +888,70 @@ impl Emulator {
         Arc::clone(&self.shards_served)
     }
 
+    /// Hold a bundle's shards, so the NUT can fetch them over CE
+    /// 137/138/139/140.
+    ///
+    /// The coding and the justifications are the engine's, through the
+    /// oracle, for the reason the rest of this harness takes them from
+    /// there: a harness that built its own would be serving the node a
+    /// second implementation of Reed-Solomon and then grading it for
+    /// disagreeing.
+    ///
+    /// The root is not chosen here -- it falls out of the bytes. It matches
+    /// a root the node will ask about only because the bundle is one the
+    /// reference guaranteed and the package exported nothing, which is what
+    /// makes `make_available` over an empty segment set reproduce the root
+    /// the report declares (`findings.md` §50).
+    pub fn hold_available(
+        &self,
+        chain: &m2_reference::chain::RefChain,
+        bundle: Vec<u8>,
+        segments: Vec<Vec<u8>>,
+        shard_count: u16,
+    ) -> Result<[u8; 32], m2_reference::chain::ChainError> {
+        let segment_count = segments.len();
+        let shards = m2_reference::availability::make_available(
+            chain.oracle(),
+            bundle,
+            segments,
+            shard_count,
+        )?;
+        let erasure_root = shards.erasure_root;
+        lock(&self.servable).push(crate::avail_io::ServableShards {
+            erasure_root,
+            shards,
+            segment_count,
+        });
+        Ok(erasure_root)
+    }
+
+    /// Choose which validators spoil the shards they serve.
+    ///
+    /// Left empty by default, so the serve path is honest until a run asks
+    /// for a fault. See [`crate::avail_io::ServeFaults`] for why that is the
+    /// default and not a convenience.
+    pub fn set_serve_faults(&self, faults: crate::avail_io::ServeFaults) {
+        *lock(&self.serve_faults) = faults;
+    }
+
+    /// CE 137/138 requests the NUT made of the harness.
+    pub fn shards_asked(&self) -> Arc<Mutex<Vec<m2_scenario::scenarios::n4::ShardAsked>>> {
+        Arc::clone(&self.shards_asked)
+    }
+
+    /// Roots the harness guaranteed and holds shards of, with the cohort
+    /// that signed each: what a fetch row grades the node's choice against.
+    pub fn harness_roots(&self) -> Arc<Mutex<Vec<m2_scenario::scenarios::n4::HarnessRoot>>> {
+        Arc::clone(&self.harness_roots)
+    }
+
+    /// CE 139/140 requests the NUT made of the harness.
+    pub fn segment_shards_asked(
+        &self,
+    ) -> Arc<Mutex<Vec<m2_scenario::scenarios::n4::SegmentShardsAsked>>> {
+        Arc::clone(&self.segment_shards_asked)
+    }
+
     /// CE 139/140 replies the NUT served.
     pub fn segment_shards_served(
         &self,
@@ -972,6 +1069,11 @@ impl Emulator {
             last_assured: Arc::clone(&self.last_assured),
             avail_set: self.avail_set.subscribe(),
             shards_served: Arc::clone(&self.shards_served),
+            servable: Arc::clone(&self.servable),
+            serve_faults: Arc::clone(&self.serve_faults),
+            harness_roots: Arc::clone(&self.harness_roots),
+            shards_asked: Arc::clone(&self.shards_asked),
+            segment_shards_asked: Arc::clone(&self.segment_shards_asked),
             bundles_requested: Arc::clone(&self.bundles_requested),
             asked_unknown_bundle: Arc::clone(&self.asked_unknown_bundle),
             exportless_root: Arc::clone(&self.exportless_root),
@@ -1562,6 +1664,21 @@ fn start_report_distribution(connection: &Conn, peer: u16, shared: &EmuShared) {
                 // its report hash is not this one, and a node asking CE 136
                 // for what it was sent would be told the harness does not
                 // have it.
+                //
+                // Its shards go with it, and for the same reason: the node
+                // is an assurer for the core this report is on, and
+                // `simple.md:530-531` has it fetch its own shard from a
+                // guarantor before it assures. After the send, not before --
+                // the frame is already out, the node needs a moment to read
+                // it, and an oracle round trip on the distribution path
+                // would spend that moment.
+                crate::avail_io::hold_report_shards(
+                    &shared.ref_chain,
+                    &shared.servable,
+                    &shared.harness_roots,
+                    &shared.serve_faults,
+                    &plan,
+                );
                 lock(&shared.harness_reports).push(plan);
                 return;
             }
@@ -1839,6 +1956,49 @@ async fn handle_stream(
             ) {
                 crate::report_io::pool_distributed_report(distribution, ref_chain);
             }
+        }
+        // The NUT fetching shards of a bundle the *harness* guaranteed
+        // (`simple.md:523-583`). An assurer must hold its own shard before
+        // it can assure a core, and the only way it gets one for a report
+        // the reference distributed is to ask a reference validator for it.
+        //
+        // Served, not refused: this arm did not exist until 2026-12-12, so
+        // a node doing exactly what `:530-531` asks had the stream reset and
+        // the run read it as a node that never fetched -- the same defect CE
+        // 145 and CE 147 each had before them (`findings.md` §51, §55).
+        CE137 | CE138 => {
+            crate::avail_io::handle_inbound_shard_request(
+                kind,
+                &content,
+                &mut send,
+                peer_index,
+                wall_ts(),
+                obs,
+                &shared.shards_asked,
+                &shared.servable,
+                crate::avail_io::shard_fault_for(&shared.serve_faults, peer_index),
+                trace,
+            )
+            .await;
+        }
+        // The NUT fetching segment shards to reconstruct imports
+        // (`simple.md:600-651`). Three reconstruct, and `:628-633` has a
+        // node that finds them inconsistent re-ask over CE 140, where the
+        // justification says which of them lied.
+        CE139 | CE140 => {
+            crate::avail_io::handle_inbound_segment_shard_request(
+                kind,
+                &content,
+                &mut send,
+                peer_index,
+                wall_ts(),
+                obs,
+                &shared.segment_shards_asked,
+                &shared.servable,
+                crate::avail_io::segment_fault_for(&shared.serve_faults, peer_index),
+                trace,
+            )
+            .await;
         }
         CE141 => {
             crate::avail_io::handle_inbound_assurance(

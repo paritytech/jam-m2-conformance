@@ -6231,3 +6231,171 @@ This is step 2 of five for the move, and it is the one that has to land
 still one file today, so the probe can be written with both copies in front of
 you and proven against a real oracle; written afterwards it would be a guess
 about what had already drifted.
+
+---
+
+## 64. A shard index is not a validator index, and the rule that maps them is not exported
+
+The emulator gained an inbound serve path for CE 137/138/139/140 on
+2026-12-12. Until then `handle_stream` had no arm for any of the four, so a
+node asking a reference validator for a shard had the stream reset and the
+run recorded a node that never asked. The same defect as CE 145 (§51) and CE
+147 (§55), and the third time it has cost a row.
+
+The arm works. In `n4-serve-1`, against polkajam, the harness distributed a
+report on core 1, coded its bundle into six shards under the root the report
+declares, and the node fetched:
+
+```
+tx peer 3 kind 137  7e457043…  0200
+```
+
+Root `7e457043`, shard index 2. The node under test is **validator 5**.
+
+The first version of the fetch row read that as a defect, because it asserted
+the index a node asks for is its own validator index. That assertion was
+wrong, and the node was right. `jam-node`'s `availability::our_shard_index`
+is:
+
+```rust
+(core_start_pos + our_val_index) % num_vals
+   where core_start_pos = core_index * recovery_threshold(num_vals)
+```
+
+For validator 5 on core 1 with six validators: `(1 * 3 + 5) mod 6 = 2`.
+Exactly what went on the wire.
+
+**Why the harness's own requests look like they contradict this.** The same
+trace shows the harness asking validator *N* for index *N*, five times over,
+and the node serving all five. That is not a different rule — it is the same
+rule on core 0, where the rotation is the identity. The availability plan's
+package sits on a core where `core_start_pos` is zero, so the harness has
+been asking for indices that happen to be right for a reason it does not
+know, and a run against a plan on any other core would have had it asking for
+other validators' shards without noticing.
+
+**The gap.** `recovery_threshold` is exported through
+`hazmat::erasure::recovery_threshold`. The rotation that uses it is not:
+`availability::our_shard_index` and `availability::availability_shard_indices`
+are private to `jam-node`, and both carry the comment *"WARNING: THIS FUNCTION
+IS CRITICAL TO CONSENSUS"*. So the harness can reach one half of the mapping
+and not the other, and composing the half it has into the whole would be
+grading a node against a second copy of a consensus rule — which is the
+`proxy_index` mistake this repository already made once.
+
+So the row grades what is sound without that rule:
+
+- the node asked a **guarantor** of the root it named;
+- it asked **after** the report naming that root went out;
+- it asked for **one** index of one bundle, however many guarantors it asked.
+
+The last is the substitute for the index check and it is weaker on purpose. A
+node fetching to assure holds one shard and owes one request; a node asking
+two guarantors for two different indices is reconstructing rather than
+assuring, and that is wrong whatever the right index turns out to be. It does
+not catch a node that consistently asks for the wrong single index.
+
+**It could not fail at all when it was written, and now it can.** A run
+distributes one report; a node answered honestly asks once, and one index is
+trivially one index. The check only acquires teeth when the harness spoils a
+reply and the node re-asks -- the fault DESIGN §11 pairs with this row. That
+fault was implemented and left **off** on the reasoning that spoiling replies
+before the rows existed to grade them would cost the node its assurance of
+the core and fail inclusion rows that pass today. It is on as of the same
+day, and the reasoning turned out to be wrong in the node's favour: §65 has
+the runs. Left in rather than rewritten, because the caution was the right
+default and what overturned it was a measurement, not an argument.
+
+**This is the answer to a question that was open and had been answered "no".**
+Asked on 2026-12-11 whether any further hazmat change was needed for grading,
+the answer given was that nothing was outstanding. That was reasoning from the
+rows that existed. Building the next row found one in a day: the CE 137 fetch
+row cannot state its central assertion until `our_shard_index` is reachable,
+and no amount of reading the harness would have shown that — it took a live
+node asking for an index the harness thought was wrong.
+
+### What it would take
+
+One function in `hazmat`, next to `erasure::recovery_threshold`:
+
+```rust
+pub mod availability {
+    pub use crate::availability::{availability_shard_indices, our_shard_index};
+}
+```
+
+and one oracle message pair carrying it. Neither changes a type that derives
+`Encode`, so neither trips the rule `polkajam.pin` records about deviations.
+
+Until then the fetch row is three assertions rather than four, and this entry
+is why.
+
+## 65. The shard fault is posed, polkajam retries, and the first way of posing it graded nothing a third of the time
+
+§64 left the CE 137 fetch row with a check that could not fail and a fault
+that was built but switched off. Both are now resolved, and the way the
+first attempt failed is the part worth keeping.
+
+### The node does the right thing
+
+With a guarantor of the distributed report answering badly, polkajam turns to
+another one. Twice, with each fault:
+
+| Run | Liar | What it served | What the node did |
+|---|---|---|---|
+| `n4-fault-1` | validator 1 | another validator's shard | asked validator 3, same index |
+| `n4-fault-3` | validator 1 | a justification that will not walk | asked validator 2, same index |
+
+Both are `simple.md:530-543` behaviour. `n4_ce137_fetch_tries_another_guarantor`
+soft-passes, and the row is five checks rather than four.
+
+### The caution behind leaving it off was wrong, and cheaply so
+
+The fault was off because denying a node a verifiable shard might cost it the
+core: no assurance, and the inclusion rows that pass today failing for a
+reason the harness created. That did not happen. The N4 rows in `n4-fault-1`
+are **identical** to the honest `n4-serve-3` run, and `n4-fault-3` differs
+from it by exactly one line -- the new row appearing. The node loses nothing
+by being lied to once, because it recovers.
+
+Worth stating plainly: the caution cost one run to disprove and would have
+cost a silently broken lane to get wrong. Defaulting to off was right even
+though the fear was unfounded.
+
+### Naming the liars up front graded nothing a third of the time
+
+The first version chose the liars from the cohort -- every guarantor but the
+last -- and left the node to pick. With three guarantors and two liars the
+node asks an honest one first about one run in three, and in `n4-fault-2` it
+did: validator 3 answered honestly, the fault never fired, and the retry row
+reported itself **absent**. The report had no failures and the run looked
+clean while grading nothing.
+
+That is the same shape as `n4_ce141_sent_before_the_slot`, the row that asked
+whether a lead was positive when it is positive by construction -- except
+intermittent, which is worse, because two runs out of three would have hidden
+it.
+
+**The liar is now whoever asks first.** The fault is resolved on the first CE
+137 request and recorded against that validator, which fires it every run and
+keeps the property the per-validator scheme was chosen for: once chosen, that
+validator lies for the rest of the run, so a node re-asking *it* is told the
+same thing again and cannot be mistaken for a node that turned to someone
+else. Every other guarantor stays honest, so a node that does turn can still
+finish. Which of the two faults a validator poses is fixed by its index, so
+both are posed across a rotation and a failing run can be bisected.
+
+A cohort of one is left alone. Spoiling it would leave the node nowhere to
+turn, and the row would be grading the harness's own sabotage.
+
+### What this does not reach
+
+The retry row is soft, and it should be. `simple.md:590` offers CE 138
+recovery as an alternative to pressing on with CE 137, so a node that gives
+up on one guarantor and recovers the bundle instead has done something
+defensible; a hard row would fail it for taking the other path.
+
+And the index check is still the weaker substitute §64 describes. A node that
+consistently asked for one wrong index would pass every check in this row.
+Closing that needs `availability::our_shard_index` out of `jam-node`, which
+is still the one outstanding ask.

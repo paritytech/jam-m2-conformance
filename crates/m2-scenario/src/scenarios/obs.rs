@@ -268,3 +268,47 @@ pub const EMU_SERVED_147: u8 = 81;
 /// that does not hold what it wants, and `:590` is what it does next. The
 /// code separates that from the harness simply not answering.
 pub const EMU_REFUSED_147: u8 = 82;
+
+/// The NUT opened CE 137 or CE 138 asking the harness for a bundle shard.
+///
+/// The other half of the two shard protocols. Until 2026-12-12 the harness
+/// only ever *asked* for shards: the emulator had no arm for either kind, so
+/// a node doing what `simple.md:523-556` asks of an assurer had its stream
+/// reset and the run recorded a node that never asked. Which protocol it
+/// used is on the record rather than in the code, because the two differ in
+/// what comes back and not in whether the request was made.
+pub const NUT_SENT_SHARD_REQUEST: u8 = 83;
+
+/// The NUT sent a CE 137/138 frame that would not decode as a shard request.
+pub const NUT_SENT_BAD_SHARD_REQUEST: u8 = 84;
+
+/// The harness answered a CE 137/138 request with a shard.
+///
+/// Says the reply went out, not that it was honest: a run spoils some of
+/// them on purpose, and which is on the record the lane reads.
+pub const EMU_SERVED_SHARD: u8 = 85;
+
+/// The harness refused a CE 137/138 request, holding nothing under the root
+/// and index it named.
+///
+/// A reset, which is how a node with no such shard says so
+/// (`simple.md:530-543`). Not a defect on either side by itself.
+pub const EMU_REFUSED_SHARD: u8 = 86;
+
+/// The NUT opened CE 139 or CE 140 asking the harness for segment shards.
+///
+/// `simple.md:628-633` has a node try 139 first and fall back to 140 when
+/// what came back is inconsistent, so the two kinds are a sequence and not
+/// alternatives. Which one this was is on the record.
+pub const NUT_SENT_SEGMENT_SHARD_REQUEST: u8 = 87;
+
+/// The NUT sent a CE 139/140 frame that would not decode as a segment-shard
+/// request.
+pub const NUT_SENT_BAD_SEGMENT_SHARD_REQUEST: u8 = 88;
+
+/// The harness answered a CE 139/140 request with slices.
+pub const EMU_SERVED_SEGMENT_SHARDS: u8 = 89;
+
+/// The harness refused a CE 139/140 request, holding no row under the root
+/// and index it named, or being asked for a slice outside the row.
+pub const EMU_REFUSED_SEGMENT_SHARDS: u8 = 90;

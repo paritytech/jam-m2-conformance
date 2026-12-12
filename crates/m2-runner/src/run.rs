@@ -172,9 +172,9 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
                     .await;
                 match pull {
                     Ok(st) if st.success() => eprintln!("[launch] pulled {image}"),
-                    _ => eprintln!(
-                        "[launch] could not pull {image}; continuing in case it is local"
-                    ),
+                    _ => {
+                        eprintln!("[launch] could not pull {image}; continuing in case it is local")
+                    }
                 }
                 launch::preset_docker(&cfg, &container).replace("{image}", &image)
             }
@@ -578,6 +578,9 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
         let ce129_probes = emu.ce129_probes();
         let shards_served = emu.shards_served();
         let segment_shards_served = emu.segment_shards_served();
+        let shards_asked = emu.shards_asked();
+        let segment_shards_asked = emu.segment_shards_asked();
+        let harness_roots = emu.harness_roots();
         let segments_served = emu.segments_served();
         let assurances_seen = emu.assurances_seen();
         let assurances_offered = emu.assurances_offered();
@@ -634,6 +637,9 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
             shared_to_nut,
             shards_served,
             segment_shards_served,
+            shards_asked,
+            segment_shards_asked,
+            harness_roots,
             segments_served,
             assurances_seen,
             assurances_offered,

@@ -58,6 +58,13 @@ pub(crate) struct RealRunData {
     /// CE 139/140 replies the NUT served.
     pub(crate) segment_shards_served: Arc<Mutex<Vec<SegmentShardsServed>>>,
     pub(crate) segments_served: Arc<Mutex<Vec<SegmentsServed>>>,
+    /// CE 137/138 requests the NUT made of the harness.
+    pub(crate) shards_asked: Arc<Mutex<Vec<m2_scenario::scenarios::n4::ShardAsked>>>,
+    /// CE 139/140 requests the NUT made of the harness.
+    pub(crate) segment_shards_asked:
+        Arc<Mutex<Vec<m2_scenario::scenarios::n4::SegmentShardsAsked>>>,
+    /// Roots the harness guaranteed and holds shards of.
+    pub(crate) harness_roots: Arc<Mutex<Vec<m2_scenario::scenarios::n4::HarnessRoot>>>,
     /// CE 141 assurances the NUT broadcast, as they arrived.
     pub(crate) assurances_seen: Arc<Mutex<Vec<m2_emu::avail_io::RawAssurance>>>,
     /// CE 141 assurances the emulator offered the NUT.
@@ -633,6 +640,9 @@ fn build_n4_ctx(data: &RealRunData, nut_blocks: &[NutBlock]) -> N4Ctx {
         shards_served,
         segment_shards_served,
         segments_served,
+        shards_asked: lock(&data.shards_asked).clone(),
+        segment_shards_asked: lock(&data.segment_shards_asked).clone(),
+        harness_roots: lock(&data.harness_roots).clone(),
         assurances_seen,
         assurances_offered,
         availability_threshold: jam_types::supermajority_threshold(jam_types::max_val_count()),

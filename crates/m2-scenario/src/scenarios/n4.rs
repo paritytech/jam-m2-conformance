@@ -13,16 +13,31 @@
 //! re-exported the Merkle layer through `hazmat::merkle`. Nothing swept the
 //! comment; it was last touched six days later.
 //!
-//! What they need now is in this repository. `Message::AvailableShards`
-//! already carries every byte a serve needs — bundle shards, segment
-//! shards, and the CE 137, CE 138 and CE 140 justifications — and `m2-sim`
-//! already serves all four protocols out of it (`serve_bundle_shard`,
-//! `serve_segment_shards`), faults included. The gap is that `m2-emu`'s
-//! inbound dispatch has no arm for CE 137/138/139/140: it handles tickets,
-//! sharing, reports, assurances, preimages, announcements, bundles and
-//! judgments, and a shard request from the node reaches nothing. So the
-//! work is an emulator serve path mirroring the simulator's, not an oracle
-//! message and not a polkajam change.
+//! **The emulator serve path was built on 2026-12-12**, mirroring the
+//! simulator's out of `Message::AvailableShards`, which already carries
+//! every byte a serve needs — bundle shards, segment shards, and the CE
+//! 137, CE 138 and CE 140 justifications. Before it, `m2-emu`'s inbound
+//! dispatch had no arm for any of the four: it handled tickets, sharing,
+//! reports, assurances, preimages, announcements, bundles and judgments,
+//! and a shard request from the node reached nothing and was reset. The
+//! same defect CE 145 and CE 147 each had, and the third time it cost a
+//! row (`findings.md` §51, §55, §64).
+//!
+//! [`n4_ce137_fetch`] is the first row built on it, and it is three
+//! assertions rather than the four DESIGN §11 asks for. The missing one is
+//! the index: a validator's shard index is **not** its validator index but
+//! a rotation of it by core, and the rule lives in `jam-node`'s private
+//! `availability::our_shard_index`, marked critical to consensus. Half of
+//! it reaches us as `hazmat::erasure::recovery_threshold` and half does
+//! not, and composing the half we have would be grading a node against a
+//! second copy of a consensus rule. §64 has what it would take to close.
+//!
+//! The CE 139/140 fetch row is still unbuilt, and for a reason the serve
+//! path does not fix: the node fetches *imported* segments, and every
+//! package it imports from in a run is one it exported itself — so it
+//! holds the segments and has nothing to ask for. Posing that row needs the
+//! harness to guarantee an exporting package, drive it to availability, and
+//! submit an importing one, which is a plan and not a protocol arm.
 //!
 //! **What this lane does not re-implement.** Erasure coding, justification
 //! checking and assurance signing all come from the engine, through
@@ -186,6 +201,120 @@ pub struct SegmentsServed {
     pub refused: bool,
 }
 
+/// A CE 137 or CE 138 request the NUT made *of the harness*.
+///
+/// The mirror of [`ShardServed`], and a different question. That one asks
+/// whether the node serves shards correctly; this one asks whether it
+/// fetches them at all -- which validator it asked, for which index, and
+/// what it did when the answer was wrong.
+///
+/// What came back is not recorded. The harness composed the reply, so
+/// grading the node against it would be grading the harness against itself;
+/// what the lane reads is the request and, through [`fault`], which reply
+/// the node was answering.
+///
+/// [`fault`]: ShardAsked::fault
+#[derive(Clone, Debug)]
+pub struct ShardAsked {
+    /// The harness validator the NUT opened the stream to.
+    ///
+    /// Half of the CE 137 row: `simple.md:530-543` has an assurer ask a
+    /// *guarantor*, and a node that asked a validator which guaranteed
+    /// nothing has done something different from a node that asked right.
+    pub peer: u16,
+    pub at_wall_ms: u64,
+    /// 137 or 138.
+    pub protocol: u16,
+    pub erasure_root: [u8; 32],
+    /// The shard index asked for. An assurer may ask only for its own
+    /// (`simple.md:530-531`), so this is the other half of the row.
+    pub shard_index: u16,
+    /// Whether the harness held that root and index and replied.
+    pub served: bool,
+    /// How the harness spoiled the reply, where it did.
+    ///
+    /// `None` is an honest shard. The lane needs this because the fault it
+    /// poses is invisible in the request: a node that re-asks after a bad
+    /// justification and one that re-asks for no reason look the same until
+    /// the first request's reply is known.
+    pub fault: Option<ShardServeFault>,
+}
+
+/// How the harness spoiled a CE 137/138 reply.
+///
+/// Posed per peer rather than per request, so a node that asks the same
+/// validator twice gets the same answer twice: a fault that moved between
+/// retries would make "it tried another guarantor" and "it tried again and
+/// the second reply was honest" indistinguishable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShardServeFault {
+    /// Another validator's shard: a genuine shard of the same length under
+    /// the same root, so only the justification can tell them apart.
+    WrongBytes,
+    /// A byte flipped inside the first proof element's hash, not its
+    /// discriminator, so the message still parses and the proof is what
+    /// fails.
+    BadJustification,
+}
+
+/// A root the *harness* guaranteed and holds shards of.
+///
+/// What a fetch row needs to say anything beyond "it asked": whether the
+/// validator the node picked was a guarantor, whether the index it asked
+/// for was its own, and whether it asked after it had been told the report
+/// existed. All three come off the report the reference composed, so none
+/// of them is an inference from the node's traffic.
+#[derive(Clone, Debug)]
+pub struct HarnessRoot {
+    pub erasure_root: [u8; 32],
+    /// Validators that guaranteed it, which is who an assurer may ask
+    /// (`simple.md:530-531`).
+    pub cohort: Vec<u16>,
+    /// The core the report sits on, which is what an assurance about it
+    /// claims.
+    pub core: u16,
+    /// Wall-clock time the report went on the wire.
+    ///
+    /// A fetch before this is a fetch for a report the node had not been
+    /// told about, which is a different thing from a fetch at the wrong
+    /// time: the node would have had to learn the root from somewhere else.
+    pub distributed_at_wall_ms: u64,
+}
+
+/// A CE 139 or CE 140 request the NUT made *of the harness*.
+///
+/// The mirror of [`SegmentShardsServed`]. `simple.md:628-633` makes these
+/// two a sequence rather than a choice -- 139 first, 140 when what came
+/// back does not hold together -- so the row is about the pair of requests
+/// and not about either alone.
+#[derive(Clone, Debug)]
+pub struct SegmentShardsAsked {
+    pub peer: u16,
+    pub at_wall_ms: u64,
+    /// 139 or 140.
+    pub protocol: u16,
+    pub erasure_root: [u8; 32],
+    pub shard_index: u16,
+    /// The segment indices asked for, in request order.
+    pub segment_indices: Vec<u16>,
+    /// Whether the harness held that row and replied.
+    pub served: bool,
+    /// How the harness spoiled the reply, where it did.
+    pub fault: Option<SegmentServeFault>,
+}
+
+/// How the harness spoiled a CE 139/140 reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentServeFault {
+    /// One slice replaced with bytes that are not its coding.
+    ///
+    /// The whole of the CE 139/140 fetch row: three shards reconstruct, and
+    /// a node that takes them on trust reconstructs garbage. `:628-633`
+    /// asks it to notice the inconsistency and re-ask over CE 140, where
+    /// the justification says which slice lied.
+    CorruptSlice,
+}
+
 /// A CE 141 assurance the NUT broadcast.
 #[derive(Clone, Debug)]
 pub struct AssuranceSeen {
@@ -297,6 +426,13 @@ pub struct N4Ctx {
     pub segment_shards_served: Vec<SegmentShardsServed>,
     /// CE 148 responses.
     pub segments_served: Vec<SegmentsServed>,
+    /// CE 137/138 requests the NUT made of the harness.
+    pub shards_asked: Vec<ShardAsked>,
+    /// CE 139/140 requests the NUT made of the harness.
+    pub segment_shards_asked: Vec<SegmentShardsAsked>,
+    /// Roots the harness guaranteed and served shards of, with who
+    /// guaranteed each.
+    pub harness_roots: Vec<HarnessRoot>,
     /// CE 141 assurances the NUT sent.
     pub assurances_seen: Vec<AssuranceSeen>,
     /// CE 141 assurances the harness sent the NUT.
@@ -332,6 +468,215 @@ pub fn n4_ce137_serve(ctx: &N4Ctx) -> Check {
         for shard in served {
             results.extend(grade_served_shard(shard, "n4_ce137"));
         }
+        results
+    })
+}
+
+/// CE 137 fetch: the NUT asks a guarantor for its own shard
+/// (`simple.md:523-556`).
+///
+/// The other direction from [`n4_ce137_serve`], and a duty rather than a
+/// service. A validator cannot assure a core until it holds its own shard
+/// of the bundle, and for a report the *reference* guaranteed the only
+/// place it can get one is a reference validator. So the harness
+/// distributes a report on a core the node does not hold, holds that
+/// bundle's shards, and grades what the node asks for.
+///
+/// **Three things, and none of them is "the reply was right".** The harness
+/// composed the reply, so grading the node against it would be grading the
+/// harness against itself. What the node chose is the row: which validator,
+/// which index, and whether it had been told the root existed first.
+///
+/// Unexercised where the node never asked, which is a real answer and not a
+/// gap -- it is exactly what a node that assures without verifying looks
+/// like. Until 2026-12-12 it was a gap: the emulator had no arm for CE 137
+/// at all, so a node doing this right had its stream reset and the run
+/// recorded silence (`findings.md` §51, §55 for the same defect twice
+/// before).
+pub fn n4_ce137_fetch(ctx: &N4Ctx) -> Check {
+    let ctx = ctx.clone();
+    check("n4_ce137_fetch", Severity::Hard, move |_obs| {
+        // CE 138 is an auditor's recovery path, not an assurer's duty, and
+        // it is graded by its own serve row. Mixing the two here would let
+        // a node that never assured pass on an audit fetch.
+        let asked: Vec<&ShardAsked> = ctx
+            .shards_asked
+            .iter()
+            .filter(|a| a.protocol == 137)
+            .collect();
+        let control = Control::new(
+            "n4_ce137_fetch_not_exercised",
+            "a CE 137 shard request the NUT made of the harness",
+            !asked.is_empty(),
+        );
+        if !control.present() {
+            return vec![control.absent("n4_ce137_fetch")];
+        }
+        let nut = ctx.nut_index;
+        let roots = ctx.harness_roots.clone();
+        let mut results = Vec::new();
+
+        // One index per root, and the same one from every guarantor it
+        // asks.
+        //
+        // **Not "its own index".** A validator's shard index is not its
+        // validator index: it is rotated by core, and the rule is
+        // `(core * D(v) + val_index) mod v` -- which this harness cannot
+        // compute. `D` reaches it as `hazmat::erasure::recovery_threshold`,
+        // but the rotation itself lives in `jam-node`'s private
+        // `availability::our_shard_index`, marked *critical to consensus*
+        // in those words. A lane that composed the two would be grading a
+        // node against a second copy of a consensus rule, which is the
+        // mistake `proxy_index` already made here once (`findings.md` §64).
+        //
+        // So this grades what is sound without that rule. A node fetching
+        // for assurance holds exactly one shard of a bundle, so asking two
+        // different guarantors for two different indices is wrong whatever
+        // the right index is -- and it is what a node reconstructing rather
+        // than assuring would do.
+        //
+        // **Vacuous while a run poses one fetch.** A run distributes one
+        // report, the node asks once, and one index is trivially one index.
+        // It gets teeth when the harness spoils a reply and the node
+        // re-asks -- which is the fault DESIGN §11 pairs with this row and
+        // the reason [`crate::scenarios::n4`] records the serve path as
+        // built but the fault as not yet posed. Said here rather than left
+        // to be noticed, because a row that cannot fail reads exactly like
+        // a row that passed.
+        let mut indices: Vec<u16> = asked
+            .iter()
+            .filter(|a| roots.iter().any(|r| r.erasure_root == a.erasure_root))
+            .map(|a| a.shard_index)
+            .collect();
+        indices.sort_unstable();
+        indices.dedup();
+        results.push(log::check_detail(
+            "n4_ce137_fetch_asks_for_one_index",
+            indices.len() <= 1,
+            Severity::Hard,
+            {
+                let indices = indices.clone();
+                move || {
+                    format!(
+                        "validator {nut} asked for shard indices {indices:?} of one bundle; an                          assurer holds one shard and owes one request"
+                    )
+                }
+            },
+        ));
+
+        // A guarantor, not just a peer. The shard exists at every
+        // validator, but `:530-531` names the guarantors as who to ask, and
+        // a node that asked at random would pass a row that only counted
+        // requests.
+        let strangers: Vec<(u16, [u8; 32])> = asked
+            .iter()
+            .filter(|a| {
+                roots
+                    .iter()
+                    .find(|r| r.erasure_root == a.erasure_root)
+                    .is_some_and(|r| !r.cohort.contains(&a.peer))
+            })
+            .map(|a| (a.peer, a.erasure_root))
+            .collect();
+        results.push(log::check_detail(
+            "n4_ce137_fetch_asks_a_guarantor",
+            strangers.is_empty(),
+            Severity::Hard,
+            {
+                let strangers = strangers.clone();
+                move || {
+                    let named: Vec<String> = strangers
+                        .iter()
+                        .map(|(peer, root)| format!("validator {peer} for root {}", short(root)))
+                        .collect();
+                    format!(
+                        "the NUT asked {}, and none of them guaranteed the root it named",
+                        named.join(", ")
+                    )
+                }
+            },
+        ));
+
+        // A root the harness holds. A request naming something else is not
+        // a defect on its own -- the node fetches shards of its own
+        // packages too, and those roots are nothing to do with this row --
+        // so this is a count, reported rather than graded.
+        let known = asked
+            .iter()
+            .filter(|a| roots.iter().any(|r| r.erasure_root == a.erasure_root))
+            .count();
+        let total = asked.len();
+        results.push(log::check_detail(
+            "n4_ce137_fetch_names_a_root_the_harness_distributed",
+            known > 0,
+            Severity::Hard,
+            move || {
+                format!(
+                    "none of the NUT's {total} CE 137 request(s) named a root the harness                      guaranteed, so this run cannot say whether it fetches what it is told about"
+                )
+            },
+        ));
+
+        // Tries another guarantor. `simple.md:530-543` has an assurer that
+        // was answered badly turn to a different guarantor rather than
+        // assure on a shard it could not verify, and the harness poses
+        // exactly that: every guarantor of the distributed report but the
+        // last answers with a wrong shard or a justification that will not
+        // walk (`spoil_the_cohort`).
+        //
+        // Soft, as DESIGN §11 marks it. `:590` offers CE 138 recovery as
+        // an alternative route, so a node that gives up on CE 137 and
+        // recovers the bundle instead has done something defensible, and a
+        // hard row here would fail it for choosing the other path.
+        //
+        // Reported rather than graded where nothing was spoiled: the node
+        // may have asked the one honest guarantor first, which is not a
+        // node that failed to retry.
+        let lied_to: Vec<&&ShardAsked> = asked.iter().filter(|a| a.fault.is_some()).collect();
+        if let Some(first_lie) = lied_to.iter().min_by_key(|a| a.at_wall_ms) {
+            let (lying_peer, root, lied_at) =
+                (first_lie.peer, first_lie.erasure_root, first_lie.at_wall_ms);
+            let retried = asked
+                .iter()
+                .any(|a| a.erasure_root == root && a.peer != lying_peer && a.at_wall_ms > lied_at);
+            results.push(log::check_detail(
+                "n4_ce137_fetch_tries_another_guarantor",
+                retried,
+                Severity::Soft,
+                move || {
+                    format!(
+                        "validator {lying_peer} answered the NUT's request for root {} with a                          shard it could not verify, and the NUT asked no other guarantor for it",
+                        short(&root)
+                    )
+                },
+            ));
+        }
+
+        // After it was told. A fetch for a root the node had not been sent
+        // a report for means it learned the root somewhere else, which is a
+        // different finding from fetching at the wrong moment.
+        let early: Vec<[u8; 32]> = asked
+            .iter()
+            .filter(|a| {
+                roots
+                    .iter()
+                    .find(|r| r.erasure_root == a.erasure_root)
+                    .is_some_and(|r| a.at_wall_ms < r.distributed_at_wall_ms)
+            })
+            .map(|a| a.erasure_root)
+            .collect();
+        results.push(log::check_detail(
+            "n4_ce137_fetch_follows_the_report",
+            early.is_empty(),
+            Severity::Hard,
+            move || {
+                let named: Vec<String> = early.iter().map(short).collect();
+                format!(
+                    "the NUT asked for root(s) {} before the harness distributed the report                      naming them",
+                    named.join(", ")
+                )
+            },
+        ));
         results
     })
 }
@@ -997,6 +1342,7 @@ pub const ASSURANCE_LEAD_MS: i64 = 2_000;
 pub fn all(ctx: &N4Ctx) -> Vec<Check> {
     vec![
         n4_ce137_serve(ctx),
+        n4_ce137_fetch(ctx),
         n4_ce138_serve(ctx),
         n4_ce139_140_serve(ctx),
         n4_ce148_serve(ctx),
@@ -1049,6 +1395,229 @@ mod tests {
             justification_detail: None,
             refused: false,
         }
+    }
+
+    /// A fetch the harness holds the root for: a guarantor, the node's own
+    /// index, after the report went out.
+    fn asked(peer: u16, index: u16, at_wall_ms: u64) -> ShardAsked {
+        ShardAsked {
+            peer,
+            at_wall_ms,
+            protocol: 137,
+            erasure_root: [0x11; 32],
+            shard_index: index,
+            served: true,
+            fault: None,
+        }
+    }
+
+    fn harness_root(cohort: Vec<u16>) -> HarnessRoot {
+        HarnessRoot {
+            erasure_root: [0x11; 32],
+            cohort,
+            core: 1,
+            distributed_at_wall_ms: 1_000,
+        }
+    }
+
+    fn fetch_ctx(asked: Vec<ShardAsked>, cohort: Vec<u16>) -> N4Ctx {
+        N4Ctx {
+            nut_index: 2,
+            shards_asked: asked,
+            harness_roots: vec![harness_root(cohort)],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_conforming_ce137_fetch_passes_every_row() {
+        let ctx = fetch_ctx(vec![asked(4, 2, 2_000)], vec![3, 4, 5]);
+        let out = results(n4_ce137_fetch(&ctx));
+        assert!(
+            out.iter().all(|(_, o)| *o == Outcome::Pass),
+            "all rows pass: {out:?}"
+        );
+        assert!(
+            out.iter()
+                .any(|(n, _)| n == "n4_ce137_fetch_asks_for_one_index"),
+            "and the index row is among them: {out:?}"
+        );
+    }
+
+    /// The index a validator holds is rotated by core, so the lane cannot
+    /// say which one is right without a rule it would have to invent. What
+    /// it can say is that an assurer holds *one* shard: a node asking two
+    /// guarantors for two different indices is reconstructing, not
+    /// assuring, whatever the right index turns out to be.
+    ///
+    /// The node under test here is validator 5 and asks for index 2, which
+    /// is correct on core 1 -- `(1 * 3 + 5) mod 6`. A row that compared the
+    /// index to the validator index would have failed a conforming node,
+    /// and did until this was caught against a live polkajam
+    /// (`findings.md` §64).
+    #[test]
+    fn asking_two_guarantors_for_two_indices_fails() {
+        let ctx = fetch_ctx(vec![asked(4, 2, 2_000), asked(3, 4, 2_100)], vec![3, 4, 5]);
+        let out = results(n4_ce137_fetch(&ctx));
+        assert_eq!(
+            out.iter()
+                .find(|(n, _)| n == "n4_ce137_fetch_asks_for_one_index")
+                .map(|(_, o)| *o),
+            Some(Outcome::Fail(Severity::Hard)),
+            "{out:?}"
+        );
+    }
+
+    /// Asking the same index of two guarantors is what `:530-531` describes
+    /// a node doing when the first one answers badly, so it must pass.
+    #[test]
+    fn asking_two_guarantors_for_the_same_index_passes() {
+        let ctx = fetch_ctx(vec![asked(4, 2, 2_000), asked(3, 2, 2_100)], vec![3, 4, 5]);
+        let out = results(n4_ce137_fetch(&ctx));
+        assert_eq!(
+            out.iter()
+                .find(|(n, _)| n == "n4_ce137_fetch_asks_for_one_index")
+                .map(|(_, o)| *o),
+            Some(Outcome::Pass),
+            "{out:?}"
+        );
+    }
+
+    /// The shard exists at every validator, so a row that only counted
+    /// requests would pass a node that asked at random. `:530-531` names
+    /// the guarantors as who to ask.
+    #[test]
+    fn asking_a_validator_that_guaranteed_nothing_fails() {
+        let ctx = fetch_ctx(vec![asked(9, 2, 2_000)], vec![3, 4, 5]);
+        let out = results(n4_ce137_fetch(&ctx));
+        assert_eq!(
+            out.iter()
+                .find(|(n, _)| n == "n4_ce137_fetch_asks_a_guarantor")
+                .map(|(_, o)| *o),
+            Some(Outcome::Fail(Severity::Hard)),
+            "{out:?}"
+        );
+    }
+
+    /// A fetch for a root the node had not been sent a report for means it
+    /// learned the root somewhere else -- a different finding from fetching
+    /// at the wrong moment, which is why it is its own row.
+    #[test]
+    fn asking_before_the_report_went_out_fails() {
+        let ctx = fetch_ctx(vec![asked(4, 2, 500)], vec![3, 4, 5]);
+        let out = results(n4_ce137_fetch(&ctx));
+        assert_eq!(
+            out.iter()
+                .find(|(n, _)| n == "n4_ce137_fetch_follows_the_report")
+                .map(|(_, o)| *o),
+            Some(Outcome::Fail(Severity::Hard)),
+            "{out:?}"
+        );
+    }
+
+    /// A request for a root the harness never guaranteed is not a defect:
+    /// the node fetches shards of its own packages too, and those roots are
+    /// nothing to do with this row. But a run where *every* request was of
+    /// that kind cannot say whether the node fetches what it is told about.
+    #[test]
+    fn a_run_whose_every_fetch_named_a_foreign_root_says_so() {
+        let ctx = N4Ctx {
+            nut_index: 2,
+            shards_asked: vec![ShardAsked {
+                erasure_root: [0x99; 32],
+                ..asked(4, 2, 2_000)
+            }],
+            harness_roots: vec![harness_root(vec![3, 4, 5])],
+            ..Default::default()
+        };
+        let out = results(n4_ce137_fetch(&ctx));
+        assert_eq!(
+            out.iter()
+                .find(|(n, _)| n == "n4_ce137_fetch_names_a_root_the_harness_distributed")
+                .map(|(_, o)| *o),
+            Some(Outcome::Fail(Severity::Hard)),
+            "{out:?}"
+        );
+        // The guarantor and timing rows have nothing to say about a root
+        // the harness does not hold, so they must not fail on one.
+        for row in [
+            "n4_ce137_fetch_asks_a_guarantor",
+            "n4_ce137_fetch_follows_the_report",
+        ] {
+            assert_eq!(
+                out.iter().find(|(n, _)| n == row).map(|(_, o)| *o),
+                Some(Outcome::Pass),
+                "{row} must not fail on a root it cannot judge: {out:?}"
+            );
+        }
+    }
+
+    fn lied_to(peer: u16, at_wall_ms: u64) -> ShardAsked {
+        ShardAsked {
+            fault: Some(ShardServeFault::WrongBytes),
+            ..asked(peer, 2, at_wall_ms)
+        }
+    }
+
+    /// A node answered with a shard it cannot verify turns to another
+    /// guarantor rather than assuring on it (`simple.md:530-543`).
+    #[test]
+    fn turning_to_another_guarantor_after_a_bad_reply_passes() {
+        let ctx = fetch_ctx(vec![lied_to(3, 2_000), asked(4, 2, 2_100)], vec![3, 4, 5]);
+        let out = results(n4_ce137_fetch(&ctx));
+        assert_eq!(
+            out.iter()
+                .find(|(n, _)| n == "n4_ce137_fetch_tries_another_guarantor")
+                .map(|(_, o)| *o),
+            Some(Outcome::Pass),
+            "{out:?}"
+        );
+    }
+
+    /// Asking the *same* guarantor again is not turning to another one: it
+    /// is asking the validator that just lied to tell the truth.
+    #[test]
+    fn re_asking_the_liar_is_not_trying_another_guarantor() {
+        let ctx = fetch_ctx(vec![lied_to(3, 2_000), lied_to(3, 2_100)], vec![3, 4, 5]);
+        let out = results(n4_ce137_fetch(&ctx));
+        assert_eq!(
+            out.iter()
+                .find(|(n, _)| n == "n4_ce137_fetch_tries_another_guarantor")
+                .map(|(_, o)| *o),
+            Some(Outcome::Fail(Severity::Soft)),
+            "{out:?}"
+        );
+    }
+
+    /// A run where nothing was spoiled says nothing about retrying. The
+    /// node may have asked the one honest guarantor first, which is not a
+    /// node that failed to retry.
+    #[test]
+    fn a_run_with_no_bad_reply_does_not_grade_the_retry() {
+        let ctx = fetch_ctx(vec![asked(4, 2, 2_000)], vec![3, 4, 5]);
+        let out = results(n4_ce137_fetch(&ctx));
+        assert!(
+            !out.iter()
+                .any(|(n, _)| n == "n4_ce137_fetch_tries_another_guarantor"),
+            "the row is absent, not passed: {out:?}"
+        );
+    }
+
+    /// CE 138 is an auditor's recovery path, not an assurer's duty. A node
+    /// that never assured but made one audit fetch must not pass the fetch
+    /// row on it.
+    #[test]
+    fn a_ce138_fetch_does_not_satisfy_the_ce137_row() {
+        let ctx = fetch_ctx(
+            vec![ShardAsked {
+                protocol: 138,
+                ..asked(4, 2, 2_000)
+            }],
+            vec![3, 4, 5],
+        );
+        let out = results(n4_ce137_fetch(&ctx));
+        assert_eq!(out.len(), 1, "one control row: {out:?}");
+        assert!(out[0].0.ends_with("not_exercised"), "{out:?}");
     }
 
     #[test]

@@ -26,19 +26,22 @@ use jamnp_s::{
         },
         ce141_145::Assurance,
     },
-    framing::{frame, CE137, CE138, CE139, CE140, CE141, CE147, CE148},
+    framing::{frame, frame_message, CE137, CE138, CE139, CE140, CE141, CE147, CE148},
     trace::{wall_ts, Direction as TraceDir, Trace},
     transport::Conn,
 };
 use m2_scenario::dsl::{ObsKind, ObsLog};
 use m2_scenario::scenarios::n4::{
-    AssuranceFaultKind, AssuranceOffered, AssuranceSeen, SegmentShardsServed, SegmentsServed,
+    AssuranceFaultKind, AssuranceOffered, AssuranceSeen, HarnessRoot, SegmentServeFault,
+    SegmentShardsAsked, SegmentShardsServed, SegmentsServed, ShardAsked, ShardServeFault,
     ShardServed,
 };
 use m2_scenario::scenarios::n5::BundleRequested;
 use m2_scenario::scenarios::obs::{
-    NUT_SENT_BAD_ASSURANCE, SENT_ASSURANCE, SERVED_BUNDLE, SERVED_BUNDLE_SHARD, SERVED_SEGMENTS,
-    SERVED_SEGMENT_SHARDS,
+    EMU_REFUSED_SEGMENT_SHARDS, EMU_REFUSED_SHARD, EMU_SERVED_SEGMENT_SHARDS, EMU_SERVED_SHARD,
+    NUT_SENT_BAD_ASSURANCE, NUT_SENT_BAD_SEGMENT_SHARD_REQUEST, NUT_SENT_BAD_SHARD_REQUEST,
+    NUT_SENT_SEGMENT_SHARD_REQUEST, NUT_SENT_SHARD_REQUEST, SENT_ASSURANCE, SERVED_BUNDLE,
+    SERVED_BUNDLE_SHARD, SERVED_SEGMENTS, SERVED_SEGMENT_SHARDS,
 };
 
 use crate::emu::{lock, record, trace_record, StreamReader};
@@ -995,6 +998,531 @@ pub fn assurances_for_lane(
         .collect()
 }
 
+// ---------------------------------------------------------------------------
+// Serving shards: the other direction.
+//
+// Everything above asks the NUT for shards and records what came back. What
+// follows answers the NUT when *it* asks, which until 2026-12-12 nothing in
+// this emulator did: `handle_stream` had no arm for CE 137, 138, 139 or 140,
+// so a node doing exactly what `simple.md:523-556` asks of an assurer had its
+// stream reset and the run recorded a node that never asked. The same defect
+// CE 145 and CE 147 each had, and the same fix (`findings.md` §51, §55).
+//
+// The shards are the engine's, through `make_available`. A harness that coded
+// its own would be serving a node a second implementation of Reed-Solomon and
+// then grading it for disagreeing.
+// ---------------------------------------------------------------------------
+
+/// Shards the harness holds under one erasure root, ready to serve.
+///
+/// Built from a bundle the *reference* guaranteed, not one the NUT did: the
+/// root has to be one the node will ask about, and the only roots the
+/// harness can produce shards for are its own. The distributed report's
+/// package exports nothing, so `make_available` over an empty segment set
+/// reproduces the root that report declares -- the same property N5's CE 147
+/// bundle row rests on (`findings.md` §50).
+#[derive(Clone, Debug)]
+pub struct ServableShards {
+    pub erasure_root: [u8; 32],
+    pub shards: m2_reference::availability::AvailableShards,
+    /// How many segments were coded, which is what fixes the slice
+    /// boundaries inside each row.
+    ///
+    /// Zero where the package exported nothing, and then CE 139/140 have
+    /// nothing to serve under this root -- correctly, since there are no
+    /// slices to ask for.
+    pub segment_count: usize,
+}
+
+/// Answer a CE 137 or CE 138 request from the NUT (`simple.md:523-583`).
+///
+/// CE 137 owes three messages -- bundle shard, segment shards, justification
+/// -- and CE 138 owes two, the segment shards left out and the justification
+/// carrying the segment-shard root instead (`:566-568`). Nothing in the
+/// reply says how long any of it is, so the lengths the stream already
+/// carries are the whole framing.
+///
+/// `fault` spoils the reply, and is chosen by the caller per peer so that a
+/// node asking the same validator twice gets the same answer twice. A fault
+/// that moved between retries would make "it tried another guarantor" and
+/// "it tried again and got lucky" indistinguishable.
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_inbound_shard_request(
+    kind: u8,
+    content: &[u8],
+    send: &mut jamnp_s::transport::SendHalf,
+    peer: u16,
+    at_wall_ms: u64,
+    obs: &Mutex<ObsLog>,
+    asked: &Mutex<Vec<ShardAsked>>,
+    servable: &Mutex<Vec<ServableShards>>,
+    fault: Option<ShardServeFault>,
+    trace: &Mutex<Trace>,
+) {
+    let protocol = if kind == CE137 { 137 } else { 138 };
+    let mut input = content;
+    let Ok(request) = ShardRequest::decode(&mut input) else {
+        record(obs, peer, ObsKind::Other(NUT_SENT_BAD_SHARD_REQUEST));
+        return;
+    };
+    if !input.is_empty() {
+        record(obs, peer, ObsKind::Other(NUT_SENT_BAD_SHARD_REQUEST));
+        return;
+    }
+    record(obs, peer, ObsKind::Other(NUT_SENT_SHARD_REQUEST));
+
+    // Out of the lock before the first await. A guard held across one makes
+    // the whole task unsendable, and a shard is a few kilobytes.
+    let reply = shard_reply(servable, &request, kind, fault);
+    lock(asked).push(ShardAsked {
+        peer,
+        at_wall_ms,
+        protocol,
+        erasure_root: request.erasure_root,
+        shard_index: request.shard_index,
+        served: reply.is_some(),
+        fault: reply.as_ref().and(fault),
+    });
+    let Some(messages) = reply else {
+        // A reset, not a clean close: that is how a node with no such root
+        // says so, and a clean empty reply would say it had one and served
+        // nothing.
+        record(obs, peer, ObsKind::Other(EMU_REFUSED_SHARD));
+        send.reset(NO_SUCH_SHARD);
+        return;
+    };
+    record(obs, peer, ObsKind::Other(EMU_SERVED_SHARD));
+    eprintln!(
+        "[availability] validator {peer} served the NUT shard {} of root {} over CE {protocol}{}",
+        request.shard_index,
+        hex8(&request.erasure_root),
+        match fault {
+            Some(ShardServeFault::WrongBytes) => ", with another validator's shard",
+            Some(ShardServeFault::BadJustification) => ", with a justification that will not walk",
+            None => "",
+        }
+    );
+    for message in &messages {
+        // Traced per message, because the shape of the reply *is* the
+        // protocol: nothing in a CE 137 reply says how long any of it is,
+        // and a reader working out why a node refused one needs the
+        // boundaries the stream carried, not the bytes run together. The
+        // run that caught §64 was read out of exactly this.
+        trace_record(peer, kind, send.id(), message, trace, TraceDir::Rx);
+        if send.write_all(&frame_message(message)).await.is_err() {
+            return;
+        }
+    }
+    send.finish();
+}
+
+/// The messages a CE 137/138 reply owes, or `None` where the harness holds
+/// nothing under that root and index.
+///
+/// Split out so the lock is taken and dropped in one place, and so the reply
+/// shape is testable without a socket.
+fn shard_reply(
+    servable: &Mutex<Vec<ServableShards>>,
+    request: &ShardRequest,
+    kind: u8,
+    fault: Option<ShardServeFault>,
+) -> Option<Vec<Vec<u8>>> {
+    let held = lock(servable);
+    let held = held
+        .iter()
+        .find(|s| s.erasure_root == request.erasure_root)?;
+    let index = request.shard_index as usize;
+    let bundle_shards = &held.shards.bundle_shards;
+    if index >= bundle_shards.len() {
+        return None;
+    }
+    let bundle_shard = match fault {
+        // The next validator's shard: a genuine shard of the same length
+        // under the same root, so only the justification can tell them
+        // apart. A random blob would be caught by a node that checks
+        // nothing but the length.
+        Some(ShardServeFault::WrongBytes) => {
+            bundle_shards[(index + 1) % bundle_shards.len()].clone()
+        }
+        _ => bundle_shards[index].clone(),
+    };
+    let mut justification = if kind == CE137 {
+        held.shards.shard_justifications.get(index)?.clone()
+    } else {
+        held.shards.audit_justifications.get(index)?.clone()
+    };
+    if fault == Some(ShardServeFault::BadJustification) && justification.len() > 1 {
+        // A byte inside the first element's hash, not its discriminator, so
+        // the message still parses as a run of elements and the *proof* is
+        // what fails. Corrupting the discriminator would be a codec fault,
+        // which is a different row.
+        justification[1] ^= 0xff;
+    }
+    let mut messages = vec![bundle_shard];
+    if kind == CE137 {
+        // `[Segment Shard]` with the same index: this validator's slice of
+        // every exported segment, concatenated. Empty where the package
+        // exported nothing, which is a message of no bytes and not a
+        // message left out -- CE 137 owes three either way.
+        messages.push(
+            held.shards
+                .segment_shards
+                .get(index)
+                .cloned()
+                .unwrap_or_default(),
+        );
+    }
+    messages.push(justification);
+    Some(messages)
+}
+
+/// Answer a CE 139 or CE 140 request from the NUT (`simple.md:600-651`).
+///
+/// One message of slices either way, and CE 140 adds a justification per
+/// index asked for. The two are a sequence rather than a choice: `:628-633`
+/// has a node try 139 and fall back to 140 when what came back does not hold
+/// together, which is the fault [`SegmentServeFault::CorruptSlice`] poses.
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_inbound_segment_shard_request(
+    kind: u8,
+    content: &[u8],
+    send: &mut jamnp_s::transport::SendHalf,
+    peer: u16,
+    at_wall_ms: u64,
+    obs: &Mutex<ObsLog>,
+    asked: &Mutex<Vec<SegmentShardsAsked>>,
+    servable: &Mutex<Vec<ServableShards>>,
+    fault: Option<SegmentServeFault>,
+    trace: &Mutex<Trace>,
+) {
+    let protocol = if kind == CE139 { 139 } else { 140 };
+    let mut input = content;
+    let Ok(request) = SegmentShardRequest::decode(&mut input) else {
+        record(
+            obs,
+            peer,
+            ObsKind::Other(NUT_SENT_BAD_SEGMENT_SHARD_REQUEST),
+        );
+        return;
+    };
+    if !input.is_empty() {
+        record(
+            obs,
+            peer,
+            ObsKind::Other(NUT_SENT_BAD_SEGMENT_SHARD_REQUEST),
+        );
+        return;
+    }
+    record(obs, peer, ObsKind::Other(NUT_SENT_SEGMENT_SHARD_REQUEST));
+
+    // Over the limit is a refusal, not a short reply: `:645-647` caps a
+    // request at `MAX_SEGMENT_SHARDS_PER_REQUEST` indices, and serving a
+    // prefix of an oversized ask would answer a question nobody is allowed
+    // to put.
+    let reply = request
+        .validate_shard_count()
+        .then(|| segment_shard_reply(servable, &request, kind, fault))
+        .flatten();
+    lock(asked).push(SegmentShardsAsked {
+        peer,
+        at_wall_ms,
+        protocol,
+        erasure_root: request.erasure_root,
+        shard_index: request.shard_index,
+        segment_indices: request.segment_indices.clone(),
+        served: reply.is_some(),
+        fault: reply.as_ref().and(fault),
+    });
+    let Some(messages) = reply else {
+        record(obs, peer, ObsKind::Other(EMU_REFUSED_SEGMENT_SHARDS));
+        send.reset(NO_SUCH_SHARD);
+        return;
+    };
+    record(obs, peer, ObsKind::Other(EMU_SERVED_SEGMENT_SHARDS));
+    eprintln!(
+        "[availability] validator {peer} served the NUT segment shard(s) {:?} of root {} over \
+         CE {protocol}{}",
+        request.segment_indices,
+        hex8(&request.erasure_root),
+        match fault {
+            Some(SegmentServeFault::CorruptSlice) => ", with one slice that is not its coding",
+            None => "",
+        }
+    );
+    for message in &messages {
+        trace_record(peer, kind, send.id(), message, trace, TraceDir::Rx);
+        if send.write_all(&frame_message(message)).await.is_err() {
+            return;
+        }
+    }
+    send.finish();
+}
+
+/// The messages a CE 139/140 reply owes, or `None` where the harness holds
+/// no such row or was asked for a slice outside it.
+fn segment_shard_reply(
+    servable: &Mutex<Vec<ServableShards>>,
+    request: &SegmentShardRequest,
+    kind: u8,
+    fault: Option<SegmentServeFault>,
+) -> Option<Vec<Vec<u8>>> {
+    let held = lock(servable);
+    let held = held
+        .iter()
+        .find(|s| s.erasure_root == request.erasure_root)?;
+    let index = request.shard_index as usize;
+    let row = held.shards.segment_shards.get(index)?;
+    // A row is every segment's slice concatenated, and nothing in it marks
+    // the boundaries: the count that was coded is what cuts it. A package
+    // that exported nothing has no slices, and asking for one is asking for
+    // bytes that do not exist.
+    if held.segment_count == 0 {
+        return None;
+    }
+    let slice_len = row.len() / held.segment_count;
+    if slice_len == 0 {
+        return None;
+    }
+    let mut slices = Vec::with_capacity(slice_len * request.segment_indices.len());
+    for segment in &request.segment_indices {
+        let at = *segment as usize * slice_len;
+        slices.extend_from_slice(row.get(at..at + slice_len)?);
+    }
+    if fault == Some(SegmentServeFault::CorruptSlice) && !slices.is_empty() {
+        // One byte of the first slice, leaving the reply the right length
+        // and a whole number of slices. A short or ragged reply is a
+        // disagreement about the shape; this is a slice that is the right
+        // shape and not its coding, which is the only thing three shards
+        // reconstructing can disagree about.
+        slices[0] ^= 0xff;
+    }
+    let mut messages = vec![slices];
+    if kind == CE140 {
+        // One justification per index asked for, in the order asked. The
+        // reply carries no indices of its own, so position is the only thing
+        // tying a proof to its segment.
+        for segment in &request.segment_indices {
+            messages.push(
+                held.shards
+                    .segment_justifications
+                    .get(index)?
+                    .get(*segment as usize)?
+                    .clone(),
+            );
+        }
+    }
+    Some(messages)
+}
+
+/// The code an availability request naming a root the harness does not hold
+/// is reset with.
+///
+/// Distinct from the emulator's refusal code for a stream kind it does not
+/// serve: this one says "that root, not that protocol", and a node reading
+/// the two as one would learn nothing from either.
+const NO_SUCH_SHARD: u32 = 2;
+
+/// First four bytes of a hash, for a message a reader has to scan.
+fn hex8(bytes: &[u8; 32]) -> String {
+    bytes.iter().take(4).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Hold the shards of a report the harness distributed, so the NUT can fetch
+/// them over CE 137/138.
+///
+/// An assurer cannot assure a core until it holds its own shard of the
+/// bundle, and the only place it can get one for a report the *reference*
+/// guaranteed is a reference validator. Without this the node asks, the
+/// harness holds nothing, and the fetch is refused -- which grades as a
+/// node that never asked.
+///
+/// **The root is checked, not assumed.** `make_available` reproduces the
+/// root the report declares only because the distributed package exports
+/// nothing, which makes the erasure root the bundle's shards alone
+/// (`findings.md` §50). That is a property of today's `distributed_item`,
+/// not a law: an item that grew an export would quietly start serving
+/// shards under a root no report names, and every fetch would be refused
+/// for a reason nothing in the run said out loud. So the roots are compared
+/// and a mismatch holds nothing and says why.
+pub fn hold_report_shards(
+    ref_chain: &m2_reference::chain::RefChain,
+    servable: &Mutex<Vec<ServableShards>>,
+    roots: &Mutex<Vec<HarnessRoot>>,
+    faults: &Mutex<ServeFaults>,
+    plan: &m2_reference::reports::ScheduledReport,
+) {
+    if lock(servable)
+        .iter()
+        .any(|s| s.erasure_root == plan.erasure_root)
+    {
+        return;
+    }
+    // The count the package was really coded into, read off the report the
+    // harness composed rather than taken from the validator count. The two
+    // agree today; a run that assumed so would be coding against its own
+    // arithmetic, which is the mistake `proxy_index` already made here once.
+    let mut input: &[u8] = &plan.report_wire;
+    let Ok(report) = <jam_std_common::WorkReport as Decode>::decode(&mut input) else {
+        eprintln!(
+            "[availability] the distributed report would not decode, so the harness holds no              shards of it: the NUT's CE 137 fetches will be refused"
+        );
+        return;
+    };
+    let shard_count = report.package_spec.erasure_shards;
+    let shards = match m2_reference::availability::make_available(
+        ref_chain.oracle(),
+        plan.bundle.clone(),
+        Vec::new(),
+        shard_count,
+    ) {
+        Ok(shards) => shards,
+        Err(e) => {
+            eprintln!(
+                "[availability] the harness could not code the report it distributed, so it                  holds no shards of it: {e}"
+            );
+            return;
+        }
+    };
+    if shards.erasure_root != plan.erasure_root {
+        eprintln!(
+            "[availability] the harness coded the distributed bundle to root {} but the report              declares {}, so it holds nothing: serving shards under a root no report names would              fail every fetch for a reason the run never stated. The distributed package must              export nothing for these to agree (`findings.md` §50)",
+            hex8(&shards.erasure_root),
+            hex8(&plan.erasure_root),
+        );
+        return;
+    }
+    eprintln!(
+        "[availability] the harness holds {} shard(s) of root {}: the NUT can fetch its own and          assure core {}",
+        shards.bundle_shards.len(),
+        hex8(&plan.erasure_root),
+        plan.core,
+    );
+    lock(servable).push(ServableShards {
+        erasure_root: plan.erasure_root,
+        shards,
+        // The distributed package exports nothing, so there are no slices
+        // to serve and CE 139/140 refuse under this root. Correctly: a
+        // package with no exports has no segment shards.
+        segment_count: 0,
+    });
+    // Recorded here because this is where the facts are: the cohort, the
+    // core and the moment the report went out all come off the plan that
+    // was just sent. A lane that reconstructed them from the node's traffic
+    // would be grading the node against an inference drawn from the node.
+    lock(roots).push(HarnessRoot {
+        erasure_root: plan.erasure_root,
+        cohort: plan.cohort.clone(),
+        core: plan.core,
+        distributed_at_wall_ms: wall_ts(),
+    });
+    *lock(faults) = spoil_the_cohort(&plan.cohort);
+}
+
+/// Which of a report's guarantors answer a shard request badly.
+///
+/// DESIGN §11 pairs the CE 137 fetch row with two faults -- a wrong shard
+/// and a justification that will not walk -- and what they grade is
+/// `simple.md:530-543`'s *"tries another guarantor"*. Posing them is what
+/// makes the row's index check mean anything: a run distributes one report,
+/// a node that is answered honestly asks once, and one index is trivially
+/// one index.
+///
+/// **The last guarantor is always honest.** The point is to make the node
+/// work for its shard, not to make availability impossible: with every
+/// guarantor lying the node cannot verify a shard from anyone, does not
+/// assure the core, and the row would be grading a run the harness broke
+/// rather than a node that gave up. One honest guarantor leaves a node that
+/// behaves correctly able to finish, and leaves a node that asks once and
+/// stops visibly short.
+///
+/// A cohort of one is left alone for the same reason: spoiling it would
+/// leave nowhere to turn.
+fn spoil_the_cohort(cohort: &[u16]) -> ServeFaults {
+    ServeFaults {
+        shard: Vec::new(),
+        // CE 139/140 are untouched. The distributed package exports
+        // nothing, so there are no slices to serve under this root and no
+        // reply to spoil.
+        segment: Vec::new(),
+        // A cohort of one is left alone: spoiling it would leave the node
+        // nowhere to turn, and the row would be grading the harness's own
+        // sabotage rather than a node that gave up.
+        spoil_the_first_asker: cohort.len() > 1,
+    }
+}
+
+/// Which emulated validators spoil the shards they serve.
+///
+/// Empty serves every request honestly, and that is the default: a run
+/// spoils a reply only where a lane row grades what the node does about it.
+/// A serve path that started posing faults before the rows existed would
+/// cost the node its availability -- an assurer that cannot verify its shard
+/// does not assure the core -- and the inclusion rows that already pass
+/// would start failing with nothing to show for it.
+///
+/// By validator rather than by request, so a node asking the same guarantor
+/// twice gets the same answer twice. A fault that moved between retries
+/// would make "it tried another guarantor" and "it tried again and got
+/// lucky" indistinguishable, which is the one thing the CE 137 fetch row is
+/// for.
+#[derive(Clone, Debug, Default)]
+pub struct ServeFaults {
+    /// How each named validator spoils a CE 137/138 reply.
+    pub shard: Vec<(u16, ShardServeFault)>,
+    /// How each named validator spoils a CE 139/140 reply.
+    pub segment: Vec<(u16, SegmentServeFault)>,
+    /// Spoil whichever guarantor the node asks **first**, and only that
+    /// one, for the rest of the run.
+    ///
+    /// Naming the liars up front and letting the node choose made the row a
+    /// coin flip: a cohort of three with two liars leaves the node asking an
+    /// honest guarantor first about one run in three, and in `n4-fault-2` it
+    /// did exactly that -- the fault never fired and the retry row reported
+    /// itself absent. Which is honest, and useless.
+    ///
+    /// Resolving the liar from who asks first poses the fault every run
+    /// while keeping the property the row depends on: once chosen, that
+    /// validator lies for the rest of the run, so a node that re-asks *it*
+    /// is told the same thing again and cannot be confused with a node that
+    /// turned to someone else. Every other guarantor stays honest, so a node
+    /// that does turn can still finish.
+    pub spoil_the_first_asker: bool,
+}
+
+/// How `peer` spoils a CE 137/138 reply, if it does.
+///
+/// Takes the lock to *write* under [`ServeFaults::spoil_the_first_asker`]:
+/// the first guarantor to ask becomes the liar and is recorded, so every
+/// later request -- from it or from anyone else -- reads the same answer.
+pub fn shard_fault_for(faults: &Mutex<ServeFaults>, peer: u16) -> Option<ShardServeFault> {
+    let mut faults = lock(faults);
+    if let Some((_, kind)) = faults.shard.iter().find(|(v, _)| *v == peer) {
+        return Some(*kind);
+    }
+    if !faults.spoil_the_first_asker || !faults.shard.is_empty() {
+        return None;
+    }
+    // Both faults get posed across a rotation, and which one this validator
+    // poses is fixed by its index rather than chosen at random: a run that
+    // cannot be repeated cannot be bisected.
+    let kind = if peer % 2 == 0 {
+        ShardServeFault::WrongBytes
+    } else {
+        ShardServeFault::BadJustification
+    };
+    faults.shard.push((peer, kind));
+    Some(kind)
+}
+
+/// How `peer` spoils a CE 139/140 reply, if it does.
+pub fn segment_fault_for(faults: &Mutex<ServeFaults>, peer: u16) -> Option<SegmentServeFault> {
+    lock(faults)
+        .segment
+        .iter()
+        .find(|(v, _)| *v == peer)
+        .map(|(_, f)| *f)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1012,6 +1540,349 @@ mod tests {
             .iter()
             .map(|(_, o)| o.kind.code())
             .collect()
+    }
+
+    /// Shards the harness could hold: four validators, three segments.
+    ///
+    /// The bytes are not a real coding -- nothing here walks a proof -- but
+    /// the *shapes* are the ones the serve path cuts and indexes by, which
+    /// is what these tests are about. A fixture that coded for real would
+    /// need an oracle and would still exercise the same four lines.
+    fn servable() -> Mutex<Vec<ServableShards>> {
+        let per_validator = |seed: u8| vec![seed; 8];
+        Mutex::new(vec![ServableShards {
+            erasure_root: [0xaa; 32],
+            shards: m2_reference::availability::AvailableShards {
+                erasure_root: [0xaa; 32],
+                bundle_shards: (0..4).map(per_validator).collect(),
+                // Three segments of four bytes each, so a row is twelve
+                // bytes and the slice length is four.
+                segment_shards: (0..4)
+                    .map(|v| (0..3).flat_map(|seg| vec![v * 16 + seg; 4]).collect())
+                    .collect(),
+                shard_justifications: (0..4).map(|v| vec![0x37, v, v, v]).collect(),
+                audit_justifications: (0..4).map(|v| vec![0x38, v, v, v]).collect(),
+                segment_justifications: (0..4)
+                    .map(|v| (0..3).map(|seg| vec![0x40, v, seg]).collect())
+                    .collect(),
+            },
+            segment_count: 3,
+        }])
+    }
+
+    fn shard_request(root: [u8; 32], index: u16) -> ShardRequest {
+        ShardRequest {
+            erasure_root: root,
+            shard_index: index,
+        }
+    }
+
+    fn segment_request(root: [u8; 32], index: u16, segments: Vec<u16>) -> SegmentShardRequest {
+        SegmentShardRequest {
+            erasure_root: root,
+            shard_index: index,
+            segment_indices: segments,
+        }
+    }
+
+    /// CE 137 owes three messages and CE 138 owes two
+    /// (`simple.md:552-554`, `:566-568`). Nothing in either reply says how
+    /// long it is, so a reply with the wrong number of messages is a reply
+    /// the other side cannot parse at all.
+    #[test]
+    fn ce137_owes_three_messages_and_ce138_owes_two() {
+        let held = servable();
+        let request = shard_request([0xaa; 32], 2);
+        let ce137 = shard_reply(&held, &request, CE137, None).expect("the root is held");
+        assert_eq!(
+            ce137.len(),
+            3,
+            "bundle shard, segment shards, justification"
+        );
+        assert_eq!(ce137[0], vec![2u8; 8], "validator 2's bundle shard");
+        assert_eq!(ce137[1].len(), 12, "its slice of all three segments");
+        assert_eq!(ce137[2], vec![0x37, 2, 2, 2], "CE 137's justification");
+
+        let ce138 = shard_reply(&held, &request, CE138, None).expect("the root is held");
+        assert_eq!(ce138.len(), 2, "bundle shard and justification, no slices");
+        assert_eq!(ce138[0], ce137[0], "the same shard either way");
+        assert_eq!(
+            ce138[1],
+            vec![0x38, 2, 2, 2],
+            "CE 138's justification, which carries the segment-shard root"
+        );
+    }
+
+    /// A root nobody holds and an index past the end are both refusals, and
+    /// the stream is reset rather than closed: a clean empty reply would say
+    /// the harness held the root and served nothing.
+    #[test]
+    fn a_root_or_an_index_the_harness_does_not_hold_is_refused() {
+        let held = servable();
+        assert!(
+            shard_reply(&held, &shard_request([0xbb; 32], 0), CE137, None).is_none(),
+            "a root no guarantor produced"
+        );
+        assert!(
+            shard_reply(&held, &shard_request([0xaa; 32], 4), CE137, None).is_none(),
+            "there are four validators, so index 4 is past the end"
+        );
+    }
+
+    /// The wrong-bytes fault serves another validator's shard: the same
+    /// length under the same root, so a node that checks only the length
+    /// cannot tell. Anything random would be caught without walking a
+    /// proof, which is not the hole the row is looking for.
+    #[test]
+    fn the_wrong_shard_is_another_validators_and_not_noise() {
+        let held = servable();
+        let honest = shard_reply(&held, &shard_request([0xaa; 32], 1), CE137, None)
+            .expect("the root is held");
+        let wrong = shard_reply(
+            &held,
+            &shard_request([0xaa; 32], 1),
+            CE137,
+            Some(ShardServeFault::WrongBytes),
+        )
+        .expect("the root is held");
+        assert_ne!(wrong[0], honest[0], "a different shard");
+        assert_eq!(wrong[0].len(), honest[0].len(), "of the same length");
+        assert_eq!(
+            wrong[0],
+            vec![2u8; 8],
+            "the next validator along, so the fault is reproducible"
+        );
+        assert_eq!(
+            wrong[2], honest[2],
+            "the justification is untouched: one fault per reply, or the row              cannot say which one the node caught"
+        );
+    }
+
+    /// The bad-justification fault leaves the first byte alone. That byte is
+    /// the element's discriminator, and corrupting it makes the message
+    /// unparseable -- a codec disagreement, which is a different finding
+    /// from a proof that does not walk.
+    #[test]
+    fn the_bad_justification_spares_the_discriminator() {
+        let held = servable();
+        let honest = shard_reply(&held, &shard_request([0xaa; 32], 0), CE137, None)
+            .expect("the root is held");
+        let bad = shard_reply(
+            &held,
+            &shard_request([0xaa; 32], 0),
+            CE137,
+            Some(ShardServeFault::BadJustification),
+        )
+        .expect("the root is held");
+        assert_eq!(bad[2][0], honest[2][0], "the discriminator is untouched");
+        assert_ne!(bad[2][1], honest[2][1], "a byte inside the hash is not");
+        assert_eq!(bad[2].len(), honest[2].len(), "and the length is the same");
+        assert_eq!(bad[0], honest[0], "the shard itself is honest");
+    }
+
+    /// CE 139 sends slices alone; CE 140 adds one justification per index
+    /// asked for, in the order asked (`simple.md:600-651`). The reply
+    /// carries no indices of its own, so position is the only thing tying a
+    /// proof to its segment.
+    #[test]
+    fn ce140_adds_one_justification_per_index_in_the_order_asked() {
+        let held = servable();
+        let request = segment_request([0xaa; 32], 1, vec![2, 0]);
+        let ce139 = segment_shard_reply(&held, &request, CE139, None).expect("the row is held");
+        assert_eq!(ce139.len(), 1, "slices and nothing else");
+        assert_eq!(ce139[0].len(), 8, "two slices of four bytes");
+        assert_eq!(
+            ce139[0],
+            vec![18, 18, 18, 18, 16, 16, 16, 16],
+            "segment 2's slice first, because that is the order asked"
+        );
+
+        let ce140 = segment_shard_reply(&held, &request, CE140, None).expect("the row is held");
+        assert_eq!(ce140.len(), 3, "slices, then a justification per index");
+        assert_eq!(ce140[0], ce139[0], "the same slices either way");
+        assert_eq!(ce140[1], vec![0x40, 1, 2], "segment 2's, asked for first");
+        assert_eq!(ce140[2], vec![0x40, 1, 0], "then segment 0's");
+    }
+
+    /// A request over `MAX_SEGMENT_SHARDS_PER_REQUEST` is refused rather
+    /// than answered with a prefix: `:645-647` caps the ask, and serving
+    /// part of an oversized one answers a question nobody may put.
+    #[test]
+    fn an_oversized_segment_request_is_not_answered_in_part() {
+        let request = segment_request(
+            [0xaa; 32],
+            0,
+            (0..=jamnp_s::codec::ce137_148::MAX_SEGMENT_SHARDS_PER_REQUEST as u16).collect(),
+        );
+        assert!(
+            !request.validate_shard_count(),
+            "one index past the cap is over it"
+        );
+    }
+
+    /// The corrupt-slice fault leaves the reply the right length and a whole
+    /// number of slices. A short or ragged reply is a disagreement about the
+    /// shape, which a node spots without reconstructing anything; this is a
+    /// slice of the right shape that is not its coding, which is the only
+    /// thing three shards reconstructing can disagree about
+    /// (`simple.md:628-633`).
+    #[test]
+    fn the_corrupt_slice_keeps_the_reply_the_right_shape() {
+        let held = servable();
+        let request = segment_request([0xaa; 32], 1, vec![0, 1]);
+        let honest = segment_shard_reply(&held, &request, CE139, None).expect("the row is held");
+        let corrupt = segment_shard_reply(
+            &held,
+            &request,
+            CE139,
+            Some(SegmentServeFault::CorruptSlice),
+        )
+        .expect("the row is held");
+        assert_eq!(
+            corrupt[0].len(),
+            honest[0].len(),
+            "the same length, so the node has to reconstruct to notice"
+        );
+        assert_ne!(corrupt[0], honest[0], "and different bytes");
+        assert_eq!(
+            corrupt[0][1..],
+            honest[0][1..],
+            "one byte of one slice, not a different reply"
+        );
+    }
+
+    /// A segment index outside the row is a refusal, not a short reply. The
+    /// row is every segment's slice concatenated and nothing in it marks the
+    /// boundaries, so an index past the end names bytes that are not there.
+    #[test]
+    fn a_segment_index_outside_the_row_is_refused() {
+        let held = servable();
+        assert!(
+            segment_shard_reply(&held, &segment_request([0xaa; 32], 0, vec![3]), CE139, None)
+                .is_none(),
+            "three segments were coded, so index 3 is past the end"
+        );
+        assert!(
+            segment_shard_reply(&held, &segment_request([0xaa; 32], 9, vec![0]), CE139, None)
+                .is_none(),
+            "and there is no ninth validator's row"
+        );
+    }
+
+    /// A package that exported nothing has no slices to serve, and asking
+    /// for one is asking for bytes that do not exist. The distributed
+    /// report's package is exactly that shape, so this is the ordinary case
+    /// and not an edge: a node that asks is told no rather than divided by
+    /// zero.
+    #[test]
+    fn a_root_with_no_segments_serves_no_slices() {
+        let mut held = servable();
+        held.get_mut().expect("the fixture")[0].segment_count = 0;
+        assert!(
+            segment_shard_reply(&held, &segment_request([0xaa; 32], 0, vec![0]), CE139, None)
+                .is_none(),
+            "nothing was exported, so there is no slice 0"
+        );
+    }
+
+    /// The faults are read by validator, so a node asking the same guarantor
+    /// twice gets the same answer twice -- which is what lets the row tell
+    /// "tried another guarantor" from "tried again and got lucky".
+    #[test]
+    fn a_validators_fault_does_not_move_between_requests() {
+        let faults = Mutex::new(ServeFaults {
+            shard: vec![(3, ShardServeFault::WrongBytes)],
+            segment: vec![(4, SegmentServeFault::CorruptSlice)],
+            spoil_the_first_asker: false,
+        });
+        assert_eq!(
+            shard_fault_for(&faults, 3),
+            Some(ShardServeFault::WrongBytes)
+        );
+        assert_eq!(
+            shard_fault_for(&faults, 3),
+            Some(ShardServeFault::WrongBytes)
+        );
+        assert_eq!(
+            shard_fault_for(&faults, 4),
+            None,
+            "its fault is the other kind"
+        );
+        assert_eq!(
+            segment_fault_for(&faults, 4),
+            Some(SegmentServeFault::CorruptSlice)
+        );
+        assert_eq!(segment_fault_for(&faults, 0), None);
+    }
+
+    /// Nobody is named up front. Naming the liars and letting the node
+    /// choose made the fault fire only when the node happened to ask one of
+    /// them first, which in `n4-fault-2` it did not.
+    #[test]
+    fn spoiling_a_cohort_names_nobody_and_waits_for_the_first_asker() {
+        let faults = spoil_the_cohort(&[1, 2, 3]);
+        assert!(faults.shard.is_empty(), "the liar is whoever asks first");
+        assert!(faults.spoil_the_first_asker);
+        assert!(
+            faults.segment.is_empty(),
+            "the distributed package exports nothing, so CE 139/140 have no reply to spoil"
+        );
+    }
+
+    /// A cohort of one is left alone: spoiling it would leave the node
+    /// nowhere to turn, which grades the harness and not the node.
+    #[test]
+    fn a_lone_guarantor_is_not_spoiled() {
+        for cohort in [vec![4], Vec::new()] {
+            let faults = spoil_the_cohort(&cohort);
+            assert!(!faults.spoil_the_first_asker, "cohort {cohort:?}");
+            assert_eq!(shard_fault_for(&Mutex::new(faults), 4), None);
+        }
+    }
+
+    /// The first guarantor to ask becomes the liar, and stays the liar. A
+    /// node that re-asks *it* is told the same thing again, so it cannot be
+    /// mistaken for a node that turned to someone else -- which is the one
+    /// thing the retry row has to be able to tell apart.
+    #[test]
+    fn the_first_asker_lies_and_keeps_lying() {
+        let faults = Mutex::new(spoil_the_cohort(&[1, 2, 3]));
+        let first = shard_fault_for(&faults, 1);
+        assert_eq!(first, Some(ShardServeFault::BadJustification));
+        assert_eq!(shard_fault_for(&faults, 1), first, "and again, the same");
+        assert_eq!(
+            shard_fault_for(&faults, 2),
+            None,
+            "every other guarantor stays honest, so a node that turns can finish"
+        );
+        assert_eq!(shard_fault_for(&faults, 3), None);
+    }
+
+    /// Which fault a validator poses is fixed by its index, so both are
+    /// posed across a rotation and a failing run can be bisected.
+    #[test]
+    fn the_fault_a_validator_poses_is_fixed_by_its_index() {
+        assert_eq!(
+            shard_fault_for(&Mutex::new(spoil_the_cohort(&[2, 3])), 2),
+            Some(ShardServeFault::WrongBytes)
+        );
+        assert_eq!(
+            shard_fault_for(&Mutex::new(spoil_the_cohort(&[3, 4])), 3),
+            Some(ShardServeFault::BadJustification)
+        );
+    }
+
+    /// The default serves every request honestly. A serve path that posed
+    /// faults before the fetch rows existed would cost the node its
+    /// availability and fail the inclusion rows that already pass, with
+    /// nothing to show for it.
+    #[test]
+    fn the_default_spoils_nothing() {
+        let faults = Mutex::new(ServeFaults::default());
+        for peer in 0..6 {
+            assert_eq!(shard_fault_for(&faults, peer), None);
+            assert_eq!(segment_fault_for(&faults, peer), None);
+        }
     }
 
     /// A head that stays put gives the anchor and the cores read under it.
