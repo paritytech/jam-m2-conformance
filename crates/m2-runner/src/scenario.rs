@@ -690,6 +690,11 @@ pub(crate) fn fabricated_run_ctx(
         shards_served: vec![served(137), served(138)],
         segment_shards_served: vec![segments_served(139), segments_served(140)],
         segments_served: vec![whole_segments],
+        // Nothing reads these yet: the serve path fills them and the row
+        // that grades them is the next commit.
+        shards_asked: Vec::new(),
+        segment_shards_asked: Vec::new(),
+        harness_roots: Vec::new(),
         assurances_seen: vec![n4::AssuranceSeen {
             from: FAB_NUT_INDEX,
             anchor: FAB_ANCHOR,

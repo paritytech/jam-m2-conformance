@@ -13,16 +13,19 @@
 //! re-exported the Merkle layer through `hazmat::merkle`. Nothing swept the
 //! comment; it was last touched six days later.
 //!
-//! What they need now is in this repository. `Message::AvailableShards`
-//! already carries every byte a serve needs — bundle shards, segment
-//! shards, and the CE 137, CE 138 and CE 140 justifications — and `m2-sim`
-//! already serves all four protocols out of it (`serve_bundle_shard`,
-//! `serve_segment_shards`), faults included. The gap is that `m2-emu`'s
-//! inbound dispatch has no arm for CE 137/138/139/140: it handles tickets,
-//! sharing, reports, assurances, preimages, announcements, bundles and
-//! judgments, and a shard request from the node reaches nothing. So the
-//! work is an emulator serve path mirroring the simulator's, not an oracle
-//! message and not a polkajam change.
+//! **The emulator serve path was built on 2026-12-12**, mirroring the
+//! simulator's out of `Message::AvailableShards`, which already carries
+//! every byte a serve needs — bundle shards, segment shards, and the CE
+//! 137, CE 138 and CE 140 justifications. Before it, `m2-emu`'s inbound
+//! dispatch had no arm for any of the four: it handled tickets, sharing,
+//! reports, assurances, preimages, announcements, bundles and judgments,
+//! and a shard request from the node reached nothing and was reset. The
+//! same defect CE 145 and CE 147 each had, and the third time it cost a
+//! row (`findings.md` §51, §55).
+//!
+//! No row reads the records below yet. They are filled by the serve path
+//! and graded by the next commit: a lane and the emulator that feeds it
+//! cannot land in one piece without the types existing first.
 //!
 //! **What this lane does not re-implement.** Erasure coding, justification
 //! checking and assurance signing all come from the engine, through
@@ -186,6 +189,120 @@ pub struct SegmentsServed {
     pub refused: bool,
 }
 
+/// A CE 137 or CE 138 request the NUT made *of the harness*.
+///
+/// The mirror of [`ShardServed`], and a different question. That one asks
+/// whether the node serves shards correctly; this one asks whether it
+/// fetches them at all -- which validator it asked, for which index, and
+/// what it did when the answer was wrong.
+///
+/// What came back is not recorded. The harness composed the reply, so
+/// grading the node against it would be grading the harness against itself;
+/// what the lane reads is the request and, through [`fault`], which reply
+/// the node was answering.
+///
+/// [`fault`]: ShardAsked::fault
+#[derive(Clone, Debug)]
+pub struct ShardAsked {
+    /// The harness validator the NUT opened the stream to.
+    ///
+    /// Half of the CE 137 row: `simple.md:530-543` has an assurer ask a
+    /// *guarantor*, and a node that asked a validator which guaranteed
+    /// nothing has done something different from a node that asked right.
+    pub peer: u16,
+    pub at_wall_ms: u64,
+    /// 137 or 138.
+    pub protocol: u16,
+    pub erasure_root: [u8; 32],
+    /// The shard index asked for. An assurer may ask only for its own
+    /// (`simple.md:530-531`), so this is the other half of the row.
+    pub shard_index: u16,
+    /// Whether the harness held that root and index and replied.
+    pub served: bool,
+    /// How the harness spoiled the reply, where it did.
+    ///
+    /// `None` is an honest shard. The lane needs this because the fault it
+    /// poses is invisible in the request: a node that re-asks after a bad
+    /// justification and one that re-asks for no reason look the same until
+    /// the first request's reply is known.
+    pub fault: Option<ShardServeFault>,
+}
+
+/// How the harness spoiled a CE 137/138 reply.
+///
+/// Posed per peer rather than per request, so a node that asks the same
+/// validator twice gets the same answer twice: a fault that moved between
+/// retries would make "it tried another guarantor" and "it tried again and
+/// the second reply was honest" indistinguishable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShardServeFault {
+    /// Another validator's shard: a genuine shard of the same length under
+    /// the same root, so only the justification can tell them apart.
+    WrongBytes,
+    /// A byte flipped inside the first proof element's hash, not its
+    /// discriminator, so the message still parses and the proof is what
+    /// fails.
+    BadJustification,
+}
+
+/// A root the *harness* guaranteed and holds shards of.
+///
+/// What a fetch row needs to say anything beyond "it asked": whether the
+/// validator the node picked was a guarantor, whether the index it asked
+/// for was its own, and whether it asked after it had been told the report
+/// existed. All three come off the report the reference composed, so none
+/// of them is an inference from the node's traffic.
+#[derive(Clone, Debug)]
+pub struct HarnessRoot {
+    pub erasure_root: [u8; 32],
+    /// Validators that guaranteed it, which is who an assurer may ask
+    /// (`simple.md:530-531`).
+    pub cohort: Vec<u16>,
+    /// The core the report sits on, which is what an assurance about it
+    /// claims.
+    pub core: u16,
+    /// Wall-clock time the report went on the wire.
+    ///
+    /// A fetch before this is a fetch for a report the node had not been
+    /// told about, which is a different thing from a fetch at the wrong
+    /// time: the node would have had to learn the root from somewhere else.
+    pub distributed_at_wall_ms: u64,
+}
+
+/// A CE 139 or CE 140 request the NUT made *of the harness*.
+///
+/// The mirror of [`SegmentShardsServed`]. `simple.md:628-633` makes these
+/// two a sequence rather than a choice -- 139 first, 140 when what came
+/// back does not hold together -- so the row is about the pair of requests
+/// and not about either alone.
+#[derive(Clone, Debug)]
+pub struct SegmentShardsAsked {
+    pub peer: u16,
+    pub at_wall_ms: u64,
+    /// 139 or 140.
+    pub protocol: u16,
+    pub erasure_root: [u8; 32],
+    pub shard_index: u16,
+    /// The segment indices asked for, in request order.
+    pub segment_indices: Vec<u16>,
+    /// Whether the harness held that row and replied.
+    pub served: bool,
+    /// How the harness spoiled the reply, where it did.
+    pub fault: Option<SegmentServeFault>,
+}
+
+/// How the harness spoiled a CE 139/140 reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentServeFault {
+    /// One slice replaced with bytes that are not its coding.
+    ///
+    /// The whole of the CE 139/140 fetch row: three shards reconstruct, and
+    /// a node that takes them on trust reconstructs garbage. `:628-633`
+    /// asks it to notice the inconsistency and re-ask over CE 140, where
+    /// the justification says which slice lied.
+    CorruptSlice,
+}
+
 /// A CE 141 assurance the NUT broadcast.
 #[derive(Clone, Debug)]
 pub struct AssuranceSeen {
@@ -297,6 +414,13 @@ pub struct N4Ctx {
     pub segment_shards_served: Vec<SegmentShardsServed>,
     /// CE 148 responses.
     pub segments_served: Vec<SegmentsServed>,
+    /// CE 137/138 requests the NUT made of the harness.
+    pub shards_asked: Vec<ShardAsked>,
+    /// CE 139/140 requests the NUT made of the harness.
+    pub segment_shards_asked: Vec<SegmentShardsAsked>,
+    /// Roots the harness guaranteed and served shards of, with who
+    /// guaranteed each.
+    pub harness_roots: Vec<HarnessRoot>,
     /// CE 141 assurances the NUT sent.
     pub assurances_seen: Vec<AssuranceSeen>,
     /// CE 141 assurances the harness sent the NUT.
