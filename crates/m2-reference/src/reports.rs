@@ -1331,7 +1331,8 @@ mod export_tests {
             .expect("more than one core, so there is one the NUT does not hold");
         assert!(
             plan.exports_count > 0 && !plan.segments.is_empty(),
-            "the distributed package must export something, or the row it feeds has              nothing to fetch: count {}, segments {}",
+            "the distributed package must export something, or the row it feeds has nothing to \
+             fetch: count {}, segments {}",
             plan.exports_count,
             plan.segments.len()
         );
@@ -1348,7 +1349,8 @@ mod export_tests {
         )?;
         assert_eq!(
             held.erasure_root, plan.erasure_root,
-            "an exporting bundle coded with its own segments must reproduce the root its              report declares, or the harness can serve nothing under it"
+            "an exporting bundle coded with its own segments must reproduce the root its report \
+             declares, or the harness can serve nothing under it"
         );
         assert!(
             !held.segment_shards.is_empty(),
@@ -1365,7 +1367,8 @@ mod export_tests {
         )?;
         assert_ne!(
             empty.erasure_root, plan.erasure_root,
-            "coding an exporting bundle without its segments must *not* reproduce the              root; if it did, §50's rule would not be what it says"
+            "coding an exporting bundle without its segments must *not* reproduce the root; if it \
+             did, §50's rule would not be what it says"
         );
         Ok(())
     }
@@ -1448,7 +1451,8 @@ mod export_tests {
         assert_eq!(exporting.report.package_spec.exports_count, 4);
         assert!(
             exporting.segments.len() >= 4,
-            "four exports must come back as at least four segments, with the              proof pages beside them; got {}",
+            "four exports must come back as at least four segments, with the proof pages beside \
+             them; got {}",
             exporting.segments.len()
         );
         for (i, segment) in exporting.segments.iter().enumerate() {

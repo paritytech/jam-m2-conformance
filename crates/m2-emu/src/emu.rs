@@ -1556,6 +1556,10 @@ fn start_availability(connection: &Conn, peer: u16, shared: &EmuShared) {
                     });
                 }
             },
+            // Read at fetch time rather than at planning: which validator
+            // lies is decided by whoever asks the node first, so before that
+            // happens there is nobody to leave out.
+            &shared.serve_faults,
         )
         .await;
         if fetch_shards && !reached {

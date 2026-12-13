@@ -787,7 +787,15 @@ fn grade_fault(
     match fault {
         // `simple.md:362-364` asks for the stream to be reset: a guarantor
         // must not be made to download a huge package before it can check
-        // the authorization.
+        // the authorization. `simple.md:382-385` says the same thing again
+        // in CE 146's own section, in the same words, so this is one rule
+        // stated twice and not CE 133's rule carried over.
+        //
+        // **polkajam enforces it on CE 133 and not on CE 146**, which is
+        // the lane's one standing Hard failure and is the node's
+        // (`findings.md` §71): it closed a 205071-byte CE 133 message
+        // naming the cap, and read a 205073-byte CE 146 `Work-Package`
+        // message without a word.
         //
         // The row asks only whether the node refused. *Where* it put the
         // refusal is N0's `rejection_keeps_the_connection`, because that is

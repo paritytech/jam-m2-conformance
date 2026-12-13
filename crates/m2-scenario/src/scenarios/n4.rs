@@ -78,7 +78,9 @@
 //! sent: the lane measures arrival, a conforming node measured 1989-1996,
 //! and a row that cannot tell a conforming node from any other says as
 //! little as one that always passes. It now forgives
-//! [`ASSURANCE_LEAD_TOLERANCE_MS`] of delivery.
+//! [`ASSURANCE_LEAD_TOLERANCE_MS`] of delivery. `findings.md` §70 collects
+//! it with the two other rows that failed a conforming node in the same
+//! week, and the defence that would have caught all three.
 //!
 //! [`n4_ce141_inclusion`] was the last of them to be proved. The stand-in
 //! authors through the reference chain, and until `submit_assurance` was
@@ -599,7 +601,8 @@ pub fn n4_ce137_fetch(ctx: &N4Ctx) -> Check {
                 let indices = indices.clone();
                 move || {
                     format!(
-                        "validator {nut} asked for shard indices {indices:?} of one bundle; an                          assurer holds one shard and owes one request"
+                        "validator {nut} asked for shard indices {indices:?} of one bundle; an \
+                         assurer holds one shard and owes one request"
                     )
                 }
             },
@@ -653,7 +656,8 @@ pub fn n4_ce137_fetch(ctx: &N4Ctx) -> Check {
             Severity::Hard,
             move || {
                 format!(
-                    "none of the NUT's {total} CE 137 request(s) named a root the harness                      guaranteed, so this run cannot say whether it fetches what it is told about"
+                    "none of the NUT's {total} CE 137 request(s) named a root the harness \
+                     guaranteed, so this run cannot say whether it fetches what it is told about"
                 )
             },
         ));
@@ -686,7 +690,8 @@ pub fn n4_ce137_fetch(ctx: &N4Ctx) -> Check {
                 Severity::Soft,
                 move || {
                     format!(
-                        "validator {lying_peer} answered the NUT's request for root {} with a                          shard it could not verify, and the NUT asked no other guarantor for it",
+                        "validator {lying_peer} answered the NUT's request for root {} with a \
+                         shard it could not verify, and the NUT asked no other guarantor for it",
                         short(&root)
                     )
                 },
@@ -713,7 +718,8 @@ pub fn n4_ce137_fetch(ctx: &N4Ctx) -> Check {
             move || {
                 let named: Vec<String> = early.iter().map(short).collect();
                 format!(
-                    "the NUT asked for root(s) {} before the harness distributed the report                      naming them",
+                    "the NUT asked for root(s) {} before the harness distributed the report naming \
+                     them",
                     named.join(", ")
                 )
             },

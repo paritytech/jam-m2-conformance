@@ -6806,3 +6806,161 @@ second half is as unproven as any comment. The cheap defence is the one
 applied here: when a gate is closed, emit something. A row that grades three
 of its four checks should not be indistinguishable from a row that grades
 four.
+
+## 70. Three rows failed a conforming node, for three unrelated reasons, in eight days
+
+**Status:** all three found and fixed between 2026-12-05 and 2026-12-13.
+Recorded together because separately they read as three slips and together
+they are a class.
+
+This harness exists to tell a node's authors something true about their
+node. A row that misses a defect costs them nothing. A row that fails a
+conforming node costs them an investigation, and they have no way to know
+which kind they are looking at until they have done it. That asymmetry is
+the reason this entry exists.
+
+### The three
+
+**§68, the citation.** `n4_ce139_140_fetch_asks_a_guarantor` asserted that
+a node fetching import segment shards asks a guarantor of the exporting
+package, citing `simple.md:530-531`. That line is inside CE 137's section
+and CE 137 runs the other way. polkajam asked assurers, which is the only
+thing `simple.md:604` permits, and the row failed it on the first run that
+ever reached the check.
+
+**The threshold with no tolerance.** `n4_ce141_sent_before_the_slot` asked
+for a lead of at least 2000 ms, `simple.md:682-683`'s "roughly two
+seconds". The lane measures when an assurance *arrived*; polkajam sends at
+exactly two seconds; every one of the twenty assurances in `n4-segfetch-10`
+measured 1989-1996 ms and every one of them soft-failed. The row's own
+documentation said "roughly" is not a number a node can be failed on, four
+lines above the code that failed one on it.
+
+**The harness's own sabotage, graded as the node's.** `spoil_the_first_asker`
+has one emulated validator serve the node a justification that will not
+walk. polkajam closes that validator's connection -- which is correct, and
+which the CE 137 fetch row exists to reward on the other side. The harness
+then used the same validator to ask the node for shards. In `n4-ce141-1`
+validator 1 lied six seconds in, got cut off, and its own request landed at
+392 seconds of a 420-second run; the node answered with silence on CE 138,
+CE 139 and CE 140, and four Hard rows recorded a node that had done the
+right thing twice:
+
+```
+n4_ce137_answered      the NUT reset the CE 137 stream for root b9de4a09 index 1
+n4_ce138_answered      ... CE 138 ... index 1
+n4_ce139_140_answered  ... CE 139 ... index 1
+n4_ce139_140_answered  ... CE 140 ... index 1
+```
+
+The fix is to leave that validator out of the fetches. The other four ask,
+so the rows are still graded; a run that spoiled every peer would report
+them unexercised through the controls they already have, which is the
+honest answer.
+
+### What they have in common, and what they do not
+
+Not a mechanism. One is a misread citation, one is a measurement with no
+tolerance, one is a run grading a situation it created. No single review
+question catches all three.
+
+What they share is that **none of them had ever been run against a node
+doing the right thing**. §68's check could not fail until §67 was fixed.
+The lead row had been live for weeks and nobody read its twenty identical
+soft failures as a verdict on the row rather than the node. The serve rows
+needed a second root and a delayed connection to line up.
+
+And all three were *reported*. The lead row's failures were in every
+report. The serve failures are in `n4-ce141-1`'s. They were read as the
+node's divergences because that is what a conformance report is for, and a
+row's own output is the last place anybody looks for the row's defect.
+
+### The cheap defence
+
+**Every row that can fail should be seen failing, and seen passing, against
+a node that is behaving.** The second half is the one that was missing.
+§66's audit asked which rows had never been seen to *fail* and found two
+gaps worth fixing; the mirror question -- which rows have never been seen to
+*pass* against a live node -- would have caught the lead row immediately and
+is one query over the same session reports.
+
+A standing failure is a hypothesis about the node, not a measurement of it.
+Before a row's failure goes to a node's authors it is worth asking what the
+row would have to see to pass, and whether this node could ever produce it.
+
+## 71. polkajam enforces the work-package cap on CE 133 and not on CE 146
+
+**Status:** confirmed 2026-12-13 against the pinned revision. A node
+finding, not a harness one, and the first one this harness has produced
+that is not about itself.
+
+`n3_ce146_oversized_refused` has been the lane's one standing Hard failure
+for long enough to have been written down as "a known polkajam
+divergence" without evidence beside it. §70 is the reason that was worth
+re-reading rather than trusting. It survives the re-reading.
+
+### What the spec asks
+
+`simple.md:382-385`, in CE 146's own section:
+
+> The `Work-Package` message should be limited to `200 * 1024` bytes. This
+> ensures that Guarantors can not be forced to download huge work packages,
+> before they can check that the Work-Package is actually authorized.
+
+CE 133 carries the same rule at `simple.md:365`, with the cap two bytes
+larger because its first message is `Core Index ++ Work-Package` rather
+than the package alone.
+
+So the rule is stated twice, once per protocol, in the same words and for
+the same reason. It is not a CE 133 rule the harness has carried over.
+
+### What the node does
+
+Both halves in one run (`n4-ce141-1`). CE 133, a 205071-byte first message:
+
+```
+[submission] the connection carrying the CE 133 submission ended:
+             closed by the peer: Message size 205071 outside expected
+             range 0..=204802 (code 257)
+```
+
+Refused, in the node's own words, with the cap named. `0..=204802` is
+`2 + (200 * 1024)` exactly, so the node knows the rule and has the right
+number for it.
+
+CE 146, a 205073-byte `Work-Package` message, over the same submission
+sequence the honest CE 146 submission uses:
+
+```
+rx  8 bytes        Core Index ++ Segments-Root Mappings
+rx  205073 bytes   Work-Package
+rx  4 bytes        [Extrinsic]
+rx  4 bytes        [Segment]
+rx  4 bytes        [Import-Proof]
+```
+
+Every message read, nothing sent back, no reset and no close. The node
+accepted 273 bytes over a cap it enforces elsewhere.
+
+### Why this is the node's and not the lane's
+
+The CE 146 lane works. In the same run `n3_ce146_accepted` and both
+`n3_ce146_shares_with_both_co_guarantors` rows hard-pass, so the node reads
+this protocol, authorizes what arrives on it, and shares it onward. The
+oversized submission differs from the accepted one in the length of one
+message and nothing else.
+
+And the row's twin passes. `n3_ce133_oversized_refused` is the same check
+against the same cap over the other protocol, and it has never failed. A
+harness defect here would have to be one that affects a cap on one protocol
+and not the identically-shaped cap on its sibling.
+
+### What it is worth
+
+Not much on its own: a guarantor that reads 273 extra bytes is not in
+danger. The rule is about the unbounded case -- the cap is what stops a
+builder sending a megabyte to a guarantor that has not authorized anything
+yet -- and the harness has only ever posed one just over the line, because
+a row that failed on a fifty-megabyte submission would not distinguish the
+cap from a timeout. Worth saying to polkajam as a small inconsistency with
+a one-line fix, not as a vulnerability.
