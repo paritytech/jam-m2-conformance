@@ -204,6 +204,7 @@ async fn grade(fault: SimFault) -> Vec<(&'static str, Outcome)> {
         segments_served: Vec::new(),
         shards_asked: Vec::new(),
         segment_shards_asked: Vec::new(),
+        imported_segment_index: None,
         harness_roots: Vec::new(),
         assurances_seen: Vec::new(),
         assurances_offered,

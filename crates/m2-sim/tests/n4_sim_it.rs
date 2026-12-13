@@ -184,6 +184,7 @@ async fn grade(fault: SimFault) -> Vec<(&'static str, Outcome)> {
         // the fetch rows are the other direction.
         shards_asked: Vec::new(),
         segment_shards_asked: Vec::new(),
+        imported_segment_index: None,
         harness_roots: Vec::new(),
         assurances_seen,
         // Not graded here: this stand-in cannot carry a received assurance

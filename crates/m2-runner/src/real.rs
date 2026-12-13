@@ -63,6 +63,18 @@ pub(crate) struct RealRunData {
     /// CE 139/140 requests the NUT made of the harness.
     pub(crate) segment_shards_asked:
         Arc<Mutex<Vec<m2_scenario::scenarios::n4::SegmentShardsAsked>>>,
+    /// Which segment the run's importing submission named, if any: where
+    /// the harness's distributed package's segments are offered from, read
+    /// at grading time rather than captured.
+    ///
+    /// The cell, not its value. This struct is built before the
+    /// observation window and the distributor fills the cell inside it, so
+    /// a snapshot taken here is always `None` -- and the row that compares
+    /// the offer with what the node asked for is gated on it, so it did
+    /// not fail, it silently stopped being graded (2026-12-13).
+    /// `findings.md` §69.
+    pub(crate) harness_import_source:
+        std::sync::Arc<std::sync::Mutex<Option<m2_reference::reports::ImportSource>>>,
     /// Roots the harness guaranteed and holds shards of.
     pub(crate) harness_roots: Arc<Mutex<Vec<m2_scenario::scenarios::n4::HarnessRoot>>>,
     /// CE 141 assurances the NUT broadcast, as they arrived.
@@ -642,6 +654,7 @@ fn build_n4_ctx(data: &RealRunData, nut_blocks: &[NutBlock]) -> N4Ctx {
         segments_served,
         shards_asked: lock(&data.shards_asked).clone(),
         segment_shards_asked: lock(&data.segment_shards_asked).clone(),
+        imported_segment_index: lock(&data.harness_import_source).map(|from| from.index),
         harness_roots: lock(&data.harness_roots).clone(),
         assurances_seen,
         assurances_offered,

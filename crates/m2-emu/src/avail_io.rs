@@ -1372,7 +1372,7 @@ pub fn hold_report_shards(
     let shards = match m2_reference::availability::make_available(
         ref_chain.oracle(),
         plan.bundle.clone(),
-        Vec::new(),
+        plan.segments.clone(),
         shard_count,
     ) {
         Ok(shards) => shards,
@@ -1385,7 +1385,11 @@ pub fn hold_report_shards(
     };
     if shards.erasure_root != plan.erasure_root {
         eprintln!(
-            "[availability] the harness coded the distributed bundle to root {} but the report              declares {}, so it holds nothing: serving shards under a root no report names would              fail every fetch for a reason the run never stated. The distributed package must              export nothing for these to agree (`findings.md` §50)",
+            "[availability] the harness coded the distributed bundle to root {} but the report \
+             declares {}, so it holds nothing: serving shards under a root no report names \
+             would fail every fetch for a reason the run never stated. The two agree only \
+             when the harness codes with the segments the engine really exported, which is \
+             `findings.md` §50",
             hex8(&shards.erasure_root),
             hex8(&plan.erasure_root),
         );
@@ -1397,13 +1401,31 @@ pub fn hold_report_shards(
         hex8(&plan.erasure_root),
         plan.core,
     );
+    // Before `shards` is moved into the servable set: `D(v)` for this
+    // coding, which the row that grades the node's fetch needs and nothing
+    // on the serve side reads.
+    let recovery_threshold = shards.recovery_threshold;
     lock(servable).push(ServableShards {
         erasure_root: plan.erasure_root,
         shards,
-        // The distributed package exports nothing, so there are no slices
-        // to serve and CE 139/140 refuse under this root. Correctly: a
-        // package with no exports has no segment shards.
-        segment_count: 0,
+        // Every segment coded under this root, proof pages included, which
+        // is what cuts a shard row into slices: a row is each segment's
+        // slice concatenated and nothing in it marks the boundaries.
+        //
+        // Hard-coded `0` until 2026-12-13, with a comment saying the
+        // distributed package exported nothing. That stopped being true
+        // the moment `distributed_item` began exporting, earlier the same
+        // day, and the zero was left behind -- so `segment_shard_reply`
+        // took its "no exports, no slices" exit and reset every CE 139/140
+        // request. The node asked all five validators for segment 0 and
+        // its proof page and was refused five times, and the fetch row
+        // graded what it saw of a node the harness had just broken.
+        //
+        // `plan.segments.len()`, not `exports_count`: the proof pages
+        // travel under the same root and the node asks for them by index
+        // -- the live request was `[0, 4]` for a package exporting four.
+        // `findings.md` §69.
+        segment_count: plan.segments.len(),
     });
     // Recorded here because this is where the facts are: the cohort, the
     // core and the moment the report went out all come off the plan that
@@ -1414,6 +1436,7 @@ pub fn hold_report_shards(
         cohort: plan.cohort.clone(),
         core: plan.core,
         distributed_at_wall_ms: wall_ts(),
+        recovery_threshold,
     });
     *lock(faults) = spoil_the_cohort(&plan.cohort);
 }
@@ -1565,6 +1588,9 @@ mod tests {
                 segment_justifications: (0..4)
                     .map(|v| (0..3).map(|seg| vec![0x40, v, seg]).collect())
                     .collect(),
+                // `D(4)`, which nothing in the serve path reads; it is
+                // carried for the fetch row to grade with.
+                recovery_threshold: 2,
             },
             segment_count: 3,
         }])

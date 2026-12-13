@@ -85,6 +85,7 @@ cargo build --workspace
 # Once, and again after a re-pin:
 ./scripts/prepare-nut.sh          # third_party/bin/{polkajam,m2-oracle}
 cargo test --workspace            # or set M2_ORACLE_BIN to one you built
+(cd oracle && cargo test)         # the workspace does not reach it (findings.md §69)
 
 # Dry-run baseline (no real NUT; fabricates a conforming observation log):
 cargo run -p m2-runner -- --preset mock --dry-run --session-dir /tmp/m2-dry

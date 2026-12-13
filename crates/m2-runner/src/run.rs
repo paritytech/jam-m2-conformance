@@ -639,6 +639,14 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
             segment_shards_served,
             shards_asked,
             segment_shards_asked,
+            // Read off the harness's own offer rather than from what the
+            // node asked for: the row compares the two, so taking it from
+            // the node's requests would compare them with themselves.
+            //
+            // Handed over as the cell. The distribution happens inside the
+            // observation window and this runs before it, so reading the
+            // value here captures the `None` it still holds.
+            harness_import_source: Arc::clone(&shared.harness_import_source),
             harness_roots,
             segments_served,
             assurances_seen,
@@ -1208,13 +1216,10 @@ fn plan_package_for_this_run(
     // work-package message alone rather than on it plus the core index. A
     // node that reads the bundle as one value gets neither right.
     //
-    // The importing submission comes last, and that is timing rather than
-    // taste. It names the run's first package by hash, and a guarantor can
-    // only resolve that hash once the guarantee for it is in a block it
-    // holds -- `available_data` reads the packages the chain has seen, not
-    // the ones a peer mentioned. Six slots behind the package it imports
-    // from is room for the node to guarantee it, distribute it and see it
-    // included.
+    // The importing submission is not here. It comes after everything else
+    // the run schedules, including N6's solicit, because it is the one
+    // submission that waits on the node rather than on a clock -- see the
+    // tail of this function.
     for (i, (protocol, fault, imports, solicits)) in [
         (jamnp_s::framing::CE133, Some(Oversized), false, false),
         (jamnp_s::framing::CE133, Some(Unauthorized), false, false),
@@ -1227,7 +1232,6 @@ fn plan_package_for_this_run(
         (jamnp_s::framing::CE133, Some(NotAGuarantor), false, false),
         (jamnp_s::framing::CE146, None, false, false),
         (jamnp_s::framing::CE146, Some(Oversized), false, false),
-        (jamnp_s::framing::CE133, None, true, false),
     ]
     .into_iter()
     .enumerate()
@@ -1304,6 +1308,42 @@ fn plan_package_for_this_run(
                  epoch the view resolves, so N6 has no precondition"
             ),
         }
+    }
+    // The importing submission, last of all.
+    //
+    // It names another package by hash, and a guarantor can only resolve
+    // that hash once the guarantee for it is in a block it holds:
+    // `available_data` reads the packages the chain has seen, not the ones
+    // a peer mentioned. So this one does not go out on its slot -- it waits
+    // for the precondition and re-aims at the slot the wait ends in (see
+    // `submit_one`), which can be a long way after the slot planned here.
+    //
+    // Last, because the submissions go out in order on one task and a wait
+    // here would push every later one off its own slot. N6's solicit sat
+    // behind it until that was understood, and a solicit sent after the
+    // rotation has turned is the not-a-guarantor fault by accident.
+    //
+    // The slot planned here is therefore a floor rather than an aim: the
+    // earliest the harness is willing to ask, not when it expects to.
+    let slot = plan.slot + SUBMISSION_SPACING_SLOTS * plans.len() as u32;
+    match ref_chain.core_for_in_epoch(nut_index as u16, slot)? {
+        Some(core) => plans.push(m2_reference::reports::SubmissionSchedule {
+            slot,
+            core,
+            protocol: u16::from(jamnp_s::framing::CE133),
+            co_guarantors: ref_chain
+                .guarantors_for_in_epoch(core, slot)?
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|v| *v != nut_index as u16)
+                .collect(),
+            fault: None,
+            imports: true,
+            solicits: false,
+        }),
+        None => eprintln!(
+            "[assignment] dropping the importing submission: slot {slot} is past the epoch              the view resolves, so N3's CE 134 mapping row and N4's CE 139/140 fetch row              are not exercised"
+        ),
     }
     Ok(plans)
 }
@@ -1383,11 +1423,49 @@ async fn submit_as_builder(
     // What the run's first exporting package turned out to be, for the
     // submission that imports from it.
     //
-    // The *first*, not the most recent. A later exporting package would be
-    // fewer slots ahead of the import, and the import needs the guarantee
-    // for what it names to have reached a block before it is sent.
+    // The *first*, not the most recent. The import waits for the guarantee
+    // for what it names to reach a block, and the earliest package has the
+    // longest head start, so naming it is the shortest wait.
+    //
+    // This is the fallback. What the import would rather name is the
+    // package the *harness* guaranteed and distributed, which is the whole
+    // point of the CE 139/140 fetch row: a package the NUT guaranteed
+    // itself leaves it holding the segments, so importing from one of those
+    // asks it to fetch what it already has and the row reports itself
+    // unexercised. But that package does not exist yet -- the distributor
+    // composes it in its own slot, against an anchor that has not happened
+    // when this runs -- so it is picked up below, not here.
     let mut exported: Option<m2_reference::reports::ImportSource> = None;
     for schedule in plan {
+        // The harness's distribution, if it has gone out by now. Read per
+        // submission rather than captured once: this task is spawned before
+        // the observation window and the distribution happens inside it, so
+        // a value read up front is always the planning-time rehearsal --
+        // a package composed against an older anchor that is never sent,
+        // never guaranteed and never included. Three live runs waited for
+        // exactly that package to reach a block while the CE 135 inclusion
+        // row beside them passed on the report that really went out.
+        //
+        // The importing submission is last precisely so this read happens
+        // as late as the run allows.
+        if schedule.imports {
+            if let Some(distributed) = *m2_emu::emu::lock(&shared.harness_import_source) {
+                eprintln!(
+                    "[builder] importing from the harness's own package {}, which the NUT did \
+                     not guarantee and holds no segment of",
+                    hex8(&distributed.package_hash)
+                );
+                exported = Some(distributed);
+            } else if let Some(from) = exported {
+                eprintln!(
+                    "[builder] the harness distributed nothing that exports, so the import \
+                     falls back to package {}, which the NUT guaranteed itself and already \
+                     holds the segments of; N4's CE 139/140 fetch row will report itself \
+                     unexercised",
+                    hex8(&from.package_hash)
+                );
+            }
+        }
         if let Some(source) = submit_one(
             addr,
             &expected_san,
@@ -1416,38 +1494,13 @@ async fn submit_one(
     expected_san: &str,
     genesis_hash: [u8; 32],
     shared: &m2_emu::emu::EmuShared,
-    schedule: m2_reference::reports::SubmissionSchedule,
+    mut schedule: m2_reference::reports::SubmissionSchedule,
     exported: &Option<m2_reference::reports::ImportSource>,
 ) -> Option<m2_reference::reports::ImportSource> {
     sleep_until_slot(schedule.slot.saturating_sub(PACKAGE_BUILD_LEAD_SLOTS)).await;
-    // A package that imports by work-package hash is only submittable once
-    // the guarantee for the package it names is in a block. Before that the
-    // node takes the submission, fails to resolve the import, and never
-    // shares -- which on the report reads as a node refusing to share a
-    // package it was given, a failure the harness caused.
-    //
-    // So the run checks, and skips the submission rather than posing a
-    // question the node cannot be expected to answer. The mapping row then
-    // reports itself unexercised, which is what it is.
     let importing = exported.as_ref().filter(|_| schedule.imports);
     if let Some(from) = importing {
-        match shared.ref_chain.carries_package(&from.package_hash) {
-            Ok(true) => {}
-            Ok(false) => {
-                eprintln!(
-                    "[builder] skipping the importing submission for slot {}: no block yet \
-                     carries a guarantee for package {}, so the node could not resolve the \
-                     import",
-                    schedule.slot,
-                    hex8(&from.package_hash)
-                );
-                return None;
-            }
-            Err(e) => {
-                eprintln!("[builder] could not check the chain for the exporting package: {e}");
-                return None;
-            }
-        }
+        schedule = wait_for_the_exporting_guarantee(shared, from, schedule).await?;
     }
     let (plan, answer) = match shared.ref_chain.submission_now(&schedule, importing) {
         Ok(built) => built,
@@ -1534,6 +1587,174 @@ async fn submit_one(
     .await;
     drop(connection);
     produced
+}
+
+/// Wait for the guarantee the importing submission depends on, and re-aim
+/// the submission at the slot the wait ends in.
+///
+/// A package that imports by work-package hash is only submittable once the
+/// guarantee for the package it names is in a block the node holds:
+/// `available_data` reads the packages the chain has seen, not the ones a
+/// peer mentioned. Sent before that, the submission is taken, the import
+/// does not resolve and the node never shares -- which on the report reads
+/// as a node refusing to share a package it was given, a failure the
+/// harness caused.
+///
+/// This used to ask once and skip, which was fitted to importing from a
+/// package the *node* guaranteed: the node is the actor at every step and
+/// the slots between the two submissions are room enough. The import now
+/// names the package the harness guaranteed and distributed, which reaches
+/// a block only when the node wins an authoring slot -- one slot in six,
+/// with six validators -- so the one check kept landing before it had.
+///
+/// Waiting asks the same question until the answer can be yes, rather than
+/// guessing a constant that would have to be right about how long a node
+/// takes to author. Which only works if the question can be answered at
+/// all; see [`a_block_the_node_holds_carries`], where the first version of
+/// this wait spent its whole budget on a predicate that was always false.
+///
+/// Re-aimed, because waiting moves the submission off its planned slot and
+/// the rotation turns underneath it. A package addressed to the core the
+/// NUT held before the wait is the not-a-guarantor fault by accident, and
+/// the row would then fail the node for the harness's own timing.
+///
+/// `None` -- no submission at all -- when the budget runs out or the slot
+/// the wait ends in is past what the epoch view resolves. Both are said out
+/// loud: the rows behind this one report themselves unexercised, and a
+/// reader has to be able to tell that from a node that was never asked.
+/// Whether some block the node has carries a guarantee for `package`.
+///
+/// Both halves of the node's chain, because the import resolves against all
+/// of it: the blocks the reference authored, which the harness announces
+/// and the node imports, and the blocks the node authored itself.
+///
+/// Asking only the reference was wrong, and wrong in a way that always said
+/// no. Nothing imports the node's blocks into the reference chain -- the
+/// reference's guarantee pool holds what the harness composed and what the
+/// node *distributed* to it over CE 135, and that is all its own authoring
+/// can carry. For the package the harness guaranteed and distributed, the
+/// node is the only side that will ever include it, so a check that read
+/// the reference alone was asking a question whose answer could not become
+/// yes. It sat under a twelve-slot wait and reported the row unexercised,
+/// which reads on a green report exactly like a node that was never asked.
+///
+/// The old arrangement did not expose this: it imported from a package the
+/// *node* guaranteed, and the node distributes those to the harness, which
+/// pools them, so the reference's own blocks carried them too.
+fn a_block_the_node_holds_carries(shared: &m2_emu::emu::EmuShared, package: &[u8; 32]) -> bool {
+    shared.ref_chain.carries_package(package).unwrap_or(false)
+        || a_nut_block_carries(&m2_emu::emu::lock(&shared.nut_blocks), package)
+}
+
+/// The node's half of that question, over the blocks it announced.
+///
+/// Split out so it can be tested: the reference half was never the one in
+/// doubt.
+fn a_nut_block_carries(blocks: &[m2_scenario::ctx::NutBlock], package: &[u8; 32]) -> bool {
+    blocks.iter().any(|block| {
+        block
+            .block
+            .extrinsic
+            .guarantees
+            .iter()
+            .any(|guarantee| guarantee.report.package_spec.hash.0 == *package)
+    })
+}
+
+async fn wait_for_the_exporting_guarantee(
+    shared: &m2_emu::emu::EmuShared,
+    from: &m2_reference::reports::ImportSource,
+    schedule: m2_reference::reports::SubmissionSchedule,
+) -> Option<m2_reference::reports::SubmissionSchedule> {
+    let carried = wait_for(IMPORT_WAIT_SLOTS, || {
+        a_block_the_node_holds_carries(shared, &from.package_hash).then_some(())
+    })
+    .await
+    .is_some();
+    if !carried {
+        // What the wait could actually see, not only that it failed.
+        //
+        // The first two versions of this wait both expired every run, once
+        // on a predicate that could not become true and once on a budget.
+        // Neither was diagnosable from the line that said so, and each cost
+        // a seven-minute run to tell apart. The chain the node holds is
+        // visible from here, so it is printed: a reader can see at once
+        // whether the node authored nothing, authored and carried other
+        // packages, or carried this one too late.
+        let blocks = m2_emu::emu::lock(&shared.nut_blocks);
+        let carried_by_the_node: Vec<String> = blocks
+            .iter()
+            .flat_map(|block| {
+                let slot = block.block.header.slot;
+                block
+                    .block
+                    .extrinsic
+                    .guarantees
+                    .iter()
+                    .map(move |g| format!("{}@{slot}", hex8(&g.report.package_spec.hash.0)))
+            })
+            .collect();
+        eprintln!(
+            "[builder] no block the node holds carried a guarantee for package {} within \
+             {IMPORT_WAIT_SLOTS} slots, so it could not have resolved the import; not \
+             submitting, and N3's CE 134 mapping row and N4's CE 139/140 fetch row report \
+             themselves unexercised. The node announced {} block(s) by slot {}, carrying \
+             {:?}",
+            hex8(&from.package_hash),
+            blocks.len(),
+            m2_reference::chain::wall_clock_slot(),
+            carried_by_the_node
+        );
+        return None;
+    }
+    // Where the wait actually ended, plus the lead the build needs. Never
+    // earlier than planned: the wait can return on its first look, and the
+    // slot the plan set is a floor that keeps the import behind the rest of
+    // the run.
+    let slot =
+        (m2_reference::chain::wall_clock_slot() + PACKAGE_BUILD_LEAD_SLOTS).max(schedule.slot);
+    if slot == schedule.slot {
+        return Some(schedule);
+    }
+    let core = match shared.ref_chain.core_for_in_epoch(shared.nut_index, slot) {
+        Ok(Some(core)) => core,
+        Ok(None) => {
+            eprintln!(
+                "[builder] a block the node holds carries the guarantee for package {}, but \
+                 only by slot {slot}, which is past the epoch the view resolves; not \
+                 submitting the import",
+                hex8(&from.package_hash)
+            );
+            return None;
+        }
+        Err(e) => {
+            eprintln!("[builder] could not re-aim the importing submission: {e}");
+            return None;
+        }
+    };
+    let co_guarantors = match shared.ref_chain.guarantors_for_in_epoch(core, slot) {
+        Ok(cohort) => cohort
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|v| *v != shared.nut_index)
+            .collect(),
+        Err(e) => {
+            eprintln!("[builder] could not re-aim the importing submission: {e}");
+            return None;
+        }
+    };
+    eprintln!(
+        "[builder] a block the node holds carries the guarantee for package {}; re-aiming \
+         the importing submission from slot {} to slot {slot} on core {core}",
+        hex8(&from.package_hash),
+        schedule.slot
+    );
+    Some(m2_reference::reports::SubmissionSchedule {
+        slot,
+        core,
+        co_guarantors,
+        ..schedule
+    })
 }
 
 /// Introduce N6's preimage as an ordinary, non-validator peer.
@@ -2031,6 +2252,25 @@ const SUBMISSION_SPACING_SLOTS: u32 = 1;
 /// step alone, inclusion to accumulation, was measured between one and five
 /// slots (`findings.md` §41).
 const SOLICIT_WAIT_SLOTS: u32 = 12;
+
+/// Slots the importing submission will wait for the guarantee it names to
+/// reach a block.
+///
+/// It waits on the node winning an authoring slot and including the report
+/// the harness distributed to it. With six validators that is one slot in
+/// six, so the wait is long by construction and a short budget would report
+/// the row unexercised on nothing worse than an unlucky rotation. Twelve
+/// Twenty-four slots, two epochs. Not measured -- what expired the first
+/// three runs was the import naming a package that was never sent, not a
+/// budget that was too short, and raising this from twelve did not fix
+/// anything. It is kept at the wider value because the cost of waiting is
+/// a row that grades either way, while the cost of expiring early is a row
+/// that reports itself unexercised, and those are not symmetric.
+///
+/// The line that reports an expiry prints what the node's blocks did carry,
+/// so the next expiry is diagnosable from the log rather than from another
+/// run.
+const IMPORT_WAIT_SLOTS: u32 = 24;
 
 /// Slots to let an epoch settle before submitting into it.
 ///
@@ -3127,6 +3367,161 @@ mod tests {
                     "the core must not move under the node during the window \
                      (start {}, slot {slot})",
                     plan.slot
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A block the node authored counts towards the import's precondition.
+    ///
+    /// The half that was missing, and missing in the way that is hardest to
+    /// see: the wait read the reference chain alone, nothing imports the
+    /// node's blocks into it, and the package the import names is one only
+    /// the node ever includes. So the predicate could not become true, the
+    /// wait spent its whole budget every run, and the rows behind it
+    /// reported themselves unexercised -- which on a green report is
+    /// indistinguishable from a node that answered.
+    ///
+    /// The block here is authored by the reference because that is the
+    /// cheap way to get a real one; what is under test is reading a
+    /// guarantee out of a block, not where the block came from.
+    #[test]
+    fn a_guarantee_in_a_block_the_node_authored_satisfies_the_import(
+    ) -> Result<(), m2_reference::chain::ChainError> {
+        let chain = anchored_chain(48400)?;
+        let work = chain.guarantee_work(vec![m2_reference::reports::trivial_work_item()], 0)?;
+        let package = m2_reference::reports::package_hash(&work.package).0;
+        chain.submit_guarantee(&work.guarantee)?;
+
+        let mut slot = chain.best_slot()? + 1;
+        let mut carrying = None;
+        for _ in 0..24 {
+            let authored = chain.author_block(slot)?;
+            slot += 1;
+            if let Some(block) = authored {
+                if !block.extrinsic.guarantees.is_empty() {
+                    carrying = Some(block);
+                    break;
+                }
+            }
+        }
+        let block = carrying.ok_or_else(|| {
+            m2_reference::chain::ChainError::Chain("no block carried the guarantee".into())
+        })?;
+
+        let blocks = vec![m2_scenario::ctx::NutBlock {
+            block,
+            announced_wall_ms: 1000,
+        }];
+        assert!(
+            a_nut_block_carries(&blocks, &package),
+            "a block carrying the guarantee answers for the package it names"
+        );
+        assert!(
+            !a_nut_block_carries(&blocks, &[0xab; 32]),
+            "and for no other package"
+        );
+        assert!(
+            !a_nut_block_carries(&[], &package),
+            "a node that authored nothing carries nothing"
+        );
+        Ok(())
+    }
+
+    /// The hash the import waits on is the hash a block carries.
+    ///
+    /// Two different 32-byte values live side by side on a guarantee: the
+    /// report's own hash, which `n3_ce135_report_included` matches on, and
+    /// its package's, which the import names and the wait looks for.
+    /// Nothing in the types tells them apart, so a wait reading the wrong
+    /// one would expire every run while the inclusion row beside it passed.
+    /// That is a failure with no symptom other than a row quietly reporting
+    /// itself unexercised, so it is pinned here rather than left to a live
+    /// run to maybe show.
+    ///
+    /// The other half -- that a block's guarantee really shows
+    /// `package_spec.hash` -- is
+    /// [`a_guarantee_in_a_block_the_node_authored_satisfies_the_import`].
+    #[test]
+    fn the_distributed_plan_names_its_package_and_not_its_report(
+    ) -> Result<(), m2_reference::chain::ChainError> {
+        let chain = anchored_chain(48600)?;
+        let slot = chain.best_slot()? + 1;
+        let plan = chain
+            .report_to_distribute(
+                vec![m2_emu::report_io::distributed_item()],
+                TEST_NUT_INDEX,
+                slot,
+            )?
+            .expect("more than one core, and the NUT holds one");
+
+        let report =
+            <jam_std_common::WorkReport as jam_types::Decode>::decode(&mut &plan.report_wire[..])
+                .expect("the plan carries its report in wire form");
+
+        assert_eq!(
+            plan.package_hash, report.package_spec.hash.0,
+            "the plan's package hash is the one a guarantee for it would show"
+        );
+        assert_eq!(
+            plan.report_hash,
+            report.hash().0,
+            "and its report hash is the other value, which the inclusion row uses"
+        );
+        assert_ne!(
+            plan.package_hash, plan.report_hash,
+            "the two are genuinely different, or this proves nothing"
+        );
+        assert_eq!(
+            plan.exports_root, report.package_spec.exports_root.0,
+            "and the exports root travels with them"
+        );
+        Ok(())
+    }
+
+    /// The importing submission is last, behind N6's solicit.
+    ///
+    /// It is the one submission that waits on the node -- for a block
+    /// carrying the guarantee it names -- and the submissions go out in
+    /// order on one task. Anything scheduled behind it inherits that wait
+    /// and goes out after its own slot has passed, which for the solicit
+    /// means a package addressed to a core the rotation has since moved.
+    /// So its position in the plan is load-bearing, and said here rather
+    /// than left to the order of a literal.
+    #[test]
+    fn the_importing_submission_is_planned_behind_everything_that_waits_on_a_clock(
+    ) -> Result<(), m2_reference::chain::ChainError> {
+        let chain = anchored_chain(48200)?;
+        for solicit in [false, true] {
+            let plans = plan_package_for_this_run(&chain, TEST_NUT_INDEX as usize, solicit)?;
+            let importing: Vec<usize> = plans
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.imports)
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(
+                importing,
+                vec![plans.len() - 1],
+                "exactly one submission imports, and it is the last (solicit {solicit})"
+            );
+            assert_eq!(
+                plans.iter().filter(|p| p.solicits).count(),
+                usize::from(solicit),
+                "the solicit is planned only when asked for"
+            );
+            // And it is genuinely behind them in time, not merely in the
+            // vector: the wait re-aims from this slot forwards and never
+            // backwards, so a floor that sat early would let the import
+            // overtake a submission still waiting for its own slot.
+            let last = plans.last().expect("the plan is never empty");
+            for earlier in &plans[..plans.len() - 1] {
+                assert!(
+                    earlier.slot < last.slot,
+                    "slot {} is not behind the importing submission's {}",
+                    earlier.slot,
+                    last.slot
                 );
             }
         }

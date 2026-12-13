@@ -33,6 +33,13 @@ pub struct GuaranteedWork {
     pub report: jam_std_common::WorkReport,
     pub bundle: Vec<u8>,
     pub guarantee: jam_std_common::ReportGuarantee,
+    /// The segments this package exported, in export order.
+    ///
+    /// Empty when it exported nothing, which most packages in a run do. A
+    /// lane that needs to *serve* these -- because the reference guaranteed
+    /// the package and the NUT did not -- gets them here rather than
+    /// recoding them, for the reason the bundle is not recoded either.
+    pub segments: Vec<Vec<u8>>,
 }
 
 /// The GP work-package hash, as the engine computes it.
@@ -138,6 +145,12 @@ pub fn work_item_with_payload(payload: Vec<u8>) -> WireItem {
 /// Four, to match the most the availability plan will ask for: fewer would
 /// leave the plan asking for slices that do not exist, and more would cost
 /// refine gas for segments nothing fetches.
+///
+/// Equal to `report_io`'s `DISTRIBUTED_EXPORTS` and free to be, but only
+/// since 2026-12-13: what separates this package's exports from that one's
+/// is the salt in the exported bytes, and until the salt reached the bytes
+/// it was this count that separated them, which is to say nothing did. See
+/// [`work_item_that_exports`] and `findings.md` §67.
 const EXPORTS_PER_PACKAGE: u16 = 4;
 
 /// A salt that makes two packages in one run two packages, derived from the
@@ -177,6 +190,18 @@ const EXPORT_BLOB_LEN: usize = 64;
 /// Taken from the caller rather than randomised, because a run that cannot
 /// be repeated cannot be bisected.
 ///
+/// It is in the exported *bytes* as well as in the item, and that is the
+/// whole point rather than a detail. The blobs were `[i + 1; 64]`, which
+/// depends on `count` alone, so any two packages exporting the same number
+/// of segments exported byte-identical ones and shared an exports root --
+/// and a root is the only name an import has. The run's honest submission
+/// and the report the harness distributes both export four, so the node
+/// refined the first itself, stored those segments, and then found the
+/// import's root already satisfied in its own store. It fetched nothing,
+/// correctly, and `n4_ce139_140_fetch` reported itself unexercised with no
+/// hint that the two packages were the same to it (2026-12-13).
+/// `findings.md` §67.
+///
 /// It exports and does nothing else. It carried N6's solicit as a second
 /// instruction until 2026-11-30, because a soliciting submission of its own
 /// was never seen to accumulate; the cause turned out to be that no block
@@ -186,7 +211,11 @@ const EXPORT_BLOB_LEN: usize = 64;
 /// second job again.
 pub fn work_item_that_exports(count: u16, salt: [u8; 32]) -> WireItem {
     let data: Vec<Vec<u8>> = (0..count)
-        .map(|i| vec![(i as u8).wrapping_add(1); EXPORT_BLOB_LEN])
+        .map(|i| {
+            let mut blob = vec![(i as u8).wrapping_add(1); EXPORT_BLOB_LEN];
+            blob[..salt.len()].copy_from_slice(&salt);
+            blob
+        })
         .collect();
     instruction_item(
         vec![jam_bootstrap_service_common::Instruction::Export { data }],
@@ -560,6 +589,22 @@ pub struct ScheduledReport {
     /// At most three, and ascending by validator index, because that is what
     /// a guarantee's signatures must be.
     pub guarantees: Vec<(u16, [u8; 64])>,
+    /// The segments this package exported, in export order, or empty.
+    ///
+    /// The harness has to hold these to serve CE 139/140: the NUT did not
+    /// guarantee this package, so it holds none of them, and a later
+    /// package that imports from this one has to fetch. They also make the
+    /// erasure root reproduce -- coding the bundle against an empty segment
+    /// set only reproduces the declared root when the package exported
+    /// nothing (`findings.md` §50).
+    pub segments: Vec<Vec<u8>>,
+    /// GP hash of the package, which is what an import spec names when it
+    /// refers to this one indirectly (`RootIdentifier::Indirect`).
+    pub package_hash: [u8; 32],
+    /// The exports-root its report declared, and how many segments sit
+    /// under it. Zero and empty when it exported nothing.
+    pub exports_root: [u8; 32],
+    pub exports_count: u16,
 }
 
 /// What an emulated co-guarantor answers a CE 134 share with
@@ -982,6 +1027,10 @@ impl RefChain {
             bundle: work.bundle,
             erasure_root: work.report.package_spec.erasure_root.0,
             guarantees: distribution.signatures.clone(),
+            segments: work.segments,
+            package_hash: work.report.package_spec.hash.0,
+            exports_root: work.report.package_spec.exports_root.0,
+            exports_count: work.report.package_spec.exports_count,
         }))
     }
 
@@ -1044,12 +1093,14 @@ impl RefChain {
                 report,
                 bundle,
                 guarantee,
+                segments,
             } => Ok(GuaranteedWork {
                 package: decode(&package, "a work package")?,
                 extrinsics,
                 report: decode(&report, "a work report")?,
                 bundle,
                 guarantee: decode(&guarantee, "a guarantee")?,
+                segments,
             }),
             other => Err(ChainError::Oracle(format!(
                 "GuaranteeWork answered {other:?}"
@@ -1251,6 +1302,175 @@ mod export_tests {
     /// Slots to author before refining: enough to reach the current epoch
     /// and leave a lookup anchor that is not genesis.
     const WALK: u32 = 12;
+
+    /// An exporting report the harness distributes can be served.
+    ///
+    /// `findings.md` §50 says coding a bundle against an empty segment set
+    /// reproduces the declared erasure root only when the package exported
+    /// nothing. This is the converse, and the CE 139/140 fetch row rests on
+    /// it: hand `make_available` the segments the engine really exported and
+    /// the root reproduces for an *exporting* package too, so the harness
+    /// can serve shards under a root the NUT will ask about.
+    ///
+    /// Without this the emulator's serve path refuses to hold anything and
+    /// says why, which is the guard this asserts is not tripped.
+    #[test]
+    fn an_exporting_distributed_report_codes_back_to_its_own_root() -> Result<(), ChainError> {
+        const NUT: u16 = 5;
+        let oracle = Oracle::for_tests();
+        let chain = RefChain::tiny(&oracle, NUT as usize)?;
+        let from = crate::chain::wall_clock_slot();
+        let authored = (from..from + WALK)
+            .filter(|&slot| matches!(chain.author_block(slot), Ok(Some(_))))
+            .count();
+        assert!(authored > 1, "the chain must reach the current epoch");
+
+        let slot = from + WALK;
+        let plan = chain
+            .report_to_distribute(vec![work_item_that_exports(4, [3u8; 32])], NUT, slot)?
+            .expect("more than one core, so there is one the NUT does not hold");
+        assert!(
+            plan.exports_count > 0 && !plan.segments.is_empty(),
+            "the distributed package must export something, or the row it feeds has              nothing to fetch: count {}, segments {}",
+            plan.exports_count,
+            plan.segments.len()
+        );
+        assert_ne!(plan.exports_root, [0u8; 32]);
+
+        let mut input: &[u8] = &plan.report_wire;
+        let report = <jam_std_common::WorkReport as jam_types::Decode>::decode(&mut input)
+            .expect("the report the harness composed decodes");
+        let held = crate::availability::make_available(
+            &oracle,
+            plan.bundle.clone(),
+            plan.segments.clone(),
+            report.package_spec.erasure_shards,
+        )?;
+        assert_eq!(
+            held.erasure_root, plan.erasure_root,
+            "an exporting bundle coded with its own segments must reproduce the root its              report declares, or the harness can serve nothing under it"
+        );
+        assert!(
+            !held.segment_shards.is_empty(),
+            "and it must have segment shards to serve over CE 139/140"
+        );
+
+        // The control, and the whole of §50: the same bundle coded with no
+        // segments lands somewhere else entirely.
+        let empty = crate::availability::make_available(
+            &oracle,
+            plan.bundle.clone(),
+            Vec::new(),
+            report.package_spec.erasure_shards,
+        )?;
+        assert_ne!(
+            empty.erasure_root, plan.erasure_root,
+            "coding an exporting bundle without its segments must *not* reproduce the              root; if it did, §50's rule would not be what it says"
+        );
+        Ok(())
+    }
+
+    /// Two packages that export the same number of segments must not share
+    /// an exports root.
+    ///
+    /// A root is the only name an import has. While the exported blobs were
+    /// built from the count alone, every exporting package in a run shared
+    /// one, and an import that meant "the package the harness distributed"
+    /// was equally satisfied by "the package the node refined itself". The
+    /// node then resolved the import out of its own store, fetched nothing,
+    /// and `n4_ce139_140_fetch` reported itself unexercised -- which on a
+    /// green report is indistinguishable from a node that refused to fetch.
+    ///
+    /// Asserted at the root rather than at the bytes, because the root is
+    /// what the collision was in and what the node compares.
+    #[test]
+    fn two_salts_export_to_two_different_roots() -> Result<(), ChainError> {
+        let oracle = Oracle::for_tests();
+        let chain = RefChain::tiny(&oracle, 5)?;
+        let from = crate::chain::wall_clock_slot();
+        let authored = (from..from + WALK)
+            .filter(|&slot| matches!(chain.author_block(slot), Ok(Some(_))))
+            .count();
+        assert!(
+            authored > 1,
+            "the chain must reach the current epoch to refine"
+        );
+
+        // The same count, which is the case that used to collide, and the
+        // two salts the run really uses: its honest submission's and the
+        // distributed report's.
+        let one = chain.guarantee_work(vec![work_item_that_exports(4, [1u8; 32])], 0)?;
+        let two = chain.guarantee_work(vec![work_item_that_exports(4, [2u8; 32])], 0)?;
+
+        assert_eq!(
+            one.report.package_spec.exports_count, two.report.package_spec.exports_count,
+            "the collision is only interesting when the counts agree"
+        );
+        assert_ne!(
+            one.report.package_spec.exports_root.0, two.report.package_spec.exports_root.0,
+            "two packages with different salts must export under different roots, or an \
+             import cannot name one of them without naming the other"
+        );
+        assert_ne!(
+            one.segments, two.segments,
+            "and the segments under those roots must differ, which is what makes the roots \
+             differ"
+        );
+        Ok(())
+    }
+
+    /// The exported segments come back, not just their count and root.
+    ///
+    /// They are what a lane has to *serve* when the reference guaranteed
+    /// the package and the NUT did not: the NUT then holds none of them and
+    /// an importing package submitted to it has to be fetched for. Refine
+    /// produces them inside the engine and keeps the only copy in the
+    /// authoring harness's import database, which is where the oracle reads
+    /// them from -- so this asserts the read works, and would catch the
+    /// engine filing them somewhere else.
+    ///
+    /// The count is `get_num_segments(exports_count)`, not `exports_count`:
+    /// the proof pages travel with the exports under the same root.
+    #[test]
+    fn the_exported_segments_come_back_and_not_only_their_root() -> Result<(), ChainError> {
+        let oracle = Oracle::for_tests();
+        let chain = RefChain::tiny(&oracle, 5)?;
+        let from = crate::chain::wall_clock_slot();
+        let authored = (from..from + WALK)
+            .filter(|&slot| matches!(chain.author_block(slot), Ok(Some(_))))
+            .count();
+        assert!(
+            authored > 1,
+            "the chain must reach the current epoch to refine"
+        );
+
+        let exporting = chain.guarantee_work(vec![work_item_that_exports(4, [9u8; 32])], 0)?;
+        assert_eq!(exporting.report.package_spec.exports_count, 4);
+        assert!(
+            exporting.segments.len() >= 4,
+            "four exports must come back as at least four segments, with the              proof pages beside them; got {}",
+            exporting.segments.len()
+        );
+        for (i, segment) in exporting.segments.iter().enumerate() {
+            assert_eq!(
+                segment.len(),
+                jam_types::SEGMENT_LEN,
+                "segment {i} is not a whole segment"
+            );
+        }
+
+        // The control. A package that exported nothing has no root to file
+        // segments under, so the lane must get an empty vector rather than
+        // some other package's.
+        let plain =
+            chain.guarantee_work(vec![work_item_with_payload(b"no exports".to_vec())], 0)?;
+        assert!(
+            plain.segments.is_empty(),
+            "a package that exported nothing must carry no segments; got {}",
+            plain.segments.len()
+        );
+        Ok(())
+    }
 
     /// A package asked to export segments exports them, and one that is not
     /// asked exports nothing.

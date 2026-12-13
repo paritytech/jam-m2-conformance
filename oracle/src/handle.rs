@@ -621,6 +621,12 @@ fn dispatch(sessions: &mut Sessions, request: Message) -> Message {
                 shard_justifications,
                 audit_justifications,
                 segment_justifications,
+                // The engine's own `D(v)`, from the same function
+                // `CodeBundle` answers with. Sent here so a caller that
+                // only ever asks `MakeAvailable` -- which is every caller
+                // in the harness -- does not have to code the bundle a
+                // second time to learn it.
+                recovery_threshold: jam_node::hazmat::erasure::recovery_threshold(count) as u16,
             }
         }
 
@@ -884,12 +890,29 @@ fn dispatch(sessions: &mut Sessions, request: Message) -> Message {
                 Ok(guarantee) => guarantee,
                 Err(e) => return Message::Error(format!("compose guarantee: {e}")),
             };
+            // The exported segments, read back out of the harness's own
+            // import database rather than recomputed. `try_compose_report`
+            // files them there so a later importing package can resolve
+            // against them; the same store is the only place outside the
+            // engine they exist at all, and a harness that rebuilt them
+            // would be serving the node a second implementation of refine.
+            //
+            // Absent when the package exported nothing, which is the honest
+            // answer and not a failure: most packages in a run export none.
+            let segments = s
+                .harness
+                .import_database
+                .segments
+                .get(&report.package_spec.exports_root)
+                .map(|segments| segments.iter().map(|s| s.to_vec()).collect())
+                .unwrap_or_default();
             Message::GuaranteedWork {
                 package: wire.encode(),
                 extrinsics: xts.into_iter().collect(),
                 report: report.encode(),
                 bundle: bundle.to_vec(),
                 guarantee: guarantee.encode(),
+                segments,
             }
         }),
 

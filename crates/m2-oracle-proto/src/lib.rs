@@ -34,7 +34,12 @@ use codec::{Decode, Encode};
 /// It is hand-bumped, which is why [`ShapeProbe`] exists beside it: this
 /// catches a change somebody declared, and once the oracle carries its own
 /// copy of this file the change that matters is the one nobody did.
-pub const PROTOCOL_VERSION: u16 = 10;
+/// **11 as of 2026-12-13**: `GuaranteedWork` gained the exported segments
+/// and `AvailableShards` gained `recovery_threshold`. Both are additions a
+/// stale oracle would answer without, and the client would read the next
+/// field in their place rather than fail -- which is the silent misread
+/// this constant exists to turn into an error.
+pub const PROTOCOL_VERSION: u16 = 11;
 
 /// Largest frame either side will read, matching the fuzz protocol's.
 pub const MAX_MESSAGE_SIZE: u32 = 256 * 1024 * 1024;
@@ -477,6 +482,15 @@ pub enum Message {
         audit_justifications: Vec<Vec<u8>>,
         /// CE 140's, per validator and then per segment index.
         segment_justifications: Vec<Vec<Vec<u8>>>,
+        /// `D(v)`: how many of these shards reconstruct what they code.
+        ///
+        /// Carried rather than derived. It is the engine's
+        /// `hazmat::erasure::recovery_threshold` of the shard count, and a
+        /// lane that recomputed it would be holding a second copy of a
+        /// consensus quantity -- the mistake `findings.md` §64 is about.
+        /// The N4 fetch rows need it to say how many distinct validators a
+        /// node reconstructing a segment must have asked.
+        recovery_threshold: u16,
     } = 55,
 
     /// Put assurances into the session's pool, as a validator does with
@@ -562,6 +576,16 @@ pub enum Message {
         report: Vec<u8>,
         bundle: Vec<u8>,
         guarantee: Vec<u8>,
+        /// The segments this package exported, `SEGMENT_LEN` bytes each,
+        /// in export order. Empty when it exported nothing.
+        ///
+        /// Needed because the harness has to *serve* these: a package the
+        /// reference guaranteed on a core the NUT does not hold is one
+        /// whose segments only the reference has, and an importing package
+        /// submitted to the NUT then has to be fetched for over CE
+        /// 139/140. Refine produces them inside the engine and keeps no
+        /// other copy.
+        segments: Vec<Vec<u8>>,
     } = 29,
     /// Pool a guaranteed work-report, so the next block this session
     /// authors can carry it.
@@ -1098,6 +1122,7 @@ mod tests {
                 report: vec![0xef; 16],
                 bundle: vec![0x11; 64],
                 guarantee: vec![0x22; 24],
+                segments: vec![vec![0x33; 8], vec![0x44; 8]],
             },
             Message::TicketCtx(1),
             Message::TicketContext {
@@ -1226,6 +1251,7 @@ mod tests {
                 shard_justifications: vec![vec![0x2d; 33], vec![0x2e; 33]],
                 audit_justifications: vec![vec![0x2f; 66], vec![0x30; 66]],
                 segment_justifications: vec![vec![vec![0x31; 34]], vec![vec![0x32; 34]]],
+                recovery_threshold: 3,
             },
             Message::CheckSegmentShard {
                 erasure_root: [0x23; 32],
