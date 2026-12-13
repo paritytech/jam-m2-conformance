@@ -525,6 +525,46 @@ mod row_tests {
         );
     }
 
+    /// A node that fetches a preimage and never carries it.
+    ///
+    /// The one row in this lane the stand-in cannot pose: inclusion is
+    /// modelled there from the same condition the row reads, so the check
+    /// could not fail however the stand-in behaved, and for a while nothing
+    /// anywhere had seen it fail (`findings.md` §66). Soft, because
+    /// `simple.md:705-707` says a node *can* use the preimage, not that the
+    /// next block it authors must carry it.
+    #[test]
+    fn a_preimage_fetched_and_never_carried_fails_the_inclusion_row() {
+        let carried = run(includes_obtained(&ctx(
+            vec![request(true, true)],
+            vec![HASH],
+        )));
+        assert!(
+            carried
+                .iter()
+                .any(|r| r.name == "n6_preimage_included" && r.outcome == Outcome::Pass),
+            "a node that carried what it fetched passes: {:?}",
+            carried
+                .iter()
+                .map(|r| (r.name, r.outcome))
+                .collect::<Vec<_>>()
+        );
+
+        let dropped = run(includes_obtained(&ctx(
+            vec![request(true, true)],
+            Vec::new(),
+        )));
+        assert!(
+            dropped.iter().any(|r| r.name == "n6_preimage_included"
+                && matches!(r.outcome, Outcome::Fail(Severity::Soft))),
+            "a node that asked, was served, and carried nothing fails: {:?}",
+            dropped
+                .iter()
+                .map(|r| (r.name, r.outcome))
+                .collect::<Vec<_>>()
+        );
+    }
+
     /// The gossip row names the neighbours it expects, and an announcement
     /// to someone else is not evidence.
     #[test]
