@@ -584,10 +584,40 @@ pub async fn drive_availability(
     // Honest ones only. The spoiled half exists to be refused, and the
     // reference engine would refuse it too.
     pool: impl Fn(&jamnp_s::codec::ce141_145::Assurance, u16),
+    // What this run has already made each validator do to the node, so the
+    // serve rows are not asked to grade the consequences of it.
+    serve_faults: &Arc<Mutex<ServeFaults>>,
 ) -> bool {
     // Its own index, because that is the shard a validator is entitled to:
     // `simple.md:523-556` is a validator fetching the piece it must assure.
     let shard_index = peer;
+
+    // **Not from the peer this run told to lie.** `spoil_the_first_asker`
+    // makes one validator serve the node a justification that will not
+    // walk, and polkajam answers by closing that validator's connection --
+    // which is the behaviour the CE 137 fetch row exists to reward. Asking
+    // the same validator to be served *by* the node afterwards grades the
+    // node on a relationship the harness deliberately broke.
+    //
+    // It did exactly that in `n4-ce141-1`: validator 1 lied at six seconds
+    // in, the node closed the connection, and the harness got its own
+    // request through only at 392 seconds of a 420-second run, over CE
+    // 138, 139 and 140, and was answered by silence on all three. Four
+    // Hard rows failed a node that had done the right thing twice
+    // (`findings.md` §70).
+    //
+    // The other four validators ask, so the rows are still graded; a run
+    // where every peer were spoiled would report them unexercised through
+    // the controls they already have, which is the honest answer.
+    let lied_to_the_node = fetch_shards && this_peer_lied_to_the_node(serve_faults, peer);
+    if lied_to_the_node {
+        eprintln!(
+            "[availability] validator {peer} does not ask the NUT for shards: this run had \
+             it serve a justification that will not walk, and a node that closed the \
+             connection for it is not refusing to serve"
+        );
+    }
+    let fetch_shards = fetch_shards && !lied_to_the_node;
 
     // Whether the fetches actually reached the node. A refusal counts --
     // that is an answer, and the serve rows grade it. What does not count
@@ -1364,7 +1394,8 @@ pub fn hold_report_shards(
     let mut input: &[u8] = &plan.report_wire;
     let Ok(report) = <jam_std_common::WorkReport as Decode>::decode(&mut input) else {
         eprintln!(
-            "[availability] the distributed report would not decode, so the harness holds no              shards of it: the NUT's CE 137 fetches will be refused"
+            "[availability] the distributed report would not decode, so the harness holds no \
+             shards of it: the NUT's CE 137 fetches will be refused"
         );
         return;
     };
@@ -1378,7 +1409,8 @@ pub fn hold_report_shards(
         Ok(shards) => shards,
         Err(e) => {
             eprintln!(
-                "[availability] the harness could not code the report it distributed, so it                  holds no shards of it: {e}"
+                "[availability] the harness could not code the report it distributed, so it holds \
+                 no shards of it: {e}"
             );
             return;
         }
@@ -1396,7 +1428,8 @@ pub fn hold_report_shards(
         return;
     }
     eprintln!(
-        "[availability] the harness holds {} shard(s) of root {}: the NUT can fetch its own and          assure core {}",
+        "[availability] the harness holds {} shard(s) of root {}: the NUT can fetch its own and \
+         assure core {}",
         shards.bundle_shards.len(),
         hex8(&plan.erasure_root),
         plan.core,
@@ -1460,6 +1493,18 @@ pub fn hold_report_shards(
 ///
 /// A cohort of one is left alone for the same reason: spoiling it would
 /// leave nowhere to turn.
+/// Whether this run has already had `peer` serve the node a bad reply.
+///
+/// Split out so it can be tested without driving a connection: the
+/// question is about the fault table alone, and the table is written by
+/// whichever guarantor the node asked first.
+fn this_peer_lied_to_the_node(faults: &Mutex<ServeFaults>, peer: u16) -> bool {
+    lock(faults)
+        .shard
+        .iter()
+        .any(|(validator, _)| *validator == peer)
+}
+
 fn spoil_the_cohort(cohort: &[u16]) -> ServeFaults {
     ServeFaults {
         shard: Vec::new(),
@@ -1680,7 +1725,8 @@ mod tests {
         );
         assert_eq!(
             wrong[2], honest[2],
-            "the justification is untouched: one fault per reply, or the row              cannot say which one the node caught"
+            "the justification is untouched: one fault per reply, or the row cannot say which one \
+             the node caught"
         );
     }
 
@@ -1853,6 +1899,37 @@ mod tests {
             faults.segment.is_empty(),
             "the distributed package exports nothing, so CE 139/140 have no reply to spoil"
         );
+    }
+
+    /// The liar does not then ask the node to serve *it*.
+    ///
+    /// polkajam closes the connection of a validator that served it a
+    /// justification which will not walk -- correctly, and the CE 137
+    /// fetch row is about a node doing exactly that. A harness that then
+    /// asked the same validator for shards graded the node on a
+    /// relationship the harness had broken, and `n4-ce141-1` failed four
+    /// Hard rows that way (`findings.md` §70).
+    #[test]
+    fn the_validator_this_run_told_to_lie_does_not_ask_to_be_served() {
+        let faults = Mutex::new(spoil_the_cohort(&[1, 2, 3]));
+        for peer in [1, 2, 3] {
+            assert!(
+                !this_peer_lied_to_the_node(&faults, peer),
+                "before anyone asks, nobody has lied: {peer}"
+            );
+        }
+        // The node asks validator 2 first, so validator 2 becomes the liar.
+        assert!(shard_fault_for(&faults, 2).is_some());
+        assert!(
+            this_peer_lied_to_the_node(&faults, 2),
+            "and is left out of the fetches that grade the node's serving"
+        );
+        for honest in [1, 3] {
+            assert!(
+                !this_peer_lied_to_the_node(&faults, honest),
+                "validator {honest} served nothing wrong and still asks"
+            );
+        }
     }
 
     /// A cohort of one is left alone: spoiling it would leave the node

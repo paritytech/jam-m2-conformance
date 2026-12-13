@@ -1342,7 +1342,9 @@ fn plan_package_for_this_run(
             solicits: false,
         }),
         None => eprintln!(
-            "[assignment] dropping the importing submission: slot {slot} is past the epoch              the view resolves, so N3's CE 134 mapping row and N4's CE 139/140 fetch row              are not exercised"
+            "[assignment] dropping the importing submission: slot {slot} is past the epoch the \
+             view resolves, so N3's CE 134 mapping row and N4's CE 139/140 fetch row are not \
+             exercised"
         ),
     }
     Ok(plans)
