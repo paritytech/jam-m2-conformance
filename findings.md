@@ -6314,21 +6314,33 @@ row cannot state its central assertion until `our_shard_index` is reachable,
 and no amount of reading the harness would have shown that — it took a live
 node asking for an index the harness thought was wrong.
 
-### What it would take
+### What it would take — asked for 2026-12-12, polkajam #1445
 
-One function in `hazmat`, next to `erasure::recovery_threshold`:
+Two names added to the `hazmat::availability` module that already exists —
+it carries the justification builders and checkers from #1378 and #1401:
 
 ```rust
 pub mod availability {
-    pub use crate::availability::{availability_shard_indices, our_shard_index};
+    pub use crate::availability::{
+        availability_shard_indices,
+        net::protocol::{ /* unchanged */ },
+        our_shard_index,
+    };
 }
 ```
 
-and one oracle message pair carrying it. Neither changes a type that derives
-`Encode`, so neither trips the rule `polkajam.pin` records about deviations.
+and, once they land, one oracle message pair carrying them. Neither changes a
+type that derives `Encode`, so neither trips the rule `polkajam.pin` records
+about deviations.
 
-Until then the fetch row is three assertions rather than four, and this entry
-is why.
+The first draft of this entry proposed *creating* `hazmat::availability`, not
+adding to it. The module was already there; the read that missed it stopped
+one line short of the declaration. Worth recording next to §9's lesson — read
+what `hazmat` exports before designing around it — because this is the second
+time the same file has been read too narrowly.
+
+Until it lands the fetch row is three assertions rather than four, and this
+entry is why.
 
 ## 65. The shard fault is posed, polkajam retries, and the first way of posing it graded nothing a third of the time
 
@@ -6399,3 +6411,119 @@ And the index check is still the weaker substitute §64 describes. A node that
 consistently asked for one wrong index would pass every check in this row.
 Closing that needs `availability::our_shard_index` out of `jam-node`, which
 is still the one outstanding ask.
+
+## 66. The audit §58 asked for found no engine-leaning proof left, and two rows nothing had ever seen fail
+
+**Status:** audited 2026-12-13, two gaps closed.
+
+§58 ended with a warning and no sweep behind it:
+
+> Worth checking elsewhere: this is unlikely to be the only proof in
+> `m2-sim` that leans on the engine doing something wrong rather than on the
+> stand-in doing it. Nobody has audited for that.
+
+Audited now. The warning was wrong, and something else was wrong instead.
+
+### No proof leans on the engine any more
+
+Every fault in `m2-sim` is posed by the stand-in, by one of three
+mechanisms, and the engine's cooperation is a precondition in none of them:
+
+- **Wire faults** — the stand-in writes the wrong bytes, or resets, or stays
+  silent. Most of the vocabulary. Nothing reaches the engine at all.
+- **Body rewrites** — `ServesDuplicateTicket`, `ServesTicketsInTail`,
+  `AssuranceIncludesInvalid`. The engine authors honestly and the stand-in
+  edits the extrinsic afterwards, leaving the header alone so the block keeps
+  the hash it was announced under. These exist *because* the engine will not
+  produce the body, which is the opposite of leaning on it.
+- **A declined turn** — `AssuranceCostsTheSlot`, the §58 repair itself.
+
+The engine does appear in several tests as a *precondition*: the chain has to
+be walked to the wall clock before it will refine, and `n3_ce134`,
+`n3_ce135` and `n5` all say so. That is not the §58 failure mode. Those
+either assert the precondition held (`assert!(authored > 1, ...)`) or fail
+loudly when it stops holding; none of them need the engine to be *wrong*.
+
+The suite is also structurally immune to the silent version of this. All
+seventeen copies of `failed()` require the row to be **present and failing**,
+and the helper carries its own reason:
+
+> Not `!passed`: a row the grading never produced is not a row that caught
+> anything, and accepting its absence as proof would be the same vacuous
+> pass the lanes' own controls exist to prevent.
+
+The two test files that define no helpers guard the same way, with an
+explicit `!graded.is_empty()`. §58 went red rather than quietly green for
+exactly this reason, which is why it was findable at all.
+
+### What the sweep found instead
+
+Asking a blunter question — *which rows are asserted to pass somewhere and
+have never been seen to fail anywhere* — turns up a different gap. Across
+`m2-sim`'s tests and `m2-scenario`'s row tests: 80 rows pass-asserted, 92
+ever seen failing, 15 in the first set and not the second. Of those fifteen:
+
+- ten were proof-shaped in a way a first pass missed — asserted through
+  `!= Outcome::Pass`, or through a fault table whose row name is a loop
+  variable, or (the CE 138 rows) generated from the same `{prefix}` template
+  as a CE 137 row that *has* been seen to fail;
+- one, `emulated_author_announces`, is a harness control rather than a
+  conformance check, and no node fault can move it by design;
+- **two had nothing behind them anywhere.**
+
+**`n4_ce139_140_answered`.** `ShardRefused` resets CE 137/138 and
+`SegmentsRefused` resets CE 148, but nothing reset CE 139/140 — the
+protocols CE 148 is the optional shortcut *for*. A node that served bundle
+shards and refused every segment shard would have passed the lane.
+
+**`n6_preimage_included`.** Worse, because it could not have failed. The
+stand-in authors nothing, so `n6_sim_it` models inclusion:
+
+```rust
+let included = requests.iter()
+    .filter(|r| r.answered && r.served_matches_hash)
+```
+
+and the row then asks whether `included` contains what was asked for —
+which is the same condition, so the check passed by construction however the
+node behaved. The test said where the real proof lived:
+
+> Both directions of the rows that read this are graded in `scenarios::n6`'s
+> own tests, where the context is explicit.
+
+True of `n6_mismatched_preimage_not_included`. Not true of
+`n6_preimage_included`, which appeared in `scenarios/n6.rs` exactly once, at
+its own definition. The pointer was written in good faith and nobody
+followed it.
+
+### The fixes
+
+`SimFault::SegmentShardsRefused` resets CE 139/140, mirroring
+`ShardRefused`, and `n4_sim_it` now asserts it fails the Hard answered row
+while CE 137 and CE 138 keep passing — so the row cannot be standing in for
+a node that serves nothing at all.
+
+`n6_preimage_included` gets its proof where the stand-in cannot give one, as
+a row test in `scenarios::n6`: a node that asked, was served a blob that
+hashes right, and carried nothing fails Soft; one that carried it passes.
+
+Two comments were corrected for saying the wrong thing about who poses a
+fault. `AssuranceCostsTheSlot`'s own documentation still described the
+engine refusing to compose — the mechanism §58 removed — which would have
+told the next reader the dependency was live. And `n4_inclusion_sim_it`
+credited the engine with filtering the wrong-anchor assurance when
+`carry_refused_assurances` does it in the stand-in, four lines away.
+
+### What to take from it
+
+The thing §58 warned about had already been fixed everywhere it existed; the
+warning outlived the problem. What it did not warn about was the quieter
+case — not a proof leaning on somebody else's bug, but a proof that was
+never there, with a comment pointing at where it supposedly was.
+
+A pointer to a proof is not a proof. Both gaps here were documented
+honestly and in detail by people who believed the coverage existed
+elsewhere, and both survived review for that reason. The cheap defence is
+mechanical: cross-reference the rows asserted to pass against the rows ever
+seen to fail, and read whatever is left by hand. That took an afternoon and
+is worth repeating whenever a lane is called complete.

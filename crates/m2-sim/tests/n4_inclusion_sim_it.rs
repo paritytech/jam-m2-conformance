@@ -296,10 +296,13 @@ async fn the_inclusion_checks_catch_a_node_that_mishandles_the_assurances_it_is_
     // anchor, another validator's signature, or a bit for a core carrying
     // nothing, by validator index -- then lands in a block.
     //
-    // The wrong-anchor fault cannot reach a block even here: the engine
-    // files assurances by anchor and the author reads only the entry for its
-    // parent, so a hash nothing was authored on top of is pooled and never
-    // carried. That the other two do is what makes the row fail.
+    // The wrong-anchor fault cannot reach a block even here, and the filter
+    // is the stand-in's own: `carry_refused_assurances` keeps only what was
+    // anchored on the block's parent, because an assurance naming a hash
+    // nothing was authored on top of is not one any author would carry.
+    // Said plainly because it would otherwise read as the engine's doing,
+    // and a fault nobody can say who poses has a shelf life (`findings.md`
+    // §58). That the other two reach a block is what makes the row fail.
     let includes = grade(SimFault::AssuranceIncludesInvalid).await;
     assert!(
         failed(&includes, "n4_ce141_invalid_assurance_excluded"),

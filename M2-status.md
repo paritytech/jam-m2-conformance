@@ -752,7 +752,7 @@ hidden it.
 | Milestone | Lanes | Coverage | Status |
 |---|---|---|---|
 | **M2-A** — Foundations live | N0, N1 | 6 / 41 | ✅ **complete** — §1 |
-| **M2-B** — Self-tested | N2 | 8 / 41 | ✅ **complete** — the N2 lane is complete, and the self-test mechanism now covers every implemented lane: 97 named faults, 27 integration tests, one file per lane. See below |
+| **M2-B** — Self-tested | N2 | 8 / 41 | ✅ **complete** — the N2 lane is complete, and the self-test mechanism now covers every implemented lane: 106 named faults, 27 integration tests, one file per lane. See below |
 | **M2-C** — Guaranteeing | N3 | 21 / 41 | ✅ **complete** — the lane runs against polkajam and every submission row is held to the fault bar (`m2-sim/tests/n3_*_sim_it.rs`, 36 tests) |
 | **M2-D** — Availability | N4 | 30 / 41 | ✅ **complete** — the lane runs; serve, assurance and inclusion rows all proven by injected faults (`n4_sim_it.rs`, `n4_inclusion_sim_it.rs`, 14 tests) |
 | **M2-E** — Audit & preimages | N5, N6 | 41 / 41 | ◑ **half** — N6 complete and passing (2026-11-20, `n6_sim_it.rs`, 9 tests). **N5's CE 144 announce lane built 2026-12-03**, receive-only and format-independent, every row posed against a stand-in (`n5_sim_it.rs`, 8 faults) **and run live 2026-12-03** (`n5-live-1`): every duty row hard-passed, the format row the only N5 failure. **CE 147's serve side added 2026-12-04** (`n5_ce147_sim_it.rs`, 4 faults) and run live: all three rows hard-pass in `ce147-root-2` — the node serves bundles to auditors, refuses one it never held, and the bytes it serves erasure-code to the root they were asked for, which took asking about a second, non-exporting package (§50). **CE 145 added 2026-12-04** (8 more faults in `n5_sim_it.rs`): seven rows over the judgment the announcement promised, including a signature the harness verifies outright. Until that day the emulator *reset* every judgment the node published (§51). Still half, because the CE 147 request side and both receive sides are unbuilt — the CE 144 one blocked by §32, the CE 145 one by a scenario rather than a format. See below |
@@ -949,7 +949,7 @@ assertable for a fault delivered over CE 132. DESIGN §10 and §11 N2 record eac
 
 *Proven by deliberately faulty simulated clients* now **holds across every implemented
 lane**. The machinery — an in-process transport, a virtual clock and `m2-sim`, a node-shaped
-stand-in that can be broken in one named way at a time — carries 97 named faults and 27
+stand-in that can be broken in one named way at a time — carries 106 named faults and 27
 integration tests, one file per lane: each row is shown to pass against an honest simulated
 node and to *fail, present in the report*, against one that gets exactly that thing wrong.
 
@@ -1407,7 +1407,7 @@ narrowest, so what follows is a list of real gaps rather than of unstarted work.
   N1 and N2 were the only lanes and they count 65 rows, of which 38 were then proven. That
   arithmetic no longer describes anything: four more lanes have landed, each with its own
   fault file. Rather than invent a new total, the current state is the per-lane files
-  themselves — `crates/m2-sim/tests/`, 19 of them, 27 tests, 97 named faults. The two
+  themselves — `crates/m2-sim/tests/`, 19 of them, 27 tests, 106 named faults. The two
   sections are kept for the method they describe and the ten rows they rule out of scope,
   not for their totals.
 - **Negative testing now exists in every implemented lane.** 85 named `SimFault` variants

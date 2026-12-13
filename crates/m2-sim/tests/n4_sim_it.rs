@@ -290,6 +290,7 @@ async fn the_n4_availability_checks_catch_a_node_that_serves_wrongly() {
             SimFault::SegmentJustificationBad,
             "n4_ce140_justifications_verify",
         ),
+        (SimFault::SegmentShardsRefused, "n4_ce139_140_answered"),
         (SimFault::SegmentsRefused, "n4_ce148_answered"),
         (SimFault::SegmentsRagged, "n4_ce148_segments_are_whole"),
         (SimFault::SegmentsShort, "n4_ce148_one_segment_per_request"),
@@ -358,6 +359,21 @@ async fn the_n4_availability_checks_catch_a_node_that_serves_wrongly() {
         "and declining is soft, because `simple.md:663` allows the fallback: {:?}",
         outcomes_of(&no_segments, "n4_ce148_answered")
     );
+
+    // Refusing CE 139/140 is not refusing everything. CE 148 is the optional
+    // shortcut and these are what it falls back to, so a node that resets
+    // them has refused the obligation itself -- but it has not refused the
+    // bundle shard, and the CE 137/138 rows must still say so. Without this
+    // the Hard row above could be standing in for a node that serves nothing
+    // at all, which is a different defect.
+    let no_segment_shards = grade(SimFault::SegmentShardsRefused).await;
+    for row in ["n4_ce137_answered", "n4_ce138_answered"] {
+        assert!(
+            passed(&no_segment_shards, row),
+            "refusing CE 139/140 must not disturb {row}; it reported {:?}",
+            outcomes_of(&no_segment_shards, row)
+        );
+    }
 
     // A bad import proof is isolable the same way CE 140's is: the right
     // segments arrive, in the right number, with a proof each, and only the
