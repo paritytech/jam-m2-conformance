@@ -306,9 +306,15 @@ pub enum SimFault {
     ///
     /// The one assurance fault that cannot be posed by rewriting the
     /// authored body, because the point is that **no body is produced**.
-    /// The engine refuses to compose a block whose assurances extrinsic
-    /// names an unengaged core, so a stand-in that pools a peer's false
-    /// claim loses its turn exactly as polkajam does (`findings.md` §22).
+    ///
+    /// Posed by the test rather than here: `n4_lost_turn_sim_it` declines
+    /// the turn outright when this fault is set. It used to be borrowed
+    /// from the engine, which refused to compose a block whose assurances
+    /// extrinsic named an unengaged core -- until polkajam#1420 taught it
+    /// to drop the bad assurance and compose anyway, and the fault became
+    /// unposeable (`findings.md` §58). The assurance is still pooled below
+    /// so the row has something to blame; what has gone is the dependency
+    /// on somebody else's bug.
     ///
     /// This is what `n4_ce141_invalid_assurance_cost_a_block` grades, and
     /// it is the one failure the lane could not previously see: "the node
@@ -2046,10 +2052,12 @@ impl SimNode {
             return;
         }
         let received = m2_reference::assurance::as_received(&assurance, peer);
-        // Pooled without asking whether it holds, which is the whole fault:
-        // the engine will then refuse to compose a block and the slot goes
-        // empty. Checked before `assurance_holds` because the claim this
-        // poses is precisely about an assurance that does *not* hold.
+        // Pooled without asking whether it holds. The engine no longer
+        // refuses such a block -- the lost turn is posed by the test, as
+        // the variant's own documentation says -- but the pool is still
+        // where the false claim has to land for the row to have something
+        // to blame. Checked before `assurance_holds` because the claim
+        // this poses is precisely about an assurance that does *not* hold.
         if self.fault == SimFault::AssuranceCostsTheSlot {
             let _ = self.chain.submit_assurances(&[received]);
             return;
