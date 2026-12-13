@@ -73,6 +73,13 @@
 //! `n4_ce141_sent_before_the_slot` asked whether the lead was positive,
 //! which it is by construction.
 //!
+//! **That row then spent 2026-12-13 failing in the other direction.** Fixed
+//! to a strict `>= 2000 ms`, it soft-failed every assurance polkajam ever
+//! sent: the lane measures arrival, a conforming node measured 1989-1996,
+//! and a row that cannot tell a conforming node from any other says as
+//! little as one that always passes. It now forgives
+//! [`ASSURANCE_LEAD_TOLERANCE_MS`] of delivery.
+//!
 //! [`n4_ce141_inclusion`] was the last of them to be proved. The stand-in
 //! authors through the reference chain, and until `submit_assurance` was
 //! exported there was no way to put an assurance it *received* into a block
@@ -1409,14 +1416,28 @@ pub fn n4_ce141_send(ctx: &N4Ctx) -> Check {
             // positive at all, which it always is by construction: the
             // measurement is time remaining in a slot, and that is never
             // negative. The row passed on every node, conforming or not.
+            //
+            // **Against the nominal lead minus a tolerance, not against
+            // the nominal lead.** The quantity measured is the gap between
+            // *arrival* and the slot, and it carries one-way network delay
+            // and the harness's own scheduling, neither of which the node
+            // can do anything about. polkajam sends at exactly two
+            // seconds; every one of the twenty assurances in
+            // `n4-segfetch-10` measured 1989-1996 ms and every one of them
+            // soft-failed a strict `>= 2000`. A row that fails a node for
+            // being right is §68's defect, softly -- and one that cannot
+            // tell a conforming node from any other carries no
+            // information in either direction.
             results.push(log::check_detail(
                 "n4_ce141_sent_before_the_slot",
-                seen.lead_ms >= ASSURANCE_LEAD_MS,
+                seen.lead_ms >= ASSURANCE_LEAD_MS - ASSURANCE_LEAD_TOLERANCE_MS,
                 Severity::Soft,
                 || {
                     format!(
                         "the assurance for anchor {} arrived with {} ms of its slot left; \
-                         `simple.md:682-683` asks for roughly {ASSURANCE_LEAD_MS} ms",
+                         `simple.md:682-683` asks for roughly {ASSURANCE_LEAD_MS} ms, and \
+                         this run allows {ASSURANCE_LEAD_TOLERANCE_MS} ms of that for \
+                         delivery",
                         short(&seen.anchor),
                         seen.lead_ms
                     )
@@ -1457,6 +1478,19 @@ pub fn n4_ce141_inclusion(ctx: &N4Ctx) -> Check {
         // slots into eight hard failures in the first live run -- which
         // reads as eight defects.
         let mut lost: Vec<LostTurn> = Vec::new();
+        // Offers the node never got a chance to include, counted rather
+        // than listed, for the reason beside `lost` and because
+        // [`Control::absent`] says in its own documentation that a lane
+        // branching on the control "emits this **once**".
+        //
+        // One row per offer is what this did until 2026-12-13, and it is
+        // how 184 identical lines came to be 45% of a live report -- with
+        // the twenty-one offers the row really graded somewhere inside
+        // them. The absence is worth saying; saying it once per peer per
+        // slot buries what it is there to make visible. The node authors a
+        // minority of slots by construction, so most offers can never be
+        // graded and this is a property of the chain, not a defect.
+        let mut no_opportunity = 0usize;
         for offered in &ctx.assurances_offered {
             // A node that authored nothing after the offer usually had no
             // chance to include it, and saying so is not the same as
@@ -1482,14 +1516,7 @@ pub fn n4_ce141_inclusion(ctx: &N4Ctx) -> Check {
                             }),
                         }
                     }
-                    _ => results.push(
-                        Control::new(
-                            "n4_ce141_inclusion_not_exercised",
-                            "a NUT block whose parent is the block the assurance anchors",
-                            false,
-                        )
-                        .absent("n4_ce141_inclusion_not_exercised"),
-                    ),
+                    _ => no_opportunity += 1,
                 }
                 continue;
             }
@@ -1521,6 +1548,25 @@ pub fn n4_ce141_inclusion(ctx: &N4Ctx) -> Check {
                     },
                 )),
             }
+        }
+
+        // The offers nothing could be concluded from, once, with the count
+        // that says how much of the run they were.
+        if no_opportunity > 0 {
+            let offered = ctx.assurances_offered.len();
+            results.push(log::check_detail(
+                "n4_ce141_inclusion_not_exercised",
+                false,
+                Severity::Soft,
+                move || {
+                    format!(
+                        "{no_opportunity} of {offered} offered assurance(s) were never \
+                         followed by a NUT block whose parent is the block they anchor, so \
+                         the inclusion rules could not be judged on them; a pass would claim \
+                         coverage the run did not have"
+                    )
+                },
+            ));
         }
 
         // One row per lost turn, naming every peer whose false claim could
@@ -1583,6 +1629,20 @@ pub fn n4_ce141_inclusion(ctx: &N4Ctx) -> Check {
 /// Two seconds, as the text says. The row that reads it is Soft, because
 /// "roughly" is not a number a node can be hard-failed on.
 pub const ASSURANCE_LEAD_MS: i64 = 2_000;
+
+/// How much of [`ASSURANCE_LEAD_MS`] the row forgives.
+///
+/// The lane measures when an assurance *arrived*, which is the only thing
+/// it can see, and that is later than when the node sent it by the network
+/// delay plus whatever the harness took to timestamp it. A node sending at
+/// exactly the nominal lead therefore always measures under it.
+///
+/// A quarter of a second: two orders of magnitude above the single-digit
+/// milliseconds a loopback run actually loses, and far below any lead a
+/// node could claim was "roughly two seconds". It is a tolerance on the
+/// harness's measurement, not a loosening of the rule -- the row still
+/// fails a node that assures hundreds of milliseconds late.
+pub const ASSURANCE_LEAD_TOLERANCE_MS: i64 = 250;
 
 /// Every N4 check.
 pub fn all(ctx: &N4Ctx) -> Vec<Check> {
@@ -2261,6 +2321,88 @@ mod tests {
             out.iter().any(|(n, o)| n == "n4_ce141_sent_before_the_slot"
                 && *o == Outcome::Fail(Severity::Soft)),
             "{out:?}"
+        );
+    }
+
+    /// A node sending at exactly the nominal lead is not late.
+    ///
+    /// The lane measures arrival, so a conforming node always measures
+    /// under two seconds by however long delivery took. Against a strict
+    /// `>= 2000` every assurance polkajam sent in `n4-segfetch-10` -- all
+    /// twenty, at 1989-1996 ms -- soft-failed. 1994 is the live median.
+    #[test]
+    fn delivery_latency_is_not_lateness() {
+        let seen = |lead_ms: i64| AssuranceSeen {
+            from: 5,
+            anchor: [0x22; 32],
+            cores: vec![0],
+            fault: None,
+            lead_ms,
+            reported_cores: vec![0],
+        };
+        let verdict = |lead_ms: i64| {
+            let ctx = N4Ctx {
+                assurances_seen: vec![seen(lead_ms)],
+                ..Default::default()
+            };
+            results(n4_ce141_send(&ctx))
+                .into_iter()
+                .find(|(n, _)| n == "n4_ce141_sent_before_the_slot")
+                .map(|(_, o)| o)
+                .expect("the row grades the lead")
+        };
+        assert_eq!(
+            verdict(1_994),
+            Outcome::Pass,
+            "the live measurement of a node sending at exactly two seconds"
+        );
+        assert_eq!(
+            verdict(ASSURANCE_LEAD_MS - ASSURANCE_LEAD_TOLERANCE_MS),
+            Outcome::Pass,
+            "the tolerance is inclusive at its edge"
+        );
+        assert_eq!(
+            verdict(ASSURANCE_LEAD_MS - ASSURANCE_LEAD_TOLERANCE_MS - 1),
+            Outcome::Fail(Severity::Soft),
+            "and a millisecond past it is late"
+        );
+    }
+
+    /// Offers the node could not have included are one row, not one each.
+    ///
+    /// A live run offers an assurance per peer per slot and the node
+    /// authors a minority of slots, so most offers can never be graded.
+    /// Reported one apiece they were 184 of a 406-row report, with the
+    /// twenty-one the row really graded lost inside them.
+    #[test]
+    fn offers_with_no_opportunity_are_reported_once() {
+        let offer = |validator: u16| AssuranceOffered {
+            validator,
+            anchor: [0x33; 32],
+            cores: vec![0],
+            sent_in_slot: 10,
+            included: false,
+            had_opportunity: false,
+            cost_a_slot: None,
+            fault: None,
+        };
+        let ctx = N4Ctx {
+            assurances_offered: (1..=5).map(offer).collect(),
+            ..Default::default()
+        };
+        let out = results(n4_ce141_inclusion(&ctx));
+        assert_eq!(
+            out.iter()
+                .filter(|(n, _)| n == "n4_ce141_inclusion_not_exercised")
+                .count(),
+            1,
+            "five ungradable offers are one absence, not five: {out:?}"
+        );
+        assert!(
+            out.iter()
+                .any(|(n, o)| n == "n4_ce141_inclusion_not_exercised"
+                    && *o == Outcome::Fail(Severity::Soft)),
+            "and it is still soft rather than a pass: {out:?}"
         );
     }
 
