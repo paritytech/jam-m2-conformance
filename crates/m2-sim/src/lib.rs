@@ -226,6 +226,13 @@ pub enum SimFault {
     SegmentShardsRagged,
     /// Serve fewer slices than the request asked for.
     SegmentShardsShort,
+    /// Reset every CE 139/140 segment-shard request.
+    ///
+    /// The mirror of [`SimFault::ShardRefused`], which resets CE 137/138
+    /// only. Unlike CE 148 there is no fallback to be had: these are the
+    /// protocols the CE 148 shortcut falls *back* to, so refusing them is a
+    /// breach outright and the row that catches it is Hard.
+    SegmentShardsRefused,
     /// Reset every CE 148 segment request.
     ///
     /// Not a breach on its own: a requester is meant to fall back to CE
@@ -2309,6 +2316,12 @@ impl SimNode {
     /// Serve CE 139 or CE 140: one message of slices, then CE 140's
     /// justification per requested index (`simple.md:600-651`).
     async fn serve_segment_shards(&self, send: &mut SendHalf, kind: u8, content: &[u8]) {
+        if self.fault == SimFault::SegmentShardsRefused {
+            // A reset, as `serve_bundle_shard` does: a node with nothing to
+            // serve says so by killing the stream.
+            send.reset(NO_DATA_CODE);
+            return;
+        }
         let Ok(request) = jamnp_s::codec::ce137_148::SegmentShardRequest::decode(&mut &content[..])
         else {
             return;
