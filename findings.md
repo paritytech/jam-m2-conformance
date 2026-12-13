@@ -6527,3 +6527,282 @@ elsewhere, and both survived review for that reason. The cheap defence is
 mechanical: cross-reference the rows asserted to pass against the rows ever
 seen to fail, and read whatever is left by hand. That took an afternoon and
 is worth repeating whenever a lane is called complete.
+
+## 67. Two packages exported the same bytes, so the import named something the node already held
+
+**Status:** found 2026-12-13 on the seventh live run of the new plan, fixed
+the same day.
+
+`n4_ce139_140_fetch` is the row that watches the node fetch an imported
+segment it cannot already have. The plan that makes such a segment exist is
+the one §17 closed on, and it is sound: the harness guarantees a package that exports, distributes the report,
+drives it to availability, and then submits a package that imports from it
+by exports root — a root the NUT guaranteed nothing under and holds no
+segment of.
+
+The node received the importing submission and fetched nothing. Every other
+N4 row passed; this one reported itself unexercised, run after run, with no
+indication that anything had gone wrong.
+
+### What the node was actually told
+
+An import names a segment by its **exports root**, and an exports root is a
+function of the exported bytes and nothing else — not the package hash, not
+the salt in the work item, not the anchor the report was composed against.
+Two packages whose refine produces identical segments are, to an importer,
+the same package.
+
+`work_item_that_exports` built its blobs from the count alone:
+
+```rust
+vec![(i as u8).wrapping_add(1); EXPORT_BLOB_LEN]
+```
+
+The run's honest submission exports `EXPORTS_PER_PACKAGE = 4`. The report
+the harness distributes exports `DISTRIBUTED_EXPORTS = 4`. Same count, same
+bytes, same root. The NUT had already guaranteed and refined the first of
+those itself, so by the time the importing submission arrived the segments
+the import named were sitting in its own store.
+
+polkajam resolves imports in a fixed order
+(`crates/node/src/availability/recovery/mod.rs:1023-1037`): in-memory
+segment cache, then the local store, then proxies if any are configured,
+then CE 148 from the guarantors, and only then CE 139/140 from EC shards.
+Run with `RUST_LOG="info,availability=debug"` it names the branch it took:
+
+```
+1 Segments of SegmentRoot0xf8b552a4… are locally available
+```
+
+It took the second branch, which is correct. It would have been a defect to
+fetch over the network for segments it held. The harness had asked it to
+re-fetch something the harness had already arranged for it to have.
+
+### The fix and the guard
+
+The salt now goes into the exported bytes, not just into the work item:
+
+```rust
+let mut blob = vec![(i as u8).wrapping_add(1); EXPORT_BLOB_LEN];
+blob[..salt.len()].copy_from_slice(&salt);
+```
+
+`two_salts_export_to_two_different_roots` builds the two packages the run
+really uses, asserts their export counts agree — the collision is only
+interesting when they do — and then asserts the roots and the segments
+differ. It was verified to fail without the fix.
+
+### What to take from it
+
+The equality of the two counts was a coincidence. Each was chosen on its own
+and for a good reason — the submission exports four to match the most the
+availability plan will ask for, the distribution exports more than one so
+the row can tell "asked for a segment" from "asked for *the* segment" — and
+nothing anywhere recorded that the two packages had to differ in their
+exported bytes. Both constants now say so.
+
+The general shape is worth stating: wherever a harness builds two things
+that must be distinguishable to the node, the distinguishing has to happen
+in whatever the node actually uses as the name. Here the name was the
+exported bytes, and every other field the two packages differed in —
+hashes, salts, anchors, slots, cores — was invisible to the question being
+asked.
+
+## 68. The segment-fetch row failed a conforming node for doing what the spec says
+
+**Status:** found 2026-12-13, on the first run that ever reached the check.
+Fixed the same day.
+
+With §67 out of the way the node asked. It opened CE 139 to five
+validators and asked each for segment 0 of the harness's exports root and
+for the proof page beside it. The row failed it, Hard, on
+`n4_ce139_140_fetch_asks_a_guarantor`: the node had asked validators that
+were not guarantors of the exporting package.
+
+That check was wrong, and the citation it carried pointed at the reason.
+
+### The two protocols run in opposite directions
+
+CE 137 is fetched for **assurance**. `simple.md:525`:
+
+> This protocol should be used by assurers to request their EC shards from
+> the guarantors of a work-report.
+
+and its wire line, `simple.md:548`, is `Assurer -> Guarantor`.
+
+CE 139/140 is fetched for **reconstruction**. `simple.md:604`:
+
+> This protocol should be used by guarantors to request import segment
+> shards from assurers in order to complete work-package bundles for
+> guaranteeing.
+
+and its wire line, `simple.md:642`, is `Guarantor -> Assurer`.
+
+The failing check cited `simple.md:530-531` — inside CE 137's section — as
+the rule for CE 139/140. The node under test was a guarantor fetching from
+assurers, which is the only thing the spec permits it to be here. Every
+validator outside the cohort is a legitimate target, and the node had asked
+all five.
+
+### What replaced it
+
+`n4_ce139_140_fetch_asks_enough_validators`. Each validator holds one shard
+index per root, so a node reconstructing a segment must have asked enough
+distinct peers to reach `D(v)` shards. That holds without knowing the
+rotation.
+
+The bound is `D(v) - 1`, not `D(v)`, and the subtraction matters. The run
+drives the harness's report to availability, which the NUT assures, so the
+node is holding one shard of that root before it imports anything and needs
+`D(v) - 1` more. A flat `>= D(v)` would fail a node that had counted
+correctly — the same mistake again, from a different direction.
+
+`D(v)` is now carried rather than computed: the oracle answers
+`MakeAvailable` with the engine's own
+`hazmat::erasure::recovery_threshold`, `hold_report_shards` records it on
+the `HarnessRoot` beside the cohort, and the row reads it there. Deriving it
+locally would have been a second copy of a consensus quantity, which is what
+§64 is about.
+
+**It grades exactly what the literal it replaced graded.** `D(6)` is three,
+so the bound is two either way, and the check was written expecting to be
+stronger than it turned out to be. What changed is that the number now moves
+with the validator count instead of coinciding with it, and a test holds
+that: the same two requests pass at `D = 3` and fail at `D = 4`.
+
+The gap that remains is narrower and is §64's. The row asserts how many
+validators were asked, not that their shard *indices* were distinct, because
+the rotation pairing index to validator is private to `jam-node`.
+
+The row's tests were replaced to match. Asking a validator outside the
+cohort now has a test saying it is fine; asking one validator repeatedly has
+a test saying it is not.
+
+### What to take from it
+
+This is the failure the project exists to avoid. A harness that misses a
+defect costs the node's team nothing; a harness that fails a conforming node
+costs them an investigation, and the harness gets the benefit of the doubt
+for as long as it takes them to prove it wrong.
+
+Two things let it through. The row was written from its neighbour — CE 137
+fetch is the counterpart and its code was the obvious template — and what
+got copied along with the shape was an assertion about who may be asked,
+with a line citation that named the right file and the wrong protocol. A
+citation that names a line is not evidence that anything was read at that
+line.
+
+And it was shielded by §67. The check could not fail until the node asked,
+and the node could not ask until the exports-root collision was fixed, so
+every run before that one reported the whole row unexercised and graded
+nothing in it. Two defects in the same path hid each other, and the second
+only became visible once the first was gone. Nothing short of reading the
+spec would have found it earlier.
+
+## 69. Two more ways the fetch row graded nothing: the harness refused what it had asked for, and a check went quiet instead of red
+
+**Status:** both found 2026-12-13, in the same investigation as §67 and §68,
+and fixed the same day. They are recorded together because they are the same
+family — a check that did not run — arrived at from opposite directions.
+
+### The harness reset every request it had spent four runs provoking
+
+With §67 and §68 cleared the node finally asked, and the harness refused it.
+All five streams reset. `segment_shard_reply` has an early exit:
+
+```rust
+if held.segment_count == 0 {
+    return None;
+}
+```
+
+and `hold_report_shards` was recording the distributed report's shards with
+
+```rust
+// The distributed package exports nothing, so there are no slices
+// to serve and CE 139/140 refuse under this root.
+segment_count: 0,
+```
+
+That comment was true when it was written and false by the time it mattered.
+`distributed_item` began exporting earlier the same day — it is half of
+§67's fix — and the zero beside it was left behind. The same change left
+`hold_report_shards` coding the bundle with `Vec::new()` for its segments,
+so the harness was holding shards of a bundle it had erasure-coded without
+the segments the report declared.
+
+Both now come off the plan: `make_available(..., plan.segments.clone(), ...)`
+and `segment_count: plan.segments.len()`. The length, not
+`exports_count`: a shard row is each segment's slice concatenated with
+nothing marking the boundaries, and the proof pages travel under the same
+root and are asked for by index. The live request was `[0, 4]` for a package
+exporting four, where index 4 is a proof page.
+
+The node had done everything right and been refused five times, and the row
+graded what it could see of a conversation the harness had broken.
+
+### A check that stopped appearing rather than failing
+
+`n4_ce139_140_fetch_asks_for_the_imported_segment` is the only check in the
+row that compares what the node asked for against what the run meant it to
+ask for. Everything else in the row is internally consistent — a root the
+harness distributed, more than one peer, a request after the report — and
+would pass for a node that fetched a correct-looking segment nobody had
+offered it.
+
+It is gated on `ctx.imported_segment_index`. `RealRunData` captured that
+by value:
+
+```rust
+imported_segment_index: lock(&data.harness_import_source).map(|from| from.index),
+```
+
+which reads right, and was read before the observation window the
+distributor fills that cell inside. So it was always `None`, the gate was
+always false, and the check was never produced. The row reported Hard pass
+on three checks and nothing anywhere said a fourth existed.
+
+`RealRunData` now holds the `Arc` and the value is read at grading time.
+And the absent case is said out loud rather than left to vanish: when the
+harness made no offer, the row emits a `Control` naming the check that is
+therefore missing.
+
+### And a third, found while fixing the first two
+
+`cargo test --workspace` does not test the oracle. `oracle/` is deliberately
+outside the workspace — it is the one crate that depends on `jam-node` with
+the `hazmat` feature, and keeping it out means the harness does not compile
+the node — but the consequence is that the command everyone runs, and that
+this document quotes as the bar, covers everything except the process the
+whole reference side runs in.
+
+It showed: `Message::GuaranteedWork` gained a `segments` field earlier on
+2026-12-13, and `oracle/tests/socket_it.rs` matched that variant
+exhaustively. The test had not compiled since. Nothing said so, because
+nothing had asked it to compile. It is fixed, and asserts the honest thing
+about the package it builds — one that exports nothing files no segments.
+
+There is no CI in this repository, so the only defence is the habit:
+`cargo test --workspace` **and** `cd oracle && cargo test`, which the
+`PROTOCOL_VERSION` bump should be a standing reminder of, since a shape
+change is exactly when both halves move.
+
+### What to take from it
+
+The first of these is §67's lesson again and needs no second telling: a
+comment that states a premise is a claim with no test behind it, and the
+change that falsifies it will not be made by someone reading it.
+
+The second is worth more. §66 closed by proposing a mechanical defence —
+cross-reference the rows asserted to pass against the rows ever seen to
+fail, and read the remainder by hand. That defence does not catch this one.
+`asks_for_the_imported_segment` has tests, is seen failing in them, and
+would appear on both sides of the cross-reference; what went wrong was not
+missing proof but a precondition that quietly stopped holding in the live
+run, where no test is watching.
+
+A gated check is a check plus a claim that the gate will be open, and the
+second half is as unproven as any comment. The cheap defence is the one
+applied here: when a gate is closed, emit something. A row that grades three
+of its four checks should not be indistinguishable from a row that grades
+four.
