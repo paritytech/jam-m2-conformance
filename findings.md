@@ -6314,21 +6314,33 @@ row cannot state its central assertion until `our_shard_index` is reachable,
 and no amount of reading the harness would have shown that — it took a live
 node asking for an index the harness thought was wrong.
 
-### What it would take
+### What it would take — asked for 2026-12-12, polkajam #1445
 
-One function in `hazmat`, next to `erasure::recovery_threshold`:
+Two names added to the `hazmat::availability` module that already exists —
+it carries the justification builders and checkers from #1378 and #1401:
 
 ```rust
 pub mod availability {
-    pub use crate::availability::{availability_shard_indices, our_shard_index};
+    pub use crate::availability::{
+        availability_shard_indices,
+        net::protocol::{ /* unchanged */ },
+        our_shard_index,
+    };
 }
 ```
 
-and one oracle message pair carrying it. Neither changes a type that derives
-`Encode`, so neither trips the rule `polkajam.pin` records about deviations.
+and, once they land, one oracle message pair carrying them. Neither changes a
+type that derives `Encode`, so neither trips the rule `polkajam.pin` records
+about deviations.
 
-Until then the fetch row is three assertions rather than four, and this entry
-is why.
+The first draft of this entry proposed *creating* `hazmat::availability`, not
+adding to it. The module was already there; the read that missed it stopped
+one line short of the declaration. Worth recording next to §9's lesson — read
+what `hazmat` exports before designing around it — because this is the second
+time the same file has been read too narrowly.
+
+Until it lands the fetch row is three assertions rather than four, and this
+entry is why.
 
 ## 65. The shard fault is posed, polkajam retries, and the first way of posing it graded nothing a third of the time
 
