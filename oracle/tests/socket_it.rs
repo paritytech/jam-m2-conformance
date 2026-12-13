@@ -513,6 +513,7 @@ fn packages_are_built_authorized_and_not() {
             report,
             bundle,
             guarantee,
+            segments,
         } => {
             assert!(!package.is_empty());
             assert_eq!(extrinsics, xts);
@@ -522,6 +523,16 @@ fn packages_are_built_authorized_and_not() {
                 "the bundle carries the package and its extrinsics"
             );
             assert!(!guarantee.is_empty(), "the guarantee was signed");
+            // Empty, and that is the answer rather than a gap: this item
+            // carries a payload and exports nothing, so the import
+            // database has no entry under its exports root. The non-empty
+            // case is held by `m2-reference`'s
+            // `an_exporting_distributed_report_codes_back_to_its_own_root`,
+            // which needs a work item that exports to pose it at all.
+            assert!(
+                segments.is_empty(),
+                "a package that exports nothing files no segments"
+            );
         }
         other => panic!("expected GuaranteedWork, got {other:?}"),
     }

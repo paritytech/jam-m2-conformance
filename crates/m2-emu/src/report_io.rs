@@ -527,12 +527,53 @@ pub fn retarget(
 
 /// The work item the run's distributed report carries.
 ///
-/// A payload of its own, distinct from the submission's: an identical one
-/// would be the same package, and the node refuses whichever arrived second
-/// as a duplicate.
+/// A salt of its own, distinct from the submission's. It has to do two
+/// jobs, and it only did the first until 2026-12-13: an identical item
+/// would be the same *package*, which the node refuses as a duplicate, and
+/// it must also make this package export *different segments* from every
+/// other one in the run.
+///
+/// **It exports.** This is the one package in a run the *harness*
+/// guarantees and the NUT does not, so its segments are the ones the NUT
+/// has to fetch over CE 139/140 rather than hold. It carried
+/// `work_item_with_payload` and exported nothing until 2026-12-13, which
+/// left the fetch row with nothing to ask for.
+///
+/// That is not enough on its own, and the second half cost four live runs
+/// to find. `work_item_that_exports` built its blobs from the count alone,
+/// so this package and the run's honest submission -- both exporting four
+/// -- exported byte-identical segments under one exports root. The node
+/// refined the submission itself, stored those segments, and resolved the
+/// import out of its own store: `1 Segments of SegmentRoot0xf8b552a4 are
+/// locally available`, in polkajam's words, with no request on the wire.
+/// A root is the only name an import has, so two packages sharing one are
+/// one package as far as the fetch is concerned. `two_salts_export_to_two_different_roots`
+/// is the guard.
+///
+/// The exports do not cost the serve path its root: the harness holds the
+/// segments the engine really exported and codes with them, so the erasure
+/// root reproduces (`an_exporting_distributed_report_codes_back_to_its_own_root`).
+/// Coding an exporting bundle against an empty segment set does *not*,
+/// which is `findings.md` §50 and why this had to wait for the segments to
+/// be reachable at all.
 pub fn distributed_item() -> WireItem {
-    m2_reference::reports::work_item_with_payload(b"n3-distributed".to_vec())
+    m2_reference::reports::work_item_that_exports(
+        DISTRIBUTED_EXPORTS,
+        *b"n3-distributed--exporting--salt!",
+    )
 }
+
+/// How many segments the distributed package exports.
+///
+/// More than one so the fetch row can tell "asked for a segment" from
+/// "asked for *the* segment", the same reason the CE 137 row counts indices.
+///
+/// Equal to the submission's `EXPORTS_PER_PACKAGE` and free to be: what
+/// separates the two packages' exports is the salt in the exported bytes,
+/// not the count. It was the count that separated them when nothing did,
+/// which is why that reads as a coincidence worth naming rather than a
+/// constraint.
+pub const DISTRIBUTED_EXPORTS: u16 = 4;
 
 /// The work item the run's **withheld** report carries.
 ///

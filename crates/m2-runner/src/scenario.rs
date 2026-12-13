@@ -624,6 +624,9 @@ pub(crate) fn fabricated_run_ctx(
     // offered assurances included or excluded exactly as their soundness
     // says they should be.
     const FAB_ERASURE_ROOT: [u8; 32] = [0x5c; 32];
+    /// The segment the fabricated run's submission imports, and so the one
+    /// the NUT must be seen asking for.
+    const FAB_IMPORTED_SEGMENT: u16 = 0;
     const FAB_ANCHOR: [u8; 32] = [0x4d; 32];
     /// The exports root of the same fabricated package: what a CE 148
     /// request names, and not the erasure root.
@@ -720,16 +723,48 @@ pub(crate) fn fabricated_run_ctx(
                 fault: None,
             },
         ],
-        // CE 139/140 fetch is not posed here. It needs a package the
-        // harness exported and the node imported from, which the
-        // fabricated context has no shape for, and a row that read an
-        // empty vector would report itself unexercised rather than lie.
-        segment_shards_asked: Vec::new(),
+        // The node gathering segment shards to reconstruct an imported
+        // segment. Three guarantors at three shard indices, which is what
+        // reconstruction looks like and what the CE 137 row would call a
+        // defect: an assurer holds one shard, a reconstructor needs `D(v)`
+        // of them from `D(v)` validators.
+        //
+        // Posed here for the same reason the CE 137 fetch above is: the
+        // baseline has to *grade* every row, and one reading an empty
+        // vector would report itself unexercised and pass this scenario
+        // while checking nothing.
+        segment_shards_asked: vec![
+            n4::SegmentShardsAsked {
+                peer: n0::PEER_1,
+                at_wall_ms: 2_200,
+                protocol: 139,
+                erasure_root: FAB_ERASURE_ROOT,
+                shard_index: 0,
+                segment_indices: vec![FAB_IMPORTED_SEGMENT],
+                served: true,
+                fault: None,
+            },
+            n4::SegmentShardsAsked {
+                peer: n0::PEER_1 + 1,
+                at_wall_ms: 2_300,
+                protocol: 140,
+                erasure_root: FAB_ERASURE_ROOT,
+                shard_index: 1,
+                segment_indices: vec![FAB_IMPORTED_SEGMENT],
+                served: true,
+                fault: None,
+            },
+        ],
+        imported_segment_index: Some(FAB_IMPORTED_SEGMENT),
         harness_roots: vec![n4::HarnessRoot {
             erasure_root: FAB_ERASURE_ROOT,
             cohort: vec![n0::PEER_1, n0::PEER_1 + 1],
             core: 0,
             distributed_at_wall_ms: 1_000,
+            // `D(6)`, matching the validator count the rest of this
+            // fabricated run is sized for: the fetch above poses two
+            // peers, which is the bound minus the shard the node holds.
+            recovery_threshold: 3,
         }],
         assurances_seen: vec![n4::AssuranceSeen {
             from: FAB_NUT_INDEX,

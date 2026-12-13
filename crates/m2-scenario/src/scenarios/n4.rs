@@ -1,10 +1,10 @@
 //! N4 — availability: CE 137/138/139/140 serving and CE 141 assurances.
 //!
-//! Five of DESIGN §11 N4's seven rows. The two missing ones are the ones
-//! where the *harness* must serve shards to the node — CE 137 fetch and
-//! CE 139/140 fetch. Every row here is the node producing and the harness
-//! checking, which the exported `check_bundle_proof` and
-//! `check_segment_proof` cover.
+//! All seven of DESIGN §11 N4's rows. Five are the node producing and the
+//! harness checking, which the exported `check_bundle_proof` and
+//! `check_segment_proof` cover; the other two — CE 137 fetch and CE
+//! 139/140 fetch — are the ones where the *harness* must serve shards to
+//! the node, and both are built.
 //!
 //! **The two are no longer blocked upstream, and this header said they were
 //! for three weeks after they stopped being.** The cited reason — that
@@ -32,12 +32,31 @@
 //! not, and composing the half we have would be grading a node against a
 //! second copy of a consensus rule. §64 has what it would take to close.
 //!
-//! The CE 139/140 fetch row is still unbuilt, and for a reason the serve
-//! path does not fix: the node fetches *imported* segments, and every
-//! package it imports from in a run is one it exported itself — so it
-//! holds the segments and has nothing to ask for. Posing that row needs the
-//! harness to guarantee an exporting package, drive it to availability, and
-//! submit an importing one, which is a plan and not a protocol arm.
+//! [`n4_ce139_140_fetch`] **was built on 2026-12-13**, and the plan was
+//! indeed the whole of it: the node fetches *imported* segments, and every
+//! package it imported from was one it had exported itself, so it held the
+//! segments and had nothing to ask for. The run now imports from the
+//! package the *harness* guarantees and distributes, which the NUT
+//! guaranteed no part of.
+//!
+//! That needed one thing nobody had checked for: the harness has to serve
+//! those segments, and refine produces them inside the engine, returning
+//! only the report and the bundle. They turned out to be reachable with no
+//! upstream change — the authoring harness files them in its own
+//! `import_database`, a public field of a type `hazmat` already exports —
+//! so the oracle reads them back rather than recomputing them, which would
+//! have been a second implementation of refine.
+//! `an_exporting_distributed_report_codes_back_to_its_own_root` holds that
+//! in place, with §50's control beside it.
+//!
+//! The row grades four things and not a fifth: it asserts the node asked
+//! `D(v) - 1` distinct validators, the threshold carried from the coding,
+//! but not that those peers held `D(v)` distinct shard *indices* -- which
+//! needs the same private rotation §64 is about.
+//! It also deliberately does **not** reuse the CE 137 row's one-index
+//! check: an assurer holds one shard, a reconstructor needs `D(v)` of them
+//! from `D(v)` validators, so several indices is right here and wrong
+//! there.
 //!
 //! **What this lane does not re-implement.** Erasure coding, justification
 //! checking and assurance signing all come from the engine, through
@@ -279,6 +298,14 @@ pub struct HarnessRoot {
     /// told about, which is a different thing from a fetch at the wrong
     /// time: the node would have had to learn the root from somewhere else.
     pub distributed_at_wall_ms: u64,
+    /// `D(v)`: how many shards of this root reconstruct what they code.
+    ///
+    /// Carried from the coding rather than computed, for the reason
+    /// [`N4Ctx::availability_threshold`] gives and one more: this is the
+    /// engine's `hazmat::erasure::recovery_threshold`, and a lane holding
+    /// its own copy of a consensus quantity is the mistake `findings.md`
+    /// §64 records.
+    pub recovery_threshold: u16,
 }
 
 /// A CE 139 or CE 140 request the NUT made *of the harness*.
@@ -430,6 +457,13 @@ pub struct N4Ctx {
     pub shards_asked: Vec<ShardAsked>,
     /// CE 139/140 requests the NUT made of the harness.
     pub segment_shards_asked: Vec<SegmentShardsAsked>,
+    /// Which segment of the harness's exporting package this run's
+    /// importing submission named, if it made one.
+    ///
+    /// `None` when nothing imported -- a one-core chain distributes no
+    /// report, so there is no harness package to import from -- and the row
+    /// then grades everything but which segment was asked for.
+    pub imported_segment_index: Option<u16>,
     /// Roots the harness guaranteed and served shards of, with who
     /// guaranteed each.
     pub harness_roots: Vec<HarnessRoot>,
@@ -673,6 +707,218 @@ pub fn n4_ce137_fetch(ctx: &N4Ctx) -> Check {
                 let named: Vec<String> = early.iter().map(short).collect();
                 format!(
                     "the NUT asked for root(s) {} before the harness distributed the report                      naming them",
+                    named.join(", ")
+                )
+            },
+        ));
+        results
+    })
+}
+
+/// CE 139/140 fetch: the NUT asks for segment shards it cannot already have
+/// (`simple.md:600-651`).
+///
+/// The counterpart of [`n4_ce137_fetch`], and a different duty. CE 137 is
+/// fetched for *assurance*: the node holds one shard of the bundle and asks
+/// one guarantor for it. CE 139/140 is fetched for *reconstruction*: the
+/// node is refining a package that imports a segment it does not have, so it
+/// must gather `D(v)` shards from `D(v)` different validators and rebuild
+/// the segment from them. **Asking several guarantors for several indices is
+/// correct here and would be a defect in the CE 137 row** -- which is why
+/// this row does not reuse that one's index check.
+///
+/// What makes the fetch happen at all is the plan, not the protocol. Every
+/// package the NUT guarantees in a run is one it exported itself, so
+/// importing from one of those asks it to fetch what it already holds and
+/// the row reports itself unexercised -- the state N4 was in until
+/// 2026-12-13. The run now imports from the package the *harness*
+/// guaranteed and distributed, which the NUT holds no segment of.
+///
+/// **What this row cannot check**, said here rather than left to be
+/// noticed. It does not assert that the peers asked covered `D(v)`
+/// distinct shard *indices*. Which index a validator holds is a function
+/// of the core rotation, and that lives in the private
+/// `availability::our_shard_index` §64 is about.
+///
+/// It does assert the half that needs no such rule: that enough distinct
+/// validators were asked, since each holds one index per root. The bound
+/// is `D(v) - 1`, carried on [`HarnessRoot`] from the coding itself. The
+/// subtraction is the shard the node holds of a root it assured, and
+/// leaving it out would fail a node that counted correctly.
+///
+/// At six validators that bound is two, which is what the literal `> 1`
+/// it replaced already graded. The gain is not strength today but that the
+/// number now moves with the chain's size instead of coinciding with it.
+///
+/// It also does not assert *who* is asked, and deliberately. CE 139/140
+/// runs guarantor to assurer, so every validator outside the cohort is a
+/// legitimate target; a check that this row carried until 2026-12-13 said
+/// the opposite, cited CE 137's rule for it, and failed a conforming node
+/// on the first run that ever reached it.
+pub fn n4_ce139_140_fetch(ctx: &N4Ctx) -> Check {
+    let ctx = ctx.clone();
+    check("n4_ce139_140_fetch", Severity::Hard, move |_obs| {
+        let asked: Vec<&SegmentShardsAsked> = ctx.segment_shards_asked.iter().collect();
+        let control = Control::new(
+            "n4_ce139_140_fetch_not_exercised",
+            "a CE 139/140 segment-shard request the NUT made of the harness",
+            !asked.is_empty(),
+        );
+        if !control.present() {
+            return vec![control.absent("n4_ce139_140_fetch")];
+        }
+        let nut = ctx.nut_index;
+        let roots = ctx.harness_roots.clone();
+        let mut results = Vec::new();
+
+        // A root the harness really distributed. A request naming anything
+        // else is a node asking about a bundle nobody told it of, which is
+        // a different finding from asking the wrong peer.
+        let unknown: Vec<[u8; 32]> = asked
+            .iter()
+            .filter(|a| !roots.iter().any(|r| r.erasure_root == a.erasure_root))
+            .map(|a| a.erasure_root)
+            .collect();
+        results.push(log::check_detail(
+            "n4_ce139_140_fetch_names_a_distributed_root",
+            unknown.is_empty(),
+            Severity::Hard,
+            move || {
+                let named: Vec<String> = unknown.iter().map(short).collect();
+                format!(
+                    "validator {nut} asked for segment shards of root(s) {}, which the harness \
+                     never distributed a report for",
+                    named.join(", ")
+                )
+            },
+        ));
+
+        // More than one validator, because one cannot be enough.
+        //
+        // **Not "a guarantor".** This asserted exactly that until
+        // 2026-12-13, citing `simple.md:530-531` -- which is CE 137's rule,
+        // and CE 137 runs the other way. CE 139/140 is `Guarantor ->
+        // Assurer` in the spec's own words: "this protocol should be used
+        // by guarantors to request import segment shards *from assurers*".
+        // A node asking a validator outside the cohort is doing what it was
+        // told to; the row failed polkajam for it on the first run that
+        // ever reached this check, and the node had asked all five.
+        // `findings.md` §68.
+        //
+        // What is sound instead: each validator holds one shard index per
+        // root, so reconstruction needs shards from at least `D(v)` of
+        // them, and a node that asked a single peer -- however many times
+        // -- cannot have reconstructed anything. That is the hole this
+        // row's header names.
+        //
+        // The bound is `D(v)` shards, **minus the one the node holds
+        // itself**. The run drives the harness's report to availability,
+        // which the NUT assures, so by the time it imports it is holding
+        // its own shard of that root and needs `D(v) - 1` more. Asserting
+        // a flat `>= D(v)` would fail a node that counted correctly, which
+        // is the §68 mistake with a different cause.
+        //
+        // `D(v)` is carried on the root rather than computed here. It
+        // reaches the harness as the engine's own
+        // `hazmat::erasure::recovery_threshold`, answered with the coding
+        // it describes; the rotation that would say *which* index each
+        // validator holds does not reach us at all, which is §64 and the
+        // reason this row still cannot check that the peers asked covered
+        // `D(v)` distinct indices rather than `D(v)` validators.
+        //
+        // **At the configured validator count this grades exactly what the
+        // flat `> 1` it replaced did.** `D(6)` is three, so the bound is
+        // two either way. The difference is that it is now the protocol's
+        // quantity rather than a literal that happens to coincide with it,
+        // and a re-pin to a different validator count moves it.
+        let peers: std::collections::BTreeSet<u16> = asked.iter().map(|a| a.peer).collect();
+        let needed = roots
+            .iter()
+            .filter(|r| asked.iter().any(|a| a.erasure_root == r.erasure_root))
+            .map(|r| r.recovery_threshold.saturating_sub(1))
+            .max()
+            .unwrap_or(0);
+        let only = peers.iter().copied().collect::<Vec<_>>();
+        results.push(log::check_detail(
+            "n4_ce139_140_fetch_asks_enough_validators",
+            peers.len() as u16 >= needed,
+            Severity::Hard,
+            move || {
+                format!(
+                    "validator {nut} asked validator(s) {only:?} for segment shards, and \
+                     reconstruction under this root needs shards from {needed} peers beside \
+                     the one the node holds itself; each validator holds one shard index per \
+                     root, so fewer peers cannot supply enough (`simple.md:600-651`)"
+                )
+            },
+        ));
+
+        // The segment the importing package named. The node may ask for the
+        // proof page beside it, so this is containment and not equality: a
+        // node that fetched only a proof page has not fetched the segment
+        // its refine will call `import` for.
+        // Said out loud when the harness made no offer, rather than left
+        // to vanish. This check is the only one that compares what the
+        // node asked for against what the run meant it to ask for, and it
+        // is gated on a value the harness fills mid-run. When that value
+        // went missing the check stopped appearing -- not failing,
+        // *appearing* -- and the row still showed three green rows beside
+        // it (2026-12-13). A check nobody can see is absent is a check
+        // nobody can see is gone.
+        if ctx.imported_segment_index.is_none() {
+            results.push(
+                Control::new(
+                    "n4_ce139_140_fetch_no_segment_was_offered",
+                    "a segment index the harness offered for the importing submission",
+                    false,
+                )
+                .absent("n4_ce139_140_fetch_asks_for_the_imported_segment"),
+            );
+        }
+        if let Some(wanted) = ctx.imported_segment_index {
+            let got: Vec<u16> = asked
+                .iter()
+                .filter(|a| roots.iter().any(|r| r.erasure_root == a.erasure_root))
+                .flat_map(|a| a.segment_indices.iter().copied())
+                .collect();
+            results.push(log::check_detail(
+                "n4_ce139_140_fetch_asks_for_the_imported_segment",
+                got.contains(&wanted),
+                Severity::Hard,
+                {
+                    let got = got.clone();
+                    move || {
+                        format!(
+                            "the submission imports segment {wanted} of the harness's package, \
+                             and validator {nut} asked for segment indices {got:?}"
+                        )
+                    }
+                },
+            ));
+        }
+
+        // After it was told, as the CE 137 row asks for the same reason: a
+        // request before the distribution means the root was learned
+        // somewhere the harness did not put it.
+        let early: Vec<[u8; 32]> = asked
+            .iter()
+            .filter(|a| {
+                roots
+                    .iter()
+                    .find(|r| r.erasure_root == a.erasure_root)
+                    .is_some_and(|r| a.at_wall_ms < r.distributed_at_wall_ms)
+            })
+            .map(|a| a.erasure_root)
+            .collect();
+        results.push(log::check_detail(
+            "n4_ce139_140_fetch_follows_the_report",
+            early.is_empty(),
+            Severity::Hard,
+            move || {
+                let named: Vec<String> = early.iter().map(short).collect();
+                format!(
+                    "the NUT asked for segment shards of root(s) {} before the harness \
+                     distributed the report naming them",
                     named.join(", ")
                 )
             },
@@ -1345,6 +1591,7 @@ pub fn all(ctx: &N4Ctx) -> Vec<Check> {
         n4_ce137_fetch(ctx),
         n4_ce138_serve(ctx),
         n4_ce139_140_serve(ctx),
+        n4_ce139_140_fetch(ctx),
         n4_ce148_serve(ctx),
         n4_ce141_send(ctx),
         n4_ce141_inclusion(ctx),
@@ -1417,6 +1664,9 @@ mod tests {
             cohort,
             core: 1,
             distributed_at_wall_ms: 1_000,
+            // `D(6)`, the run's own validator count, so the segment-fetch
+            // tests grade against the bound a live run grades against.
+            recovery_threshold: 3,
         }
     }
 
@@ -1427,6 +1677,202 @@ mod tests {
             harness_roots: vec![harness_root(cohort)],
             ..Default::default()
         }
+    }
+
+    fn segment_asked(peer: u16, indices: Vec<u16>, at_wall_ms: u64) -> SegmentShardsAsked {
+        SegmentShardsAsked {
+            peer,
+            at_wall_ms,
+            protocol: 139,
+            erasure_root: [0x11; 32],
+            shard_index: 2,
+            segment_indices: indices,
+            served: true,
+            fault: None,
+        }
+    }
+
+    fn segment_fetch_ctx(asked: Vec<SegmentShardsAsked>, cohort: Vec<u16>) -> N4Ctx {
+        N4Ctx {
+            nut_index: 2,
+            segment_shards_asked: asked,
+            harness_roots: vec![harness_root(cohort)],
+            imported_segment_index: Some(0),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_conforming_segment_fetch_passes_every_row() {
+        // Three guarantors, three shard indices: reconstruction, not
+        // assurance. The CE 137 row would call this wrong and it is right.
+        let ctx = segment_fetch_ctx(
+            vec![
+                segment_asked(3, vec![0], 2_000),
+                segment_asked(4, vec![0], 2_100),
+                segment_asked(5, vec![0], 2_200),
+            ],
+            vec![3, 4, 5],
+        );
+        let out = results(n4_ce139_140_fetch(&ctx));
+        assert!(
+            out.iter().all(|(_, o)| *o == Outcome::Pass),
+            "a node gathering shards from three guarantors passes: {out:?}"
+        );
+        assert!(
+            out.iter()
+                .any(|(n, _)| n == "n4_ce139_140_fetch_asks_for_the_imported_segment"),
+            "and the imported-segment row is reached: {out:?}"
+        );
+    }
+
+    #[test]
+    fn a_segment_fetch_nobody_made_is_not_exercised() {
+        let ctx = segment_fetch_ctx(Vec::new(), vec![3, 4, 5]);
+        let out = results(n4_ce139_140_fetch(&ctx));
+        assert!(
+            out.iter()
+                .any(|(n, o)| n == "n4_ce139_140_fetch_not_exercised" && *o != Outcome::Pass),
+            "a run where nothing was asked says so rather than passing: {out:?}"
+        );
+    }
+
+    /// Asking outside the guaranteeing cohort is **not** a failure.
+    ///
+    /// CE 139/140 runs guarantor to *assurer*, so the validators that did
+    /// not guarantee the root are exactly the ones holding its shards. The
+    /// row asserted the reverse and failed a conforming node for it; this
+    /// is the test that would have caught that, written after the fact.
+    #[test]
+    fn asking_a_validator_outside_the_cohort_for_segment_shards_is_fine() {
+        let ctx = segment_fetch_ctx(
+            vec![
+                segment_asked(1, vec![0], 2_000),
+                segment_asked(2, vec![0], 2_000),
+            ],
+            vec![3, 4, 5],
+        );
+        let out = results(n4_ce139_140_fetch(&ctx));
+        assert!(
+            out.iter().all(|(_, o)| *o != Outcome::Fail(Severity::Hard)),
+            "validators 1 and 2 are assurers, which is who CE 139/140 asks: {out:?}"
+        );
+    }
+
+    #[test]
+    fn asking_one_validator_over_and_over_for_segment_shards_fails() {
+        let ctx = segment_fetch_ctx(
+            vec![
+                segment_asked(3, vec![0], 2_000),
+                segment_asked(3, vec![1], 2_100),
+                segment_asked(3, vec![2], 2_200),
+            ],
+            vec![3, 4, 5],
+        );
+        let out = results(n4_ce139_140_fetch(&ctx));
+        assert!(
+            out.iter()
+                .any(|(n, o)| n == "n4_ce139_140_fetch_asks_enough_validators"
+                    && matches!(o, Outcome::Fail(Severity::Hard))),
+            "one peer cannot hold enough shard indices to reconstruct: {out:?}"
+        );
+    }
+
+    /// The bound moves with the root's `D(v)`, and is not a literal.
+    ///
+    /// Two peers pass under `D = 3` and fail under `D = 4`, with the same
+    /// requests either way. Without this the check would read as the
+    /// protocol's quantity while grading like the `> 1` it replaced, which
+    /// at six validators it coincides with exactly.
+    #[test]
+    fn the_segment_fetch_bound_follows_the_recovery_threshold() {
+        let asks = || {
+            vec![
+                segment_asked(3, vec![0], 2_000),
+                segment_asked(4, vec![0], 2_100),
+            ]
+        };
+        let verdict = |threshold: u16| {
+            let mut ctx = segment_fetch_ctx(asks(), vec![3, 4, 5]);
+            ctx.harness_roots[0].recovery_threshold = threshold;
+            results(n4_ce139_140_fetch(&ctx))
+                .into_iter()
+                .find(|(n, _)| n == "n4_ce139_140_fetch_asks_enough_validators")
+                .map(|(_, o)| o)
+                .expect("the row grades the bound")
+        };
+        assert_eq!(
+            verdict(3),
+            Outcome::Pass,
+            "two peers plus the node's own shard is D(6)"
+        );
+        assert_eq!(
+            verdict(4),
+            Outcome::Fail(Severity::Hard),
+            "the same two peers are one short when D is four"
+        );
+    }
+
+    #[test]
+    fn asking_about_a_root_nobody_distributed_fails() {
+        let mut ask = segment_asked(3, vec![0], 2_000);
+        ask.erasure_root = [0x99; 32];
+        let ctx = segment_fetch_ctx(vec![ask], vec![3, 4, 5]);
+        let out = results(n4_ce139_140_fetch(&ctx));
+        assert!(
+            out.iter()
+                .any(|(n, o)| n == "n4_ce139_140_fetch_names_a_distributed_root"
+                    && matches!(o, Outcome::Fail(Severity::Hard))),
+            "a root the harness never distributed: {out:?}"
+        );
+    }
+
+    #[test]
+    fn fetching_some_other_segment_than_the_one_imported_fails() {
+        // The proof page without the segment. A node that asked only for
+        // this has not fetched what its refine will call `import` for.
+        let ctx = segment_fetch_ctx(vec![segment_asked(3, vec![2, 3], 2_000)], vec![3, 4, 5]);
+        let out = results(n4_ce139_140_fetch(&ctx));
+        assert!(
+            out.iter().any(
+                |(n, o)| n == "n4_ce139_140_fetch_asks_for_the_imported_segment"
+                    && matches!(o, Outcome::Fail(Severity::Hard))
+            ),
+            "segment 0 was imported and never asked for: {out:?}"
+        );
+    }
+
+    #[test]
+    fn fetching_segment_shards_before_the_report_fails() {
+        let ctx = segment_fetch_ctx(vec![segment_asked(3, vec![0], 500)], vec![3, 4, 5]);
+        let out = results(n4_ce139_140_fetch(&ctx));
+        assert!(
+            out.iter()
+                .any(|(n, o)| n == "n4_ce139_140_fetch_follows_the_report"
+                    && matches!(o, Outcome::Fail(Severity::Hard))),
+            "the report went out at 1000 and this asked at 500: {out:?}"
+        );
+    }
+
+    /// The row must not borrow the CE 137 row's index rule.
+    ///
+    /// Reconstruction needs `D(v)` shards from `D(v)` validators, so several
+    /// distinct shard indices is the *correct* behaviour here and a defect
+    /// there. A row that counted indices would fail every conforming node.
+    #[test]
+    fn several_shard_indices_are_right_for_reconstruction() {
+        let mut a = segment_asked(3, vec![0], 2_000);
+        let mut b = segment_asked(4, vec![0], 2_100);
+        let mut c = segment_asked(5, vec![0], 2_200);
+        a.shard_index = 0;
+        b.shard_index = 1;
+        c.shard_index = 2;
+        let ctx = segment_fetch_ctx(vec![a, b, c], vec![3, 4, 5]);
+        let out = results(n4_ce139_140_fetch(&ctx));
+        assert!(
+            out.iter().all(|(_, o)| *o == Outcome::Pass),
+            "three different shard indices is reconstruction working: {out:?}"
+        );
     }
 
     #[test]

@@ -115,6 +115,12 @@ pub struct AvailableShards {
     pub audit_justifications: Vec<Vec<u8>>,
     /// CE 140's, per validator and then per segment index.
     pub segment_justifications: Vec<Vec<Vec<u8>>>,
+    /// `D(v)`: how many of these shards reconstruct what they code.
+    ///
+    /// From the engine, never recomputed here. See the field of the same
+    /// name on [`CodedBundle`], and `findings.md` §64 for why the rotation
+    /// that pairs it with a validator index does *not* reach us.
+    pub recovery_threshold: u16,
 }
 
 /// Code a bundle and its segments into servable shards with justifications.
@@ -141,6 +147,7 @@ pub fn make_available(
             shard_justifications,
             audit_justifications,
             segment_justifications,
+            recovery_threshold,
         } => Ok(AvailableShards {
             erasure_root,
             bundle_shards,
@@ -148,6 +155,7 @@ pub fn make_available(
             shard_justifications,
             audit_justifications,
             segment_justifications,
+            recovery_threshold,
         }),
         other => Err(ChainError::Oracle(format!(
             "MakeAvailable answered {other:?}"

@@ -182,6 +182,7 @@ pub struct Emulator {
     /// lane, which has the anchor and the reported cores to judge against.
     assurances_seen: Arc<Mutex<Vec<crate::avail_io::RawAssurance>>>,
     connection_ends: Arc<Mutex<Vec<ConnectionEnded>>>,
+    harness_import_source: Arc<Mutex<Option<m2_reference::reports::ImportSource>>>,
     solicit_package: Arc<Mutex<Option<[u8; 32]>>>,
     preimage_solicited: Arc<Mutex<bool>>,
     preimages_announced: Arc<Mutex<Vec<m2_scenario::scenarios::n6::AnnouncedPreimage>>>,
@@ -389,6 +390,18 @@ pub struct EmuShared {
     /// node defects. This is the one record that puts them back together
     /// (`findings.md` §29, §30).
     pub connection_ends: Arc<Mutex<Vec<ConnectionEnded>>>,
+    /// The exporting package the *harness* guaranteed and distributed, for
+    /// a later submission to import from.
+    ///
+    /// The one package in a run whose segments the NUT cannot already have:
+    /// it guaranteed none of it. Importing from a package the NUT exported
+    /// itself leaves it holding the segments, with nothing to fetch and the
+    /// CE 139/140 row unexercised, which is the state the lane was in until
+    /// 2026-12-13.
+    ///
+    /// `None` until the distribution is planned, and whenever that package
+    /// exports nothing.
+    pub harness_import_source: Arc<Mutex<Option<m2_reference::reports::ImportSource>>>,
     /// The package carrying N6's `Solicit`, once the builder has composed it.
     pub solicit_package: Arc<Mutex<Option<[u8; 32]>>>,
     /// Whether a block was seen to carry that package.
@@ -726,6 +739,7 @@ impl Emulator {
             reports_seen: Arc::new(Mutex::new(Vec::new())),
             assurances_seen: Arc::new(Mutex::new(Vec::new())),
             connection_ends: Arc::new(Mutex::new(Vec::new())),
+            harness_import_source: Arc::new(Mutex::new(None)),
             solicit_package: Arc::new(Mutex::new(None)),
             preimage_solicited: Arc::new(Mutex::new(false)),
             preimages_announced: Arc::new(Mutex::new(Vec::new())),
@@ -787,6 +801,13 @@ impl Emulator {
     ///
     /// Behind the same gate as the other plans: a report distributed while
     /// the node is still importing names a slot it will not act in.
+    ///
+    /// This plan is a rehearsal. The distributor recomposes the report in
+    /// its own slot, against a newer anchor, and that is the package that
+    /// goes on the wire -- so nothing here may be treated as naming what
+    /// the node will be sent. What a later submission imports from is
+    /// therefore recorded by the distributor after the send, not here; see
+    /// [`start_report_distribution`].
     pub fn set_report_plan(&self, plan: ScheduledReport) {
         *lock(&self.report_plan) = Some(plan);
         self.plans_set.send_replace(true);
@@ -1089,6 +1110,7 @@ impl Emulator {
             reports_seen: Arc::clone(&self.reports_seen),
             assurances_seen: Arc::clone(&self.assurances_seen),
             connection_ends: Arc::clone(&self.connection_ends),
+            harness_import_source: Arc::clone(&self.harness_import_source),
             solicit_package: Arc::clone(&self.solicit_package),
             preimage_solicited: Arc::clone(&self.preimage_solicited),
             preimages_announced: Arc::clone(&self.preimages_announced),
@@ -1679,6 +1701,27 @@ fn start_report_distribution(connection: &Conn, peer: u16, shared: &EmuShared) {
                     &shared.serve_faults,
                     &plan,
                 );
+                // And the package the import names, for the same reason
+                // again. `run.rs` seeds this at planning time so the
+                // builder has something before the window opens, but that
+                // rehearsal names a package composed against an older
+                // anchor -- a package that is never sent, never guaranteed
+                // and never included. A builder waiting for *that* to reach
+                // a block waits for something that cannot happen: three
+                // live runs expired on it while the CE 135 inclusion row
+                // beside them passed on the report that really went out.
+                //
+                // Only when it exports. A distribution carrying nothing
+                // leaves the import with no segment to ask for, and the
+                // planning-time seed is the better of the two.
+                if plan.exports_count > 0 {
+                    *lock(&shared.harness_import_source) =
+                        Some(m2_reference::reports::ImportSource {
+                            package_hash: plan.package_hash,
+                            exports_root: plan.exports_root,
+                            index: 0,
+                        });
+                }
                 lock(&shared.harness_reports).push(plan);
                 return;
             }
@@ -2570,6 +2613,10 @@ mod tests {
             bundle: vec![0u8; 3],
             erasure_root: [0xe1; 32],
             guarantees: Vec::new(),
+            segments: Vec::new(),
+            package_hash: [0xaa; 32],
+            exports_root: [0u8; 32],
+            exports_count: 0,
         };
 
         shared.plans_bump.send_replace(true);
