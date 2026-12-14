@@ -118,34 +118,31 @@ report (`sessions/<id>/report/{report.md,findings.json}`, `traces/jamnp.{bin,jso
 `M2-status.md` records the milestone evidence in full, and how to point the suite at a
 third-party node.
 
-Latest run, `sessions/pin1420-1` (2026-12-09, polkajam `dfb0c6c15`, GP 0.8.1), carrying
-**all eight lanes** over a 300 s window: **679 rows — 480 hard passes, 42 soft passes, 9
-hard findings** (N0 51, N1 77, N2 145, N3 91, N4 171, N5 124, N6 5, N7 15).
+Latest run, `sessions/pin1445-1` (2026-12-14, polkajam `2e592f89b`, GP 0.8.1), carrying
+**all eight lanes** over a 480 s window: **793 rows — 639 hard passes, 91 soft passes, 6
+hard findings** (N0 59, N1 198, N2 196, N3 88, N4 126, N5 106, N6 5, N7 15).
 
-Four fewer hard findings than the run before it, and the reason is the point of pinning to
-upstream main: **polkajam#1420 fixed `findings.md` §22, which this harness found and
-reported**, and the three `n4_ce141_invalid_assurance_cost_a_block` rows went with it. The
-fourth was ours (§57). None of what is left is the harness's:
+Three fewer hard findings than `pin1420-1`, and none of the three was the node's. Two N2
+rows read a stream reset where polkajam refuses by closing the connection, so they reported
+a refusal as inaction — one of them for eighty-eight consecutive runs, written down as a
+node divergence it never was (`findings.md` §72). Three N5 duty rows were failing on a
+defect they are downstream of and now report themselves unexercised instead. What is left
+is node-side:
 
 | row | what it is |
 |---|---|
 | `ce129_boundary_parent_before_child` | a node defect, standing since the first N0 runs |
-| `n2_unknown_epoch_reset_observed` | a node defect: a ticket for an epoch past the node's horizon is rejected, but by closing the connection rather than resetting the stream (`findings.md` §3, §45) |
-| `n3_ce146_oversized_refused` | `findings.md` §4 — the node applies the work-package size cap on CE 133 and not on CE 146. polkajam confirmed this a bug 2026-11-25: it should reject oversized packages on both |
+| `n3_ce146_oversized_refused` | `findings.md` §4, §71 — the node applies the work-package size cap on CE 133 and not on CE 146. polkajam confirmed this a bug 2026-11-25; the fix is polkajam [#1447](https://github.com/paritytech/polkajam/pull/1447), open at the time of this run |
 | `n5_announcement_is_current_format` | the node announces in polkajam's superseded CE 144 wire shape (`findings.md` §32). The lane keeps this to one row on purpose, so the announce duties it grades stay readable |
-| `n5_accepted_the_negative_judgment` ×2 | `findings.md` §53 — the node reads CE 145 as **two** messages, taking the guarantee as a second one, where `:793-794` puts it inside `Validity` in the first. So the spec's negative judgment — 108 bytes bare, 306 carrying the three guarantees `:807` asks for — overruns the 103-byte judgment struct and the connection is closed over it. Positive judgments are byte-identical under both readings, which is why the send side grades clean. This is the defect; the rows below are its consequence |
-| `n5_forwarded_the_negative_judgment` | the node never read the judgment, so it could not forward it. The row says so in its own message and still fails, because a consequence of a defect is not a pass (§53) |
-| `n5_asked_for_the_judged_report` | the same, one duty along: told a report the harness guaranteed and withheld was invalid, the node opened no CE 136 for it — having closed the connection over the judgment first. **Hard since 2026-12-09** (§55); the message names the refusal |
-| `n2_proxy_duty_forwarded` | `findings.md` §45, §47 — the node closes the whole connection on a bad ticket rather than resetting the stream, so the honest deliveries queued behind the fault on that connection are lost. **Intermittent**: it fires only where a close happened to land in front of a delivery. It did not fire here |
-| `n3_ce135_report_included` | **fixed in the harness, not the node** — §57. The node was handed a report 2 ms into its own authoring slot and carried it in the block it produced 6 ms later; the row tested `carried.slot > sent_in_slot` and called that never included, printing the carried hash in its own failure message. A slot number cannot order two events inside a slot. The run above predates the fix |
+| `n5_accepted_the_negative_judgment` ×2 | `findings.md` §53 — the node reads CE 145 as **two** messages, taking the guarantee as a second one, where `:793-794` puts it inside `Validity` in the first. So the spec's negative judgment — 108 bytes bare, 306 carrying the three guarantees `:807` asks for — overruns the 103-byte judgment struct and the connection is closed over it. Positive judgments are byte-identical under both readings, which is why the send side grades clean. polkajam's `feat/tranche-redesign` carries the fix; upstream main does not |
+| `n2_proxy_duty_forwarded` | `findings.md` §45, §47 — the node closes the whole connection on a bad ticket rather than resetting the stream, so honest deliveries queued behind the fault on that connection are lost. **Intermittent**, and it *did* fire here: the forward reached validators 2, 4, 3 and 1 and not 0. It has failed in 12 of the 83 runs that graded it |
 
-All nine are standing node-side divergences with a `findings.md` section each, or
-consequences of one that say so in their own messages. Two further rows are
-**intermittent** and did not fire here — `n2_proxy_duty_forwarded`, and
-`n4_ce141_invalid_assurance_cost_a_block`, which cannot fire against this pin at all now.
-That distinction is what matters when reading a single report: **a row that does not appear
-is not a row that passed**, and for the second of those the absence was checked rather than
-assumed — `n4_ce141_invalid_assurance_excluded` hard-passes in the same run, so the node
+Each has a `findings.md` section. One further row is **intermittent and did not fire** —
+`n4_ce141_invalid_assurance_cost_a_block`, which cannot fire against this pin at all, since
+polkajam#1420 fixed the §22 defect this harness found and reported. That distinction is
+what matters when reading a single report: **a row that does not appear is not a row that
+passed**, and here the absence was checked rather than assumed —
+`n4_ce141_invalid_assurance_excluded` hard-passes seven times in the same run, so the node
 authored after the false claim and left it out, which is the fix working rather than a row
 with nothing to grade.
 
@@ -575,14 +572,19 @@ assurance, though it already holds the filter that would drop it — which is
 what polkajam PR
 [#1420](https://github.com/paritytech/polkajam/pull/1420) has it run on
 every block. **That PR merged to upstream main on 2026-12-04 as
-`dfb0c6c15`**, and the harness re-pinned to it on 2026-12-09 — so the
+`dfb0c6c15`**, and the harness re-pinned to it on 2026-12-09 and has
+moved on to `2e592f89b` since — so the
 behaviour above is what a node *before* that commit does, and the three
 `n4_ce141_invalid_assurance_cost_a_block` rows in runs up to and including
 `ce135-incl-1` are measuring a fixed defect against the old pin.
 
-**The pin is on upstream main.** `Cargo.toml` and `oracle/Cargo.toml` point
-at polkajam `dfb0c6c15` (`polkajam 0.2.0`, GP 0.8.1) as of 2026-12-09,
-which exports three things the harness cannot do without.
+**The pin is on upstream main.** `polkajam.pin` declares it and nothing else
+does: polkajam `2e592f89b` (`polkajam 0.2.0`, GP 0.8.1) as of 2026-12-14,
+which exports four things the harness cannot do without.
+`hazmat::availability::our_shard_index` and `availability_shard_indices`
+are the rotation that says which shard index a validator holds of a core,
+without which the two fetch rows can say the node asked a guarantor but not
+which shard it asked for (`findings.md` §64).
 `hazmat::merkle` is what checks and builds a CE 137 justification —
 `merkle_root` to check one, `merkle_proofs` and `pack_erasure_tree_entry` to
 build one, which is what lets a simulated node serve shards at all — and
@@ -590,7 +592,7 @@ build one, which is what lets a simulated node serve shards at all — and
 anything outside the node crate. `AuthoringHarness::submit_assurance` is
 what lets a simulated node carry an assurance it *received*, without which
 the CE 141 inclusion rows cannot be shown to fail. See `findings.md` §9,
-§14 and §16.
+§14, §16 and §64.
 
 Those exports reached main as polkajam#1401, squash-merged to `d92cadd30`
 (2026-11-18), and the pin moved there on 2026-11-19 — so the harness no

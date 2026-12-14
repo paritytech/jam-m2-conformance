@@ -7336,3 +7336,100 @@ had already written down:
 The two format divergences are one defect in the node, reported by two rows
 because they are two protocols. That is what the CE 144 split bought and
 what CE 145 now has too.
+
+---
+
+## 73. The sweeps were re-run, found nothing new, and found two blind spots in themselves
+
+§70 and §72 ended with two queries and an instruction to run them again once
+post-fix sessions had accumulated. Run on 2026-12-14 over **129 live
+reports**, the newest being `pin1445-1`:
+
+| sweep | result |
+|---|---|
+| `rows-never-passed.py` | 197 distinct rows, 56 never passed, 7 unexplained |
+| `report-contradicts-itself.py` | 5 pairs across the corpus, **0 in each of the six newest reports** |
+
+**No new harness defect.** Every one of the seven is accounted for, and the
+five still failing are node-side or an open protocol question:
+
+| row | what it is |
+|---|---|
+| `ce129_boundary_parent_before_child` | node defect, 99 failures in 99 runs |
+| `n2_refusal_keeps_the_connection` | the close-scope question (§45), asked as `zdave-parity/jam-np` #27 and unanswered; graded Soft until it is |
+| `n3_ce146_oversized_refused` | §4, §71 — polkajam#1447 |
+| `n5_accepted_the_negative_judgment` | §53 — fixed on polkajam's `feat/tranche-redesign`, not on main |
+| `n5_announcement_is_current_format` | §32 |
+
+The other two, `n5_forwarded_the_negative_judgment` and
+`n5_asked_for_the_judged_report`, are §72's fix working: both now report
+themselves unexercised instead of failing, so neither has appeared since
+`pin1420-1`.
+
+### What a sweep that finds nothing is worth
+
+Both blind spots it exposed were in the sweeps, which is the only place a
+clean run can find anything.
+
+**A row that stopped being emitted reads exactly like a row failing today.**
+"Never passed" is a statement about a corpus, and the corpus holds runs from
+before every fix the project has made. The two N5 rows above sat in the
+unexplained list looking like live failures; they have not been emitted for
+weeks. The list is now split by whether the row appears in the newest report,
+and the sweep orders reports by **mtime rather than by name** — `sessions/`
+sorts alphabetically and `pin1420-1` precedes `audit72-2` by name while
+following it by weeks, so "the newest report" was wrong before it was
+printed.
+
+**A name passed to a helper was invisible.** The filters read row names as
+literals, so `proof_verdict`'s `unjudged_id` — a parameter, emitted with a
+literal `false` inside the helper — made `n2_gen_proof_unjudged` and
+`n2_self_proxy_proof_unjudged` look unexplained although neither can pass by
+construction. The sweep now follows **one** level: a `fn` taking `&'static
+str` row names is read for which verdict each parameter is emitted with, and
+call sites supply the names positionally. A helper that computes its verdict,
+or one reached through another helper, is still invisible, and that is the
+direction to be wrong in.
+
+**And the cross-check's subject keys are not equally strong.** It paired
+`n5_forwarded_the_negative_judgment` with `rejection_keeps_the_connection` on
+the shared subject `0` — validator 0 in both, one CE 145 and the other a CE
+132 ticket, with nothing to do with each other. A slot, a report hash or a
+root identifies an event; a validator index identifies a party, and every row
+names some party. Written down beside the check rather than rediscovered by
+whoever next triages a pair.
+
+### The one live defect neither sweep is the right tool for
+
+`n2_proxy_duty_forwarded` failed in `pin1445-1`: the forward reached
+validators 2, 4, 3 and 1 and not 0. It has failed in **12 of the 83 runs that
+graded it** and passes in the rest, which is why neither sweep names it —
+`rows-never-passed` wants a row that never passes, and the report does not
+contradict itself about it. §45 and §47 have the mechanism: the node closes
+the whole connection on a bad ticket rather than resetting the stream, so
+honest deliveries queued behind the fault on that connection are lost. What
+is not established is which of two different things this row reports. Asking
+which peers went missing, across every run that ever failed it, splits them
+cleanly:
+
+| shape | runs | reading |
+|---|---|---|
+| `not [0]` | 6 | forwarded to four of five; **peer 0 every time** |
+| `not [0, 1, 2, 3, 4]` | 6 | forwarded to nobody at all |
+| `not [1]` | 1 | forwarded to four of five, peer 1 |
+| `not [0, 1, 2]` | 1 | forwarded to two of five |
+
+Two failure modes under one row, and the collateral-loss mechanism §45 and
+§47 describe only explains the first. A ticket that reached **no** peer is
+not a delivery queued behind a close; it is a forward that never happened.
+The six of those are also the older half — `clock-1`, `ce134-1`,
+`solicit-rotation-2`, `probe-seed3` and two runs on 2026-12-04 — while every
+failure since 2026-12-08 is the single-peer shape, so the two may not both
+still be live.
+
+And the single-peer shape names **peer 0** in six of seven. That is not
+proof of anything on its own: peer 0 is a particular emulated validator in
+every run, and the run's grid, connection order and preferred-initiator rule
+all treat it as the lowest index. But it is a lead where there was none, and
+it cost one query over reports already on disk. Recorded here rather than
+left as "intermittent", which is what the row has been called for a month.

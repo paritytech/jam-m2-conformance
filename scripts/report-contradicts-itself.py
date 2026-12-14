@@ -37,6 +37,14 @@ The cost of a false positive is a minute; the cost of the false negative it
 was written for was eighty-eight runs and a wrong entry in this project's
 own record of polkajam's behaviour.
 
+**A validator index is the weakest subject key there is.** The corpus sweep
+on 2026-12-14 paired `n5_forwarded_the_negative_judgment` with
+`rejection_keeps_the_connection` on the shared subject `0` -- validator 0 in
+both, but one is CE 145 and the other a CE 132 ticket, and they have nothing
+to do with each other. Slots, report hashes and roots identify an event;
+a validator index identifies a party, and every row in the report names some
+party. Pairs joined on a bare small integer are the ones to discount first.
+
 **A pair needs a shared subject, so a row that names no subject is
 invisible here.** On its first run that was true of
 `n2_unknown_epoch_reset_observed` -- the row whose eighty-eight failures
