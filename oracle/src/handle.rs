@@ -296,6 +296,48 @@ fn dispatch(sessions: &mut Sessions, request: Message) -> Message {
             }
         }
 
+        Message::ShardIndicesFor {
+            validator_count,
+            core,
+        } => {
+            use jam_node::hazmat::availability::{availability_shard_indices, our_shard_index};
+
+            if validator_count == 0 {
+                return Message::Error("no validators hold shards of a core".into());
+            }
+            let per_validator: Vec<u16> = (0..validator_count)
+                .map(|val| our_shard_index(validator_count, val, core))
+                .collect();
+
+            // The node ships two functions for one rule and says they must
+            // agree -- `our_shard_index`'s own comment is *"it should match
+            // the `availability_shard_indices` result"*. This is the only
+            // place that links both, so it is the only place that can hold
+            // them against each other, and it does it on every call rather
+            // than in a test: the mapping is consensus-critical and the
+            // revision under it moves.
+            let table = availability_shard_indices(validator_count, core);
+            let mut inverted: Vec<Option<u16>> = vec![None; validator_count as usize];
+            for (shard, val) in table {
+                match inverted.get_mut(val as usize) {
+                    Some(slot) => *slot = Some(shard),
+                    None => {
+                        return Message::Error(format!(
+                            "availability_shard_indices({validator_count}, {core}) names \
+                             validator {val}, which is outside the set"
+                        ))
+                    }
+                }
+            }
+            if inverted.iter().copied().flatten().collect::<Vec<_>>() != per_validator {
+                return Message::Error(format!(
+                    "our_shard_index and availability_shard_indices disagree for core {core} \
+                     at {validator_count} validators: {per_validator:?} against {inverted:?}"
+                ));
+            }
+            Message::ShardIndices(per_validator)
+        }
+
         Message::CheckServedShard {
             protocol,
             erasure_root,

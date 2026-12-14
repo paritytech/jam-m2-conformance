@@ -163,6 +163,34 @@ pub fn make_available(
     }
 }
 
+/// Which shard index each validator holds of a core's artefacts, indexed by
+/// validator.
+///
+/// A validator's shard index is **not** its validator index: it is rotated by
+/// core, and `jam-node` marks the rotation *critical to consensus* in those
+/// words. So this is asked rather than computed, for the same reason the
+/// coding is -- a harness that composed `D(v)` with a modulus of its own
+/// would be grading a node against a second copy of a consensus rule
+/// (`findings.md` §64).
+///
+/// Session-free: the mapping depends on the validator count and the core and
+/// on nothing either chain holds.
+pub fn shard_indices(
+    oracle: &Arc<Oracle>,
+    validator_count: u16,
+    core: u16,
+) -> Result<Vec<u16>, ChainError> {
+    match oracle.expect(Message::ShardIndicesFor {
+        validator_count,
+        core,
+    })? {
+        Message::ShardIndices(indices) => Ok(indices),
+        other => Err(ChainError::Oracle(format!(
+            "ShardIndicesFor answered {other:?}"
+        ))),
+    }
+}
+
 impl RefChain {
     /// Offer assurances to the authoring pool, as a node does with the ones
     /// its peers send it over CE 141.

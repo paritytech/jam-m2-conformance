@@ -550,6 +550,35 @@ pub enum Message {
         proof: Vec<[u8; 32]>,
     } = 59,
 
+    /// Which shard index each validator holds of a core's availability
+    /// artefacts, answered with `ShardIndices`.
+    ///
+    /// Session-free: the mapping is a function of the validator count and
+    /// the core, and of nothing on either chain.
+    ///
+    /// The one rule in this file that the harness must not reimplement. A
+    /// validator's shard index is not its validator index -- it is rotated
+    /// by core -- and `jam-node` marks both halves of the rotation *critical
+    /// to consensus* in those words. The harness composing `D(v)` with a
+    /// modulus of its own would be grading a node against a second copy of a
+    /// consensus rule, which is the mistake `proxy_index` made once already
+    /// (`findings.md` §64). Until polkajam#1445 exported the mapping there
+    /// was no honest way to ask, and the two fetch rows said so in a comment
+    /// instead of checking.
+    ShardIndicesFor {
+        validator_count: u16,
+        core: u16,
+    } = 63,
+    /// The shard index each validator holds, indexed by validator.
+    ///
+    /// Built from `our_shard_index` per validator and cross-checked against
+    /// `availability_shard_indices`, whose own documentation says the two
+    /// must agree. They are separate functions in `jam-node` and the oracle
+    /// is the only place that can hold them against each other, so it does:
+    /// a disagreement comes back as `Error` rather than as a row failing the
+    /// node.
+    ShardIndices(Vec<u16>) = 64,
+
     /// Build a package, optionally against an authorizer no core accepts.
     BuildPackage {
         session: SessionId,

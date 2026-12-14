@@ -6342,6 +6342,59 @@ time the same file has been read too narrowly.
 Until it lands the fetch row is three assertions rather than four, and this
 entry is why.
 
+### It landed, and the fourth assertion is written — 2026-12-14
+
+polkajam#1445 merged, exporting both names from `hazmat::availability`
+exactly as asked. The harness re-pinned to `2e592f89b` to pick it up, and the
+mapping now reaches the rows through one oracle message pair --
+`ShardIndicesFor { validator_count, core }` answered with `ShardIndices`, a
+shard index per validator. Session-free, like the coding: the rotation is a
+function of the validator count and the core and of nothing either chain
+holds.
+
+The oracle calls `our_shard_index` per validator and then **checks its answer
+against `availability_shard_indices`**, which `jam-node` documents as the same
+rule in a different shape. Two functions, one consensus-critical rule, and the
+oracle is the only place that links both -- so a disagreement comes back as an
+`Error` rather than as a row failing a node for it. Checked on every call and
+not in a test, because the revision underneath moves.
+
+What the two rows gained:
+
+| row | before | now |
+|---|---|---|
+| `n4_ce137_fetch_asks_for_its_own_index` | did not exist; the one-index row stood in for it | the index asked is the one the engine says the NUT holds |
+| `n4_ce139_140_fetch_covers_enough_indices` | did not exist; `asks_enough_validators` stood in for it | `D(v)` *distinct* shard indices, counting the one the node holds itself |
+
+The second closes a real hole rather than a notional one. A node that asked
+`D(v)` validators each for the same index passed the old row and had
+reconstructed nothing; validators were a proxy for shards because shards could
+not be counted. Both new rows report **unexercised** where the oracle could
+not answer, rather than passing -- a missing answer that read as a pass is the
+§69 failure, and these are the rows that would wear it.
+
+**The fixtures were wrong in the direction the rotation hides.** Three unit
+tests and the runner's fabricated baseline had every request naming one shard
+index, or the node's own validator index, and all of them passed because
+nothing could tell. The baseline is supposed to be a conforming node and was
+not: it had the node asking validator 1 for shard 0 -- a shard validator 1
+does not hold, and a duplicate of the one the node already had. The test
+module now reads one literal table for core 1, where the rotation moves every
+validator, instead of core 0 where it is the identity and a row that confused
+the two would still pass.
+
+**What the re-pin cost.** `dfb0c6c15..2e592f89b` is three commits, and two of
+them change files the harness links a published copy of, so `polkajam.pin`
+gained two deviations. One is a reordering of four assignments that build the
+same struct. The other is polkajam#1440, ark-vrf 0.6.2 to 0.7.0 -- the
+largest deviation recorded here, and the only one where the harness and the
+oracle link different versions of a crypto backend rather than different
+copies of one. What says they agree is that the file's own test vectors --
+the serialized public key, the VRF input point, the output, both proofs --
+are unchanged across it. What proves it is a live run: the harness signs
+tickets with the published copy and the node verifies them with the pinned
+one, so this particular deviation cannot fail quietly.
+
 ## 65. The shard fault is posed, polkajam retries, and the first way of posing it graded nothing a third of the time
 
 §64 left the CE 137 fetch row with a check that could not fail and a fault
