@@ -23,14 +23,14 @@
 //! same defect CE 145 and CE 147 each had, and the third time it cost a
 //! row (`findings.md` §51, §55, §64).
 //!
-//! [`n4_ce137_fetch`] is the first row built on it, and it is three
-//! assertions rather than the four DESIGN §11 asks for. The missing one is
-//! the index: a validator's shard index is **not** its validator index but
-//! a rotation of it by core, and the rule lives in `jam-node`'s private
-//! `availability::our_shard_index`, marked critical to consensus. Half of
-//! it reaches us as `hazmat::erasure::recovery_threshold` and half does
-//! not, and composing the half we have would be grading a node against a
-//! second copy of a consensus rule. §64 has what it would take to close.
+//! [`n4_ce137_fetch`] is the first row built on it, and it carries all
+//! four assertions DESIGN §11 asks for **as of 2026-12-14**. The fourth is
+//! the index, which was missing for as long as the rule was private: a
+//! validator's shard index is not its validator index but a rotation of it
+//! by core, and `jam-node` marks both halves of that rotation critical to
+//! consensus. polkajam#1445 exported them, so the row reads the engine's
+//! answer through the oracle rather than composing a copy of the rule out
+//! of `recovery_threshold` and a modulus. §64 has the whole of it.
 //!
 //! [`n4_ce139_140_fetch`] **was built on 2026-12-13**, and the plan was
 //! indeed the whole of it: the node fetches *imported* segments, and every
@@ -49,10 +49,13 @@
 //! `an_exporting_distributed_report_codes_back_to_its_own_root` holds that
 //! in place, with §50's control beside it.
 //!
-//! The row grades four things and not a fifth: it asserts the node asked
-//! `D(v) - 1` distinct validators, the threshold carried from the coding,
-//! but not that those peers held `D(v)` distinct shard *indices* -- which
-//! needs the same private rotation §64 is about.
+//! The row grades five things. It asserts the node asked `D(v) - 1`
+//! distinct validators, the threshold carried from the coding, and -- since
+//! the rotation became reachable -- that what those requests reached was
+//! `D(v)` distinct shard *indices*, counting the one the node holds itself.
+//! The first is a proxy for the second and is kept because it survives an
+//! oracle that could not answer: a node asking `D(v)` validators each for
+//! one index passes it and has reconstructed nothing.
 //! It also deliberately does **not** reuse the CE 137 row's one-index
 //! check: an assurer holds one shard, a reconstructor needs `D(v)` of them
 //! from `D(v)` validators, so several indices is right here and wrong
@@ -315,6 +318,28 @@ pub struct HarnessRoot {
     /// its own copy of a consensus quantity is the mistake `findings.md`
     /// §64 records.
     pub recovery_threshold: u16,
+    /// Which shard index each validator holds of this root, indexed by
+    /// validator.
+    ///
+    /// The other half of §64, and the half that did not reach the harness
+    /// until polkajam#1445. A validator's shard index is not its validator
+    /// index: it is rotated by core, and both functions that say so are
+    /// marked *critical to consensus* in `jam-node`. So this is the
+    /// engine's answer, asked once where the root is built, and never a
+    /// modulus of the lane's own -- which is exactly what `proxy_index`
+    /// got wrong here before.
+    ///
+    /// Empty where the oracle could not answer. A row reads it as "this
+    /// run cannot say", not as "the node asked wrongly".
+    pub shard_indices: Vec<u16>,
+}
+
+impl HarnessRoot {
+    /// The shard index `validator` holds of this root, where the mapping
+    /// is known.
+    pub fn index_of(&self, validator: u16) -> Option<u16> {
+        self.shard_indices.get(validator as usize).copied()
+    }
 }
 
 /// A CE 139 or CE 140 request the NUT made *of the harness*.
@@ -562,21 +587,10 @@ pub fn n4_ce137_fetch(ctx: &N4Ctx) -> Check {
         // One index per root, and the same one from every guarantor it
         // asks.
         //
-        // **Not "its own index".** A validator's shard index is not its
-        // validator index: it is rotated by core, and the rule is
-        // `(core * D(v) + val_index) mod v` -- which this harness cannot
-        // compute. `D` reaches it as `hazmat::erasure::recovery_threshold`,
-        // but the rotation itself lives in `jam-node`'s private
-        // `availability::our_shard_index`, marked *critical to consensus*
-        // in those words. A lane that composed the two would be grading a
-        // node against a second copy of a consensus rule, which is the
-        // mistake `proxy_index` already made here once (`findings.md` §64).
-        //
-        // So this grades what is sound without that rule. A node fetching
-        // for assurance holds exactly one shard of a bundle, so asking two
-        // different guarantors for two different indices is wrong whatever
-        // the right index is -- and it is what a node reconstructing rather
-        // than assuring would do.
+        // A node fetching for assurance holds exactly one shard of a
+        // bundle, so asking two different guarantors for two different
+        // indices is wrong whatever the right index is -- and it is what a
+        // node reconstructing rather than assuring would do.
         //
         // **Vacuous while a run poses one fetch.** A run distributes one
         // report, the node asks once, and one index is trivially one index.
@@ -586,6 +600,10 @@ pub fn n4_ce137_fetch(ctx: &N4Ctx) -> Check {
         // built but the fault as not yet posed. Said here rather than left
         // to be noticed, because a row that cannot fail reads exactly like
         // a row that passed.
+        //
+        // The row below says *which* index, which this one cannot: until
+        // polkajam#1445 the rotation reached the harness not at all, and
+        // what stood here was a paragraph explaining that absence.
         let mut indices: Vec<u16> = asked
             .iter()
             .filter(|a| roots.iter().any(|r| r.erasure_root == a.erasure_root))
@@ -607,6 +625,66 @@ pub fn n4_ce137_fetch(ctx: &N4Ctx) -> Check {
                 }
             },
         ));
+
+        // Its own index, now that the engine will say what that is.
+        //
+        // `simple.md:530-531` has an assurer ask for *its own* shard, and
+        // the index that names is not the node's validator index: the
+        // mapping is rotated by core, and `jam-node` marks both halves of
+        // it critical to consensus. It reaches the row as the oracle's
+        // answer on the root (`HarnessRoot::shard_indices`), so the row
+        // compares the node against the engine and not against a second
+        // copy of the rule -- the distinction `findings.md` §64 was opened
+        // for, and which `proxy_index` got wrong here once.
+        //
+        // Unlike the row above this does not need a spoiled reply to have
+        // teeth: one honest fetch is enough to be right or wrong about.
+        let wrong: Vec<(u16, u16, u16)> = asked
+            .iter()
+            .filter_map(|a| {
+                let root = roots.iter().find(|r| r.erasure_root == a.erasure_root)?;
+                let ours = root.index_of(nut)?;
+                (a.shard_index != ours).then_some((a.peer, a.shard_index, ours))
+            })
+            .collect();
+        let mapped = asked.iter().any(|a| {
+            roots
+                .iter()
+                .any(|r| r.erasure_root == a.erasure_root && !r.shard_indices.is_empty())
+        });
+        if !mapped {
+            results.push(
+                Control::new(
+                    "n4_ce137_fetch_no_shard_mapping",
+                    "the shard index each validator holds, which the oracle supplies",
+                    false,
+                )
+                .absent("n4_ce137_fetch_asks_for_its_own_index"),
+            );
+        } else {
+            results.push(log::check_detail(
+                "n4_ce137_fetch_asks_for_its_own_index",
+                wrong.is_empty(),
+                Severity::Hard,
+                {
+                    let wrong = wrong.clone();
+                    move || {
+                        let named: Vec<String> = wrong
+                            .iter()
+                            .map(|(peer, got, ours)| {
+                                format!("shard {got} of validator {peer} (its own is {ours})")
+                            })
+                            .collect();
+                        format!(
+                            "validator {nut} asked for {}; an assurer asks for the shard it \
+                             holds itself (`simple.md:530-531`), and which index that is comes \
+                             from the engine's own rotation",
+                            named.join(", ")
+                        )
+                    }
+                },
+            ));
+        }
 
         // A guarantor, not just a peer. The shard exists at every
         // validator, but `:530-531` names the guarantors as who to ask, and
@@ -747,17 +825,17 @@ pub fn n4_ce137_fetch(ctx: &N4Ctx) -> Check {
 /// 2026-12-13. The run now imports from the package the *harness*
 /// guaranteed and distributed, which the NUT holds no segment of.
 ///
-/// **What this row cannot check**, said here rather than left to be
-/// noticed. It does not assert that the peers asked covered `D(v)`
-/// distinct shard *indices*. Which index a validator holds is a function
-/// of the core rotation, and that lives in the private
-/// `availability::our_shard_index` §64 is about.
-///
-/// It does assert the half that needs no such rule: that enough distinct
-/// validators were asked, since each holds one index per root. The bound
-/// is `D(v) - 1`, carried on [`HarnessRoot`] from the coding itself. The
-/// subtraction is the shard the node holds of a root it assured, and
-/// leaving it out would fail a node that counted correctly.
+/// **Two bounds, and the weaker one is kept on purpose.** The row asserts
+/// that enough distinct validators were asked -- the bound is `D(v) - 1`,
+/// carried on [`HarnessRoot`] from the coding itself, the subtraction being
+/// the shard the node holds of a root it assured -- and, separately, that
+/// the requests reached `D(v)` distinct shard *indices*. The second is what
+/// reconstruction actually needs and the first is a proxy for it, sound
+/// while each validator holds one index per root but blind to a node that
+/// asks several validators for one shard. Counting indices needed the core
+/// rotation, which is §64 and did not reach the harness until
+/// polkajam#1445; the proxy stays because it is the bound that still holds
+/// when the oracle cannot answer.
 ///
 /// At six validators that bound is two, which is what the literal `> 1`
 /// it replaced already graded. The gain is not strength today but that the
@@ -834,10 +912,11 @@ pub fn n4_ce139_140_fetch(ctx: &N4Ctx) -> Check {
         // `D(v)` is carried on the root rather than computed here. It
         // reaches the harness as the engine's own
         // `hazmat::erasure::recovery_threshold`, answered with the coding
-        // it describes; the rotation that would say *which* index each
-        // validator holds does not reach us at all, which is §64 and the
-        // reason this row still cannot check that the peers asked covered
-        // `D(v)` distinct indices rather than `D(v)` validators.
+        // it describes. The rotation that says *which* index each validator
+        // holds now reaches us too, and the row below counts those; this
+        // one counts validators, which is the weaker of the two and kept
+        // because it is the one that survives an oracle that could not
+        // answer.
         //
         // **At the configured validator count this grades exactly what the
         // flat `> 1` it replaced did.** `D(6)` is three, so the bound is
@@ -865,6 +944,73 @@ pub fn n4_ce139_140_fetch(ctx: &N4Ctx) -> Check {
                 )
             },
         ));
+
+        // The shards themselves, not the validators holding them.
+        //
+        // `D(v)` *distinct indices* is what reconstruction actually needs,
+        // and the row above is a proxy for it: a node that asked `D(v) - 1`
+        // validators each for the same index has asked enough validators
+        // and still cannot reconstruct. That gap was §64's, held open only
+        // because the rotation lived inside `jam-node`; polkajam#1445
+        // exported it, so the row can count the quantity rather than a
+        // stand-in for it.
+        //
+        // The node's own shard counts toward the bound and is not asked
+        // for, so it is added here rather than subtracted from the bound --
+        // the same arithmetic as above, written the way the sentence reads.
+        // Where the node's own index is unknown nothing is added, which can
+        // only make the row stricter, so it is not a silent pass.
+        //
+        // **Per root, unlike the row above.** Shard indices are a core's
+        // rotation, so two roots on different cores number their shards
+        // differently and pooling them counts shards that do not
+        // reconstruct the same thing. A run poses one distributed root
+        // today, which is exactly why this is written now rather than when
+        // a second one makes it visible.
+        let graded: Vec<&HarnessRoot> = roots
+            .iter()
+            .filter(|r| {
+                !r.shard_indices.is_empty()
+                    && asked.iter().any(|a| a.erasure_root == r.erasure_root)
+            })
+            .collect();
+        if graded.is_empty() {
+            results.push(
+                Control::new(
+                    "n4_ce139_140_fetch_no_shard_mapping",
+                    "the shard index each validator holds, which the oracle supplies",
+                    false,
+                )
+                .absent("n4_ce139_140_fetch_covers_enough_indices"),
+            );
+        }
+        for root in graded {
+            let mut distinct: std::collections::BTreeSet<u16> = asked
+                .iter()
+                .filter(|a| a.erasure_root == root.erasure_root)
+                .map(|a| a.shard_index)
+                .collect();
+            if let Some(ours) = root.index_of(nut) {
+                distinct.insert(ours);
+            }
+            let threshold = root.recovery_threshold;
+            let covered = distinct.iter().copied().collect::<Vec<_>>();
+            let named = short(&root.erasure_root);
+            results.push(log::check_detail(
+                "n4_ce139_140_fetch_covers_enough_indices",
+                distinct.len() as u16 >= threshold,
+                Severity::Hard,
+                move || {
+                    format!(
+                        "validator {nut} reached shard indices {covered:?} of root {named}, \
+                         counting the one it holds itself, and reconstruction under that root \
+                         needs {threshold} distinct shards; validators are not indices, and \
+                         asking several validators for one index supplies one shard \
+                         (`simple.md:600-651`)"
+                    )
+                },
+            ));
+        }
 
         // The segment the importing package named. The node may ask for the
         // proof page beside it, so this is containment and not equality: a
@@ -1724,6 +1870,25 @@ mod tests {
         }
     }
 
+    /// Which shard index each validator holds of core 1 at six validators,
+    /// as the oracle answers it: `(1 * D(6) + v) mod 6`.
+    ///
+    /// A literal, not a formula. Every fixture below reads it, so the tests
+    /// agree with each other about who holds what without the test module
+    /// growing the second copy of the rule the oracle exists to prevent.
+    ///
+    /// **Core 1 and not core 0** because core 0's rotation is the identity,
+    /// where a row that still read the validator index would pass.
+    const SHARD_INDICES: [u16; 6] = [3, 4, 5, 0, 1, 2];
+
+    /// The NUT in the fetch fixtures: validator 5, which holds shard 2 of
+    /// core 1.
+    ///
+    /// The case `findings.md` §64 was opened by, live: a conforming node
+    /// asking for an index that is neither its validator index nor equal
+    /// to it on any other core.
+    const FETCH_NUT: u16 = 5;
+
     fn harness_root(cohort: Vec<u16>) -> HarnessRoot {
         HarnessRoot {
             erasure_root: [0x11; 32],
@@ -1733,25 +1898,32 @@ mod tests {
             // `D(6)`, the run's own validator count, so the segment-fetch
             // tests grade against the bound a live run grades against.
             recovery_threshold: 3,
+            shard_indices: SHARD_INDICES.to_vec(),
         }
     }
 
     fn fetch_ctx(asked: Vec<ShardAsked>, cohort: Vec<u16>) -> N4Ctx {
         N4Ctx {
-            nut_index: 2,
+            nut_index: FETCH_NUT,
             shards_asked: asked,
             harness_roots: vec![harness_root(cohort)],
             ..Default::default()
         }
     }
 
+    /// A segment-shard request for the shard that peer actually holds.
+    ///
+    /// Every request named index 2 until the rotation reached the harness,
+    /// which made the fixtures a node asking several validators for one
+    /// shard -- the thing reconstruction cannot be done with, and what
+    /// `n4_ce139_140_fetch_covers_enough_indices` now says.
     fn segment_asked(peer: u16, indices: Vec<u16>, at_wall_ms: u64) -> SegmentShardsAsked {
         SegmentShardsAsked {
             peer,
             at_wall_ms,
             protocol: 139,
             erasure_root: [0x11; 32],
-            shard_index: 2,
+            shard_index: SHARD_INDICES[peer as usize],
             segment_indices: indices,
             served: true,
             fault: None,
@@ -1760,7 +1932,7 @@ mod tests {
 
     fn segment_fetch_ctx(asked: Vec<SegmentShardsAsked>, cohort: Vec<u16>) -> N4Ctx {
         N4Ctx {
-            nut_index: 2,
+            nut_index: FETCH_NUT,
             segment_shards_asked: asked,
             harness_roots: vec![harness_root(cohort)],
             imported_segment_index: Some(0),
@@ -1956,17 +2128,16 @@ mod tests {
         );
     }
 
-    /// The index a validator holds is rotated by core, so the lane cannot
-    /// say which one is right without a rule it would have to invent. What
-    /// it can say is that an assurer holds *one* shard: a node asking two
-    /// guarantors for two different indices is reconstructing, not
-    /// assuring, whatever the right index turns out to be.
+    /// An assurer holds *one* shard, so a node asking two guarantors for
+    /// two different indices is reconstructing rather than assuring --
+    /// which this row says without needing to know which index is right.
     ///
-    /// The node under test here is validator 5 and asks for index 2, which
-    /// is correct on core 1 -- `(1 * 3 + 5) mod 6`. A row that compared the
-    /// index to the validator index would have failed a conforming node,
-    /// and did until this was caught against a live polkajam
-    /// (`findings.md` §64).
+    /// The node under test is validator 5 and asks for index 2, correct on
+    /// core 1: `(1 * 3 + 5) mod 6`. A row that compared the index to the
+    /// validator index would have failed a conforming node, and did until
+    /// that was caught against a live polkajam (`findings.md` §64). The
+    /// index is checked outright now, by the row this one sits beside, and
+    /// still not by arithmetic written here.
     #[test]
     fn asking_two_guarantors_for_two_indices_fails() {
         let ctx = fetch_ctx(vec![asked(4, 2, 2_000), asked(3, 4, 2_100)], vec![3, 4, 5]);
@@ -1992,6 +2163,115 @@ mod tests {
                 .map(|(_, o)| *o),
             Some(Outcome::Pass),
             "{out:?}"
+        );
+    }
+
+    /// The index an assurer asks for is *its own*, and which one that is
+    /// comes from the engine rather than from arithmetic here.
+    ///
+    /// Validator 5 holds shard 2 of core 1. Asking for shard 5 -- its own
+    /// validator index, and the answer a lane that confused the two would
+    /// expect -- is the defect this row exists for.
+    #[test]
+    fn asking_for_a_shard_the_node_does_not_hold_fails() {
+        let ctx = fetch_ctx(vec![asked(4, 5, 2_000)], vec![3, 4, 5]);
+        let out = results(n4_ce137_fetch(&ctx));
+        assert_eq!(
+            out.iter()
+                .find(|(n, _)| n == "n4_ce137_fetch_asks_for_its_own_index")
+                .map(|(_, o)| *o),
+            Some(Outcome::Fail(Severity::Hard)),
+            "{out:?}"
+        );
+    }
+
+    /// With no mapping the row says the run could not tell, rather than
+    /// passing a node it did not grade.
+    ///
+    /// The oracle answers this one message or it does not; a lane that let
+    /// a missing answer read as a pass would report green on the run where
+    /// the check went away, which is the §69 failure exactly.
+    #[test]
+    fn without_the_mapping_the_index_row_is_unexercised() {
+        let mut ctx = fetch_ctx(vec![asked(4, 5, 2_000)], vec![3, 4, 5]);
+        ctx.harness_roots[0].shard_indices.clear();
+        let out = results(n4_ce137_fetch(&ctx));
+        assert!(
+            !out.iter()
+                .any(|(n, _)| n == "n4_ce137_fetch_asks_for_its_own_index"),
+            "the row is not reported at all: {out:?}"
+        );
+        assert!(
+            out.iter()
+                .any(|(n, o)| n == "n4_ce137_fetch_no_shard_mapping" && *o != Outcome::Pass),
+            "and the absence is reported in its place: {out:?}"
+        );
+    }
+
+    /// `D(v)` validators is not `D(v)` shards.
+    ///
+    /// Three peers, each asked for the one index the node already holds:
+    /// the validator count row passes and the node has reconstructed
+    /// nothing. That gap is what `findings.md` §64 held open while the
+    /// rotation lived inside `jam-node`.
+    #[test]
+    fn asking_enough_validators_for_one_index_does_not_cover_enough_shards() {
+        let ctx = segment_fetch_ctx(
+            vec![
+                SegmentShardsAsked {
+                    shard_index: 2,
+                    ..segment_asked(3, vec![0], 2_000)
+                },
+                SegmentShardsAsked {
+                    shard_index: 2,
+                    ..segment_asked(4, vec![0], 2_100)
+                },
+                SegmentShardsAsked {
+                    shard_index: 2,
+                    ..segment_asked(5, vec![0], 2_200)
+                },
+            ],
+            vec![3, 4, 5],
+        );
+        let out = results(n4_ce139_140_fetch(&ctx));
+        assert_eq!(
+            out.iter()
+                .find(|(n, _)| n == "n4_ce139_140_fetch_asks_enough_validators")
+                .map(|(_, o)| *o),
+            Some(Outcome::Pass),
+            "three validators is three validators: {out:?}"
+        );
+        assert_eq!(
+            out.iter()
+                .find(|(n, _)| n == "n4_ce139_140_fetch_covers_enough_indices")
+                .map(|(_, o)| *o),
+            Some(Outcome::Fail(Severity::Hard)),
+            "and one shard is still one shard: {out:?}"
+        );
+    }
+
+    /// The shard the node holds itself counts toward `D(v)`.
+    ///
+    /// Two peers at two indices beside the node's own is reconstruction
+    /// working at `D(6) = 3`. A row that wanted three *asked* shards would
+    /// fail a node that counted correctly, which is §68's mistake with a
+    /// different cause.
+    #[test]
+    fn the_nodes_own_shard_counts_toward_the_threshold() {
+        let ctx = segment_fetch_ctx(
+            vec![
+                segment_asked(3, vec![0], 2_000),
+                segment_asked(4, vec![0], 2_100),
+            ],
+            vec![3, 4, 5],
+        );
+        let out = results(n4_ce139_140_fetch(&ctx));
+        assert_eq!(
+            out.iter()
+                .find(|(n, _)| n == "n4_ce139_140_fetch_covers_enough_indices")
+                .map(|(_, o)| *o),
+            Some(Outcome::Pass),
+            "shards 0 and 1 asked for, shard 2 held: {out:?}"
         );
     }
 

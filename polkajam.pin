@@ -11,7 +11,7 @@
 #   - `scripts/prepare-nut.sh` checks out polkajam here
 #   - the oracle binary's `--revision` must print it
 #   - the published crates below are diffed against this revision's source
-revision = dfb0c6c15fa2c1eeee0f5d3c5d6843d23eebb466
+revision = 2e592f89b73fe567ffabcf9a47556837581deb62
 
 # The crates.io version the workspace depends on, and which must correspond
 # to the revision above.
@@ -40,3 +40,36 @@ version = 0.2.0
 #   §6 failure, where the harness and the oracle disagree about a wire format
 #   while every row stays green.
 deviation = crates/jam-std-common/src/availability.rs
+
+# crates/jam-types/src/simple.rs:
+#   The pinned revision reorders four assignments in `ProtocolParameters`'s
+#   dev preset and adds a comment above them (polkajam#1426). Every value is
+#   the same value; the struct the two build is byte-identical. Accepted
+#   because nothing observable differs -- which is a thing to say out loud
+#   rather than assume, since this file is where a parameter the harness
+#   grades against would change if one ever did.
+deviation = crates/jam-types/src/simple.rs
+
+# crates/jam-std-common/src/crypto/bandersnatch.rs:
+#   The pinned revision is on ark-vrf 0.7.0 and crates.io 0.2.0 is on 0.6.2
+#   (polkajam#1440). The whole diff is that release's renames --
+#   `Secret`/`Public` to `SecretKey`/`PublicKey`, `vrf_io` to `io_pair`,
+#   `VrfIo` to `IoPair`, `deserialize_compressed` to the `_exact` forms, and
+#   `new_without_blinding` to `new_insecure`. No type in this file changes
+#   shape: `Public`, `Signature` and `RingCommitment` are fixed-size byte
+#   newtypes and their `Encode` is their bytes.
+#
+#   **This is the largest deviation yet recorded and the one to look at
+#   hardest**, because it is the only one where the harness and the oracle
+#   link different versions of a crypto backend rather than different copies
+#   of one. What says they agree is the file's own vectors: `THIN_VECTOR_*`
+#   and `RING_VECTOR_*` pin the serialized public key, the VRF input point,
+#   the output, and both proofs to fixed bytes, and polkajam#1440 changed
+#   none of them. A rename that moved an output would have moved those.
+#
+#   What proves it rather than argues it is a live run: the harness signs
+#   tickets with the published copy and the node verifies them with the
+#   pinned one, so a disagreement shows up as every ticket refused rather
+#   than as a quiet divergence. That is the §6 hazard's one saving grace
+#   here -- this particular deviation cannot fail silently.
+deviation = crates/jam-std-common/src/crypto/bandersnatch.rs

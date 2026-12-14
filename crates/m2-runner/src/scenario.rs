@@ -724,10 +724,18 @@ pub(crate) fn fabricated_run_ctx(
             },
         ],
         // The node gathering segment shards to reconstruct an imported
-        // segment. Three guarantors at three shard indices, which is what
-        // reconstruction looks like and what the CE 137 row would call a
-        // defect: an assurer holds one shard, a reconstructor needs `D(v)`
-        // of them from `D(v)` validators.
+        // segment. Two peers at the two shard indices those peers hold,
+        // which with the one the node holds itself is `D(6) = 3` distinct
+        // shards -- what reconstruction looks like, and what the CE 137 row
+        // would call a defect: an assurer holds one shard, a reconstructor
+        // needs `D(v)` of them.
+        //
+        // **The indices are each peer's own**, under the identity rotation
+        // core 0 has at six validators. Until the oracle could say which
+        // shard a validator holds these read 0 and 1, so the node asked
+        // peer 1 for shard 0 -- a shard peer 1 does not hold, and a
+        // duplicate of the one the node already had. A baseline is supposed
+        // to be a conforming node, and that one was not.
         //
         // Posed here for the same reason the CE 137 fetch above is: the
         // baseline has to *grade* every row, and one reading an empty
@@ -739,7 +747,7 @@ pub(crate) fn fabricated_run_ctx(
                 at_wall_ms: 2_200,
                 protocol: 139,
                 erasure_root: FAB_ERASURE_ROOT,
-                shard_index: 0,
+                shard_index: 1,
                 segment_indices: vec![FAB_IMPORTED_SEGMENT],
                 served: true,
                 fault: None,
@@ -749,7 +757,7 @@ pub(crate) fn fabricated_run_ctx(
                 at_wall_ms: 2_300,
                 protocol: 140,
                 erasure_root: FAB_ERASURE_ROOT,
-                shard_index: 1,
+                shard_index: 2,
                 segment_indices: vec![FAB_IMPORTED_SEGMENT],
                 served: true,
                 fault: None,
@@ -765,6 +773,11 @@ pub(crate) fn fabricated_run_ctx(
             // fabricated run is sized for: the fetch above poses two
             // peers, which is the bound minus the shard the node holds.
             recovery_threshold: 3,
+            // Core 0 at six validators, where the rotation is the identity:
+            // `(0 * D(6) + v) mod 6 = v`. Spelled out rather than built
+            // from a formula, so a fabricated run does not grow a second
+            // copy of the rule the oracle exists to supply.
+            shard_indices: vec![0, 1, 2, 3, 4, 5],
         }],
         assurances_seen: vec![n4::AssuranceSeen {
             from: FAB_NUT_INDEX,

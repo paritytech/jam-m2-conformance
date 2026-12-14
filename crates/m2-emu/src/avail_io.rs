@@ -1438,6 +1438,32 @@ pub fn hold_report_shards(
     // coding, which the row that grades the node's fetch needs and nothing
     // on the serve side reads.
     let recovery_threshold = shards.recovery_threshold;
+    // Which validator holds which shard index of this core, from the engine.
+    //
+    // `shard_count` stands in for the validator count, and the two are the
+    // same number by construction rather than by luck: one shard per
+    // validator is what makes availability work, and `our_shard_index`
+    // divides the shard space by `recovery_threshold(num_vals)` -- so a
+    // report coded into a different number of shards than there are
+    // validators would already be unservable before any row read this. If
+    // that ever stops holding, this is the line that silently maps the
+    // wrong rotation, and nothing downstream would say so.
+    //
+    // An empty answer leaves the rows that read it saying the run could not
+    // tell rather than failing the node (`findings.md` §64).
+    let shard_indices =
+        match m2_reference::availability::shard_indices(ref_chain.oracle(), shard_count, plan.core)
+        {
+            Ok(indices) => indices,
+            Err(e) => {
+                eprintln!(
+                "[availability] the oracle would not say which shard index each validator holds \
+                 of core {}, so the fetch rows cannot grade the index the NUT asks for: {e}",
+                plan.core,
+            );
+                Vec::new()
+            }
+        };
     lock(servable).push(ServableShards {
         erasure_root: plan.erasure_root,
         shards,
@@ -1470,6 +1496,7 @@ pub fn hold_report_shards(
         core: plan.core,
         distributed_at_wall_ms: wall_ts(),
         recovery_threshold,
+        shard_indices,
     });
     *lock(faults) = spoil_the_cohort(&plan.cohort);
 }
