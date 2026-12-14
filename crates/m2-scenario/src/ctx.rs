@@ -320,6 +320,31 @@ impl EmuTicket {
     pub fn delivered(&self) -> bool {
         self.delivered_at_ms.is_some()
     }
+
+    /// Whether the NUT refused this ticket **by any means it has**.
+    ///
+    /// [`EmuTicket::refused`] is a stream reset and nothing else, and for
+    /// three years of this lane that was the only refusal a row could see.
+    /// A node that refuses by closing the whole connection leaves the read
+    /// awaiting the reset failing with no reset in it, and a row asking
+    /// `refused` reads a refusal the node made as inaction it never took.
+    ///
+    /// That is `findings.md` §8, which N3 answered with its own
+    /// `refused_either_way()` and N2 did not, and §72 is the audit that
+    /// caught N2 still carrying it. Against polkajam it is not hypothetical:
+    /// a ticket whose ring signature does not verify reaches
+    /// `sender_fault()`, which calls `Stream::peer_misbehaved`, which closes
+    /// the QUIC connection (`net/connection.rs`'s `handle_misbehaviour`).
+    /// Two rows reported that node as accepting tickets it had just
+    /// disconnected a peer for.
+    ///
+    /// **What a refusal costs is still graded, once**, by
+    /// `n2_refusal_keeps_the_connection`: closing is a refusal, and it is
+    /// also a wider-scoped one than `simple.md:115-120` describes. This
+    /// method is for the duty rows, which ask only whether the node refused.
+    pub fn refused_either_way(&self) -> bool {
+        self.refused || self.closed.is_some()
+    }
 }
 
 /// Facts about a ticket the NUT distributed to the emulator.

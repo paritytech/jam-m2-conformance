@@ -312,6 +312,21 @@ pub fn n2_self_proxy(ctx: &N2Ctx) -> Check {
 /// bad-proof ticket is refused instead, which the node signals by resetting
 /// the stream it arrived on (soft).
 ///
+/// **The reset is not the only signal, and until 2026-12-14 this row saw no
+/// other** (`findings.md` §72). `EmuTicket::refused` is a stream reset and
+/// nothing else; a node that refuses by closing the whole connection leaves
+/// the read awaiting that reset failing with no reset in it, which is §8's
+/// defect, which N3 answered with its own `refused_either_way()` and this
+/// lane did not. It failed in all forty-two runs it had ever appeared in.
+///
+/// polkajam refused every one of them. `Error::BadTicketSignature` is a
+/// `sender_fault`, which calls `Stream::peer_misbehaved`, which closes the
+/// QUIC connection -- and the harness saw it: the same runs carry
+/// `n2_refusal_keeps_the_connection: ... the NUT closed it with "Bad
+/// ticket: invalid ticket signature" (code 257)` naming the same slot this
+/// row called an acceptance. The fact was recorded on the delivery and the
+/// row read the wrong field.
+///
 /// The forward is matched by the ticket's own `(attempt, proof)`, not by the
 /// bare fact that some CE 132 arrived: a node broadcasting only the tickets
 /// it proxies for *itself* would satisfy an event count while forwarding
@@ -353,15 +368,20 @@ pub fn n2_proxy_duty(ctx: &N2Ctx) -> Check {
                 // `obs.first`, which any refused ticket -- or, before the
                 // codes were split, any undecodable frame the node sent --
                 // was enough to satisfy.
+                // Refused by any means it has, not by a stream reset alone
+                // (`findings.md` §72). The scope of the refusal is
+                // `n2_refusal_keeps_the_connection`'s row to report, and
+                // reading `refused` here charged polkajam with accepting
+                // tickets it had just disconnected a peer over.
                 results.push(log::check_detail(
                     "n2_proxy_duty_bad_proof_ignored",
-                    t.refused,
+                    t.refused_either_way(),
                     Severity::Soft,
                     || {
                         format!(
                             "a ticket whose proof does not verify was proxied to the NUT \
-                             in slot {arrived_in}; it must refuse it by resetting the \
-                             stream, and it did not"
+                             in slot {arrived_in}; `simple.md:329-332` asks it to refuse, \
+                             and it neither reset the stream nor closed the connection"
                         )
                     },
                 ));
@@ -770,6 +790,16 @@ pub fn n2_inclusion(ctx: &N2Ctx) -> Check {
 /// words: a ticket that was scheduled and lost is a different state of affairs
 /// from one that was never scheduled, and after §47 it is the state worth
 /// naming.
+///
+/// **And a refusal is a refusal however the node makes one** (`findings.md`
+/// §72). Reading `refused` alone, this row reported polkajam as accepting
+/// every unknown-epoch probe it was ever sent -- 88 runs, 88 hard failures,
+/// recorded as a node divergence -- while `n2_refusal_keeps_the_connection`
+/// in the same reports printed the node closing the connection under that
+/// very ticket with `Bad ticket: bad ticket epoch value ...`. Two rows of
+/// one report contradicting each other for 88 runs is what §8's blind spot
+/// looks like from the outside, and it survived because every check anyone
+/// ran was a check of this row against itself.
 pub fn n2_unknown_epoch_reset(ctx: &N2Ctx) -> Check {
     let ctx = ctx.clone();
     check("n2_unknown_epoch_reset", Severity::Hard, move |_obs| {
@@ -806,17 +836,40 @@ pub fn n2_unknown_epoch_reset(ctx: &N2Ctx) -> Check {
         // other ticket satisfied just as well -- and with more than one
         // deliberately-wrong ticket in a run, that is no longer a rare
         // coincidence but the normal case.
-        let unrefused = probes.iter().filter(|t| !t.refused).count();
+        // As in `n2_proxy_duty_bad_proof_ignored`, and for the same reason
+        // (`findings.md` §72): a node that answers an impossible epoch by
+        // closing the connection has refused the ticket. polkajam does
+        // exactly that -- `Bad ticket: bad ticket epoch value ...`, code 257
+        // -- and this row called it an acceptance in all 88 live
+        // appearances it has ever had.
+        // Named by slot, not counted (`findings.md` §72). "1 of 1 ticket(s)"
+        // gives a reader nothing to look up: not the ticket in the trace,
+        // and not the delivery that any other row in the same report is
+        // also talking about. It is why `report-contradicts-itself.py`
+        // cannot see this row, and this row is the one that defect cost
+        // eighty-eight runs.
+        let unrefused: Vec<u32> = probes
+            .iter()
+            .filter(|t| !t.refused_either_way())
+            .map(|t| t.slot)
+            .collect();
+        let total = probes.len();
         vec![log::check_detail(
             "n2_unknown_epoch_reset_observed",
-            unrefused == 0,
+            unrefused.is_empty(),
             Severity::Hard,
-            || {
+            move || {
+                let slots = unrefused
+                    .iter()
+                    .map(|s| format!("slot {s}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 format!(
-                    "{unrefused} of {} ticket(s) for an epoch past the NUT's horizon \
-                     were delivered and not refused; it must reset the stream each \
-                     arrived on",
-                    probes.len(),
+                    "{} of {total} ticket(s) for an epoch past the NUT's horizon were \
+                     delivered and not refused ({slots}); `simple.md:335-337` asks it to \
+                     reset the stream each arrived on, and it neither reset the stream \
+                     nor closed the connection",
+                    unrefused.len(),
                 )
             },
         )]
@@ -1148,6 +1201,11 @@ mod tests {
     }
     fn all_pass(results: &[CheckResult]) -> bool {
         results.iter().all(|r| r.outcome == Outcome::Pass)
+    }
+    fn passed(results: &[CheckResult], name: &str) -> bool {
+        results
+            .iter()
+            .any(|r| r.name == name && r.outcome == Outcome::Pass)
     }
     fn failed(results: &[CheckResult], name: &str, severity: Severity) -> bool {
         results
@@ -2181,6 +2239,58 @@ mod tests {
     /// differs from the target epoch exactly as the probe does. Reading the
     /// probe off the epoch let a refusal of the stale ticket report the
     /// unknown-epoch rule as exercised and passed (`findings.md` §47).
+    /// `findings.md` §72. polkajam refuses a ticket it cannot verify by
+    /// closing the connection, which is a refusal; two rows read a field
+    /// that only ever held the stream reset and reported it as acceptance.
+    #[test]
+    fn a_connection_the_node_closed_is_a_refusal() {
+        let close = Some(PeerClose {
+            code: 257,
+            reason: "Bad ticket: invalid ticket signature".to_string(),
+        });
+
+        let mut bad = emu(2, NUT, false, TicketDelivery::Ce131);
+        bad.closed = close.clone();
+        let c = ctx(vec![bad], vec![], vec![], 0);
+        let results = run(&n2_proxy_duty(&c), &ObsLog::new());
+        assert!(
+            passed(&results, "n2_proxy_duty_bad_proof_ignored"),
+            "a bad proof the node disconnected over was refused: {results:?}"
+        );
+
+        let mut probe = emu(9, 0, true, TicketDelivery::Ce132);
+        probe.target_epoch = TARGET_EPOCH + 2;
+        probe.fault = Some(TicketFault::UnknownEpoch);
+        probe.closed = close;
+        let c = ctx(vec![probe], vec![], vec![], 0);
+        let results = run(&n2_unknown_epoch_reset(&c), &ObsLog::new());
+        assert!(
+            passed(&results, "n2_unknown_epoch_reset_observed"),
+            "and so was the unknown-epoch probe: {results:?}"
+        );
+    }
+
+    /// The close is a refusal for the duty rows and still a defect of its
+    /// own for the row that owns the scope. One answer, two rows, no
+    /// double-counting and no silence.
+    #[test]
+    fn counting_the_close_as_a_refusal_does_not_silence_the_scope_row() {
+        let mut bad = emu(2, NUT, false, TicketDelivery::Ce131);
+        bad.closed = Some(PeerClose {
+            code: 257,
+            reason: "Bad ticket: invalid ticket signature".to_string(),
+        });
+        let c = ctx(vec![bad], vec![], vec![], 0);
+        assert!(
+            failed(
+                &run(&n2_refusal_scope(&c), &ObsLog::new()),
+                "n2_refusal_keeps_the_connection",
+                Severity::Soft
+            ),
+            "the wider scope is still reported, once, by the row about it"
+        );
+    }
+
     #[test]
     fn a_stale_epoch_delivery_is_not_the_unknown_epoch_probe() {
         let mut stale = emu(7, 0, true, TicketDelivery::Ce132);
