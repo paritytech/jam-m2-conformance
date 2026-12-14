@@ -6964,3 +6964,322 @@ yet -- and the harness has only ever posed one just over the line, because
 a row that failed on a fifty-megabyte submission would not distinguish the
 cap from a timeout. Worth saying to polkajam as a small inconsistency with
 a one-line fix, not as a vulnerability.
+
+## 72. The audit §70 asked for found five more rows failing a conforming node
+
+**Status:** run 2026-12-13, both findings fixed 2026-12-14. Five rows, a
+belief of this project's that turned out to be the harness's own defect,
+and a script so the next sweep is a command rather than an afternoon.
+
+§70 ended with a proposal and no sweep behind it: **which rows have
+appeared in a live report and never once passed?** §66 had asked the
+opposite question -- which rows had never been seen to *fail* -- and found
+two that could not. This is the mirror, and it was proposed because three
+rows had just been caught failing a conforming node by accident rather
+than by looking.
+
+`scripts/rows-never-passed.py` is the query. Over 126 live session reports:
+
+```
+183 distinct rows; 46 have never passed
+  6  gone            -- the code no longer emits them
+ 21  control         -- reported in place of a gated check, cannot pass
+ 10  reports a problem -- emitted only with `false`
+  9  unexplained     -- read these
+```
+
+Of the nine, two are the script's own blind spot: `n2_gen_proof_unjudged`
+and `n2_self_proxy_proof_unjudged` reach `check_detail` through
+`proof_verdict`, which emits them only with `false`, so they belong in the
+third bucket and the regexes cannot see it. Two more are written down
+already -- `ce129_boundary_parent_before_child` is a long-standing polkajam
+divergence, and `n3_ce146_oversized_refused` is §71.
+
+A third was written down too, and wrongly: `n2_unknown_epoch_reset_observed`
+had been recorded as a polkajam divergence since the N2 lane was built, and
+is one of the two defects below. So five rows to read, not four, and the
+one the audit was least likely to look at twice is the one that had been
+believed the longest.
+
+### The first: three N5 duty rows failing for a format reason
+
+```
+n5_accepted_the_negative_judgment   FAIL x10 in 5 runs
+n5_forwarded_the_negative_judgment  FAIL x6  in 6 runs
+n5_asked_for_the_judged_report      FAIL x3, SOFT x3
+```
+
+The node's own words, from three different sessions:
+
+```
+the NUT refused the 306-byte negative judgment validator 3 published:
+closed by the peer: Message size 306 outside expected range 0..=103
+```
+
+**103 bytes is one judgment of the superseded shape.** `Epoch Index ++
+Validator Index ++ Validity ++ Work-Report Hash ++ Ed25519 Signature` is
+`4 + 2 + 1 + 32 + 64`, and that is the whole of polkajam's cap. The
+current spec puts the guarantees *inside* the validity discriminator --
+`simple.md:787-820`, "A negative judgment should include the guarantees
+supporting the report" -- so a conforming negative judgment cannot fit.
+The harness's two sizes are exactly that encoding: 108 bytes with no
+guarantee signatures (`Slot ++ len` and nothing after it) and 306 with
+three (`103 + 4 + 1 + 3 * 66`).
+
+The same cap also refuses what the spec explicitly allows in the next
+paragraph:
+
+> Multiple judgments may be sent in a single message. Judgments from
+> different auditors, work-reports and epochs may be batched together.
+
+So this is **§32 again** -- polkajam speaks the pre-redesign CE 144/145
+wire format -- and it is already known. What is new is where the lane puts
+it.
+
+**CE 144 was deliberately given a format row and format-independent duty
+rows.** That was the 2026-12-03 decision recorded in §32 and in the
+milestone ladder: the decoder is about fifteen lines, none of the lane
+around it is format-specific, and the divergence is confined to
+`n5_announcement_is_current_format` so that the five duty rows pass
+against a node speaking either shape.
+
+**CE 145 never got that treatment.** Its format divergence surfaces as
+three *duty* failures instead, which say the node will not accept a
+judgment, will not forward one, and will not ask for the report it judged.
+A node author reading that chases three missing behaviours; the node has
+none of those defects and one decoder that is a version behind.
+
+`accepts_a_negative_judgment`'s own documentation says why this matters,
+four lines above the code that does it:
+
+> This is the receive-side mirror of `n5_judgment_decodes`, and it exists
+> for the same reason: a lane that grades only *what the node did* reads a
+> refusal as inaction, and a node author chasing the wrong defect is worse
+> served than one told nothing.
+
+The row was written to prevent exactly the misreading it now produces.
+`n5_forwarded_the_negative_judgment` already half-knows -- its detail ends
+"it never read the judgment, so this row reports a consequence and not a
+second defect" -- which is the right sentence attached to the wrong
+severity: a consequence should not be a Hard failure.
+
+**Fixed**, and more cheaply than CE 144's split was. No second decoder was
+needed: polkajam's *positive* judgments are 103 bytes and decode perfectly,
+so the send-side row `n5_judgment_decodes` was never in trouble, and the
+divergence shows only on a negative judgment, which only the harness sends.
+So the change is in where the lane attributes the refusal, not in what it
+can parse.
+
+`n5_accepted_the_negative_judgment` keeps the Hard failure and is now the
+only row that takes it. Its detail carries the arithmetic -- what 103 bytes
+is made of, how many guarantee signatures this judgment had and what they
+cost -- so a size refusal diagnoses itself instead of requiring a reader to
+take the encoding apart. The two duty rows filter to probes the node
+actually read, which turns them into their own controls'
+"unexercised" rather than a Hard failure.
+
+The unit test asserting the old behaviour was explicit about it: *"a
+refusal must fail both while only one of them is the defect. The forwarding
+row says as much in its message rather than passing."* The message was the
+mistake. A report's unit is the row and its outcome, and a reader scanning
+Hard failures counts three whatever the third column says. "Unexercised" is
+the outcome this project already has for a duty the run could not pose, and
+the alternative that reasoning was guarding against -- a silent pass -- was
+never the only other option.
+
+### Confirmed: N2 carried §8's blind spot in two rows, not one
+
+```
+n2_proxy_duty_bad_proof_ignored   SOFT x42 in 42 runs
+n2_unknown_epoch_reset_observed   FAIL x88 in 88 runs
+```
+
+The audit ranked the first of these a suspect and the second a known
+polkajam divergence. **Both were the harness.** The second had been
+written down as the node's behaviour since the N2 lane was built.
+
+Both rows ask whether the node refused a ticket, and both read
+`EmuTicket::refused`, which `ctx.rs:303` defines as *"the NUT refused this
+ticket by resetting its stream"* and nothing else. That is §8 exactly: a
+node that refuses by closing the whole connection leaves the read awaiting
+the reset failing with no reset in it, so the refusal the node made is
+recorded as the inaction it never took. N3 solved it with
+`refused_either_way()`; N2 never did.
+
+polkajam refuses both these tickets, by closing. From its source: a bad
+ring proof is `Error::BadTicketSignature`, `sender_fault()` returns true
+for it, `handle_ticket_stream` then calls `Stream::peer_misbehaved`, and
+`Connection::handle_misbehaviour` calls `self.tc.quic.close(...)`. A
+ticket for an impossible epoch is `Error::BadTicketEpoch`, same path.
+
+**The harness saw it the whole time, in the same run, and said both
+things.** From `sessions/pin1420-1`, slot 10181618:
+
+```
+n2_proxy_duty_bad_proof_ignored:   a ticket whose proof does not verify was
+  proxied to the NUT in slot 10181618; it must refuse it by resetting the
+  stream, and it did not
+
+n2_refusal_keeps_the_connection:   the connection carrying the ticket
+  delivered for slot 10181618 (its ring signature was corrupted) went away
+  under it: the NUT closed it with "Bad ticket: invalid ticket signature"
+  (code 257)
+```
+
+Two rows of one report, one ticket, and they contradict each other. The
+emulator had recorded the close on the delivery (`EmuTicket::closed`,
+plumbed end to end since §45) and the duty row read the field beside it.
+
+**Fixed** by giving `EmuTicket` the `refused_either_way()` N3 has and
+pointing both rows at it. Nothing is lost by doing so: that closing a
+connection is a wider-scoped refusal than `simple.md:115-120` describes is
+still reported, by `n2_refusal_keeps_the_connection`, which is the row
+about it and which §45 already settled as a deliberate, defensible policy
+rather than a defect. The duty rows ask only whether the node refused. It
+did.
+
+### What this cost, and the part worth keeping
+
+`n2_unknown_epoch_reset_observed` is the one to sit with. It was not an
+unexamined row: it was studied closely enough to earn the comment at
+`n2.rs:815-819` explaining why it must be scoped per-ticket rather than read
+an unscoped `obs.first`, and that refinement was correct. It was reported as
+a polkajam divergence for 88 consecutive runs. The reason the error survived
+that scrutiny is that **every check anyone ran was a check of the row against
+itself**: its unit tests pass, the simulator fails it on demand, and its
+reasoning is sound given the field it reads. Nothing in that loop compares the
+row against the other rows in its own report, and the contradiction was sitting
+two rows away in every one of the 88.
+
+That is the same shape as §67 through §71 and the reason §70 asked for this
+audit. The cross-check that catches it is not a better test. It is asking a
+report whether it is self-consistent -- and, more cheaply, asking which rows
+have never once passed.
+
+### The cheaper sweep: a report that disagrees with itself
+
+`scripts/report-contradicts-itself.py`.
+
+The never-passed sweep needs a corpus of runs before it says anything. The
+N2 defect needed one report: a row claiming the node had not refused a
+ticket, and a row eleven lines later quoting the node's own words for
+refusing it, about the same slot. Nothing compared them, because every
+check this project had was a check of a row against *itself* -- unit tests,
+simulator fixtures, and reasoning that is sound given the field the row
+reads.
+
+The rule is deliberately not a table of known row pairs, which would only
+ever catch what someone had already thought of. It pairs generic English: a
+finding that says the node did **not** do something, against a finding about
+the **same subject** that quotes the node's own words off the wire. A reason
+string is the strongest evidence a report carries, because it came off the
+wire; a claim of inaction beside one is either reading the wrong field or
+describing a different act. Rows added later are covered without being
+named.
+
+Over the 126 archived reports it returns **five row pairs and nothing
+else**, and the N2 pair comes out first:
+
+```
+n2_proxy_duty_bad_proof_ignored
+  ... in slot 10181618; it must refuse it by resetting the stream, and it did not
+n2_refusal_keeps_the_connection
+  ... slot 10181618 ... went away under it: the NUT closed it with
+  "Bad ticket: invalid ticket signature" (code 257)
+```
+
+All five pairs are the defects above. Against `sessions/audit72-2` it
+returns none.
+
+**What that result does and does not say.** No false positives in 126
+reports is better than this deserved to be, and it is a claim about the
+heuristic's noise, not about the corpus: a row that names no subject cannot
+be paired with anything and is invisible either way.
+
+Which was true of `n2_unknown_epoch_reset_observed`, the row whose
+eighty-eight failures are half the reason the script exists. Its detail read
+*"1 of 1 ticket(s) ... were delivered and not refused"* -- a count and no
+slot -- so the check could not see the defect it was written for. The row
+now names the slots, which it should have done anyway: "1 of 1" gives a
+reader nothing to look up in a trace.
+
+The general form is the standing cost of this check and is worth more than
+either script: **a finding that cannot be joined to another finding cannot
+be cross-examined.** Naming the subject is what buys a row its place in the
+sweep, and it is now a reason to prefer naming over counting when a row's
+message is written.
+
+### What the audit is worth
+
+Five rows out of 183, in an afternoon. Three N5 rows that reported duty
+failures for a decoder divergence, and two N2 rows that reported a node as
+accepting tickets it had disconnected a peer over -- one of which this
+project had believed and written down as polkajam's behaviour for 88 runs.
+
+**Five rows failing a conforming node, found by one query, after five more
+were found by accident in the eight days before it.** That is ten in nine
+days, and the audit cost an afternoon against their eight.
+
+Both queries belong in the loop that follows a live run, next to reading
+the report:
+
+```
+python3 -I scripts/report-contradicts-itself.py sessions/<run>   # one run
+python3 -I scripts/rows-never-passed.py                          # the corpus
+```
+
+The first takes a second and needs one report; run it on every run. The
+second needs the corpus to have accumulated and is worth a sweep after a
+batch of lane work.
+
+**Neither is a test, and that is the point.** The five rows all passed
+their own unit tests, and the simulator fails each of them on demand. What
+nothing in this project did before this week was compare a row against the
+other rows in its own report, or against its own history. Both of those are
+one query. The ten defects found in nine days are the standing argument
+for running them.
+
+### Both are fixed; the report against polkajam should now be quieter
+
+`findings.md` §71 remains the only confirmed node divergence with fresh
+evidence, and the CE 145 format divergence is §32's, long known and now
+confined to the one row that names it. The expected effect on a live run
+is five fewer failing rows, none of which were ever the node's:
+
+| row | was | now |
+| --- | --- | --- |
+| `n5_accepted_the_negative_judgment` | HARD FAIL | HARD FAIL -- unchanged, and now the only one |
+| `n5_forwarded_the_negative_judgment` | HARD FAIL | unexercised |
+| `n5_asked_for_the_judged_report` | HARD FAIL | unexercised |
+| `n2_proxy_duty_bad_proof_ignored` | SOFT | PASS |
+| `n2_unknown_epoch_reset_observed` | HARD FAIL | PASS |
+
+**Verified**, `sessions/audit72-2`, all eight lanes, 2026-12-14. Every row
+moved as predicted, and the probe fired: `n5_accepted_the_negative_judgment`
+is a FAIL with its control absent, so the receive side was exercised and the
+two duty rows report unexercised because they were gated, not because the
+harness published nothing. (A first attempt on `n2,n5` alone proved only
+half of this -- the receive probe waits for the node's first CE 145, and
+with nothing to audit the node never judged. The lane set is part of the
+test.)
+
+Against the last comparable full-lane run, `sessions/pin1420-1`:
+
+```
+pin1420-1   681 rows, 9 hard failures, 8 distinct
+audit72-2   660 rows, 5 hard failures, 4 distinct
+```
+
+What remains is four rows, and every one is a node-side fact this project
+had already written down:
+
+| row | why |
+| --- | --- |
+| `n5_accepted_the_negative_judgment` x2 | §32, CE 145's format divergence, now the only row carrying it |
+| `n5_announcement_is_current_format` | §32, CE 144's, the one row it has had by design since 2026-12-03 |
+| `n3_ce146_oversized_refused` | §71 |
+| `ce129_boundary_parent_before_child` | long-standing |
+
+The two format divergences are one defect in the node, reported by two rows
+because they are two protocols. That is what the CE 144 split bought and
+what CE 145 now has too.

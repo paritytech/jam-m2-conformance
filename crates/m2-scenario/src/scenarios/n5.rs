@@ -173,6 +173,16 @@ pub struct PublishedJudgment {
     pub answer: JudgmentAnswer,
 }
 
+/// A judgment with no guarantees behind it: `Epoch Index(4) ++ Validator
+/// Index(2) ++ Validity(1) ++ Work-Report Hash(32) ++ Ed25519
+/// Signature(64)` (`simple.md:810-820`).
+///
+/// Every positive judgment is exactly this. A negative one is this plus the
+/// guarantees `:807` requires, which is why a node sized for 103 bytes can
+/// speak the protocol until the first negative judgment reaches it
+/// (`findings.md` §72).
+const JUDGMENT_WITHOUT_GUARANTEES: usize = 4 + 2 + 1 + 32 + 64;
+
 /// What the NUT did with a CE 145 frame the harness opened.
 ///
 /// `simple.md:823-827` is `--> [Judgment] --> FIN <-- FIN`: the auditor
@@ -193,6 +203,14 @@ pub enum JudgmentAnswer {
     Refused(String),
     /// Neither, within the window. The node left the stream open.
     NoAnswer,
+}
+
+impl PublishedJudgment {
+    /// Whether the node took the frame at all, which every duty downstream
+    /// of it depends on.
+    pub fn was_read(&self) -> bool {
+        self.answer == JudgmentAnswer::Read
+    }
 }
 
 /// A CE 136 work-report request the NUT opened (`simple.md:487-504`).
@@ -1432,6 +1450,21 @@ pub fn judgments_decode(ctx: &N5Ctx) -> Check {
 /// for the same reason: a lane that grades only *what the node did* reads a
 /// refusal as inaction, and a node author chasing the wrong defect is worse
 /// served than one told nothing.
+///
+/// **It produced that misreading itself until 2026-12-14** (`findings.md`
+/// §72). polkajam caps a CE 145 message at 103 bytes, which is one judgment
+/// of the shape that predates the guarantees moving inside the validity
+/// discriminator, so no conforming negative judgment fits and this row has
+/// never passed in a live run. That is §32's format divergence and not a
+/// duty the node is failing -- but `n5_ce145_forward` and `n5_ce136_request`
+/// used to fail with it, which reported one decoder a revision behind as
+/// three missing behaviours.
+///
+/// Both are now gated on `PublishedJudgment::was_read`, so **this is the
+/// only row a refusal fails**, as `n5_announcement_is_current_format` is
+/// for CE 144. A failure here is about the frame; read it as "the node
+/// would not take a conforming judgment" and look at its CE 145 decoder.
+/// The detail carries the byte arithmetic so a size bound names itself.
 pub fn accepts_a_negative_judgment(ctx: &N5Ctx) -> Check {
     let ctx = ctx.clone();
     check("n5_ce145_accept", Severity::Hard, move |_obs: &ObsLog| {
@@ -1448,6 +1481,11 @@ pub fn accepts_a_negative_judgment(ctx: &N5Ctx) -> Check {
             .map(|p| {
                 let peer = p.peer;
                 let bytes = jam_types::Encode::encode(&p.judgment).len();
+                let sigs = match &p.judgment.validity {
+                    Validity::Invalid(guarantee) => guarantee.signatures.len(),
+                    Validity::Valid => 0,
+                };
+                let extra = bytes.saturating_sub(JUDGMENT_WITHOUT_GUARANTEES);
                 let answer = p.answer.clone();
                 log::check_detail(
                     "n5_accepted_the_negative_judgment",
@@ -1458,9 +1496,20 @@ pub fn accepts_a_negative_judgment(ctx: &N5Ctx) -> Check {
                             "the NUT read the {bytes}-byte negative judgment validator \
                              {peer} published"
                         ),
+                        // The byte count is spelled out because the refusal
+                        // this row has always seen is a size bound, and a
+                        // reader who cannot take a conforming judgment apart
+                        // cannot tell a format divergence from a policy
+                        // (`findings.md` §72).
                         JudgmentAnswer::Refused(why) => format!(
                             "the NUT refused the {bytes}-byte negative judgment validator \
-                             {peer} published: {why}"
+                             {peer} published: {why}. A judgment is 103 bytes of epoch \
+                             index, validator index, validity byte, report hash and \
+                             Ed25519 signature, and a negative one carries the guarantees \
+                             `simple.md:807` asks for inside its validity byte -- {sigs} \
+                             guarantee signature(s) here, for {extra} bytes more. A node \
+                             whose bound is 103 is sized for the shape that predates \
+                             them (`findings.md` §32)"
                         ),
                         JudgmentAnswer::NoAnswer => format!(
                             "the NUT neither closed nor reset its half of the CE 145 \
@@ -1499,15 +1548,20 @@ pub fn accepts_a_negative_judgment(ctx: &N5Ctx) -> Check {
 pub fn forwards_a_negative_judgment(ctx: &N5Ctx) -> Check {
     let ctx = ctx.clone();
     check("n5_ce145_forward", Severity::Hard, move |_obs: &ObsLog| {
+        // Read, not merely published (`findings.md` §72). A node that would
+        // not take the frame was never asked to forward anything, and
+        // failing it here reports a duty defect for a decoder that is a
+        // revision behind. `n5_accepted_the_negative_judgment` is the row
+        // that says so, and it says it once.
         let probes: Vec<&PublishedJudgment> = ctx
             .published
             .iter()
-            .filter(|p| p.report_held_by_the_node)
+            .filter(|p| p.report_held_by_the_node && p.was_read())
             .collect();
         let control = Control::new(
             "n5_no_negative_judgment_published",
             "a negative judgment the harness published about a report the NUT holds, \
-             and a second auditor to forward it to",
+             which the NUT read, and a second auditor to forward it to",
             !probes.is_empty() && ctx.auditor_peers.len() > 1,
         );
         if !control.present() {
@@ -1536,29 +1590,21 @@ pub fn forwards_a_negative_judgment(ctx: &N5Ctx) -> Check {
                 let count = reached.len();
                 let report = probe.judgment.report_hash;
                 let from = probe.peer;
-                let answer = probe.answer.clone();
                 log::check_detail(
                     "n5_forwarded_the_negative_judgment",
                     count > 0,
                     Severity::Hard,
                     move || {
-                        let reached = format!(
-                            "the negative judgment validator {from} published about report \
-                             {} reached {count} of the {others} other connected auditor(s)",
+                        // No "it never read the judgment" arm any more: a
+                        // probe the node did not read is filtered out above,
+                        // so a failure here is the forwarding duty and
+                        // nothing else.
+                        format!(
+                            "the NUT read the negative judgment validator {from} published \
+                             about report {}, and it reached {count} of the {others} other \
+                             connected auditor(s)",
                             short(&report),
-                        );
-                        // Why it forwarded nothing, where the harness knows.
-                        // A node that would not take the frame cannot
-                        // forward it, and a row that said only "reached 0"
-                        // would send its reader looking at the wrong code.
-                        match &answer {
-                            JudgmentAnswer::Read => reached,
-                            _ => format!(
-                                "{reached} -- and it never read the judgment \
-                                 (`n5_accepted_the_negative_judgment`), so this row \
-                                 reports a consequence and not a second defect"
-                            ),
-                        }
+                        )
                     },
                 )
             })
@@ -1604,7 +1650,12 @@ pub fn asks_for_a_report_it_does_not_hold(ctx: &N5Ctx) -> Check {
             .published
             .iter()
             .filter(|p| {
+                // Read, for the reason `n5_ce145_forward` is also gated on
+                // it (`findings.md` §72): `:801` asks a node to obtain a
+                // report it was *told* was invalid, and a node that refused
+                // the frame was never told.
                 !p.report_held_by_the_node
+                    && p.was_read()
                     && withheld
                         .as_ref()
                         .is_some_and(|w| w.report_hash == p.judgment.report_hash)
@@ -1613,7 +1664,7 @@ pub fn asks_for_a_report_it_does_not_hold(ctx: &N5Ctx) -> Check {
         let control = Control::new(
             "n5_no_withheld_report_judged",
             "a negative judgment the harness published about a report it guaranteed and \
-             withheld",
+             withheld, which the NUT read",
             !probes.is_empty(),
         );
         if !control.present() {
@@ -1631,7 +1682,6 @@ pub fn asks_for_a_report_it_does_not_hold(ctx: &N5Ctx) -> Check {
                     .collect();
                 let publisher = probe.peer;
                 let asked_the_publisher = asked.contains(&publisher);
-                let answer = probe.answer.clone();
                 log::check_detail(
                     "n5_asked_for_the_judged_report",
                     asked_the_publisher,
@@ -1641,14 +1691,6 @@ pub fn asks_for_a_report_it_does_not_hold(ctx: &N5Ctx) -> Check {
                             format!(
                                 "told report {} was invalid, the NUT asked validator \
                                  {publisher} for it over CE 136",
-                                short(&report),
-                            )
-                        } else if asked.is_empty() && answer != JudgmentAnswer::Read {
-                            format!(
-                                "told report {} was invalid by validator {publisher}, the \
-                                 NUT opened no CE 136 for it -- and it never read the \
-                                 judgment (`n5_accepted_the_negative_judgment`), so this \
-                                 row reports a consequence and not a second defect",
                                 short(&report),
                             )
                         } else if asked.is_empty() {
@@ -2730,11 +2772,27 @@ mod ce145_tests {
         );
     }
 
-    /// The acceptance row and the forwarding row are separate facts, and a
-    /// refusal must fail both while only one of them is the defect. The
-    /// forwarding row says as much in its message rather than passing.
+    /// A refused judgment leaves the forwarding duty **unexercised**, not
+    /// failed.
+    ///
+    /// This test asserted the opposite until 2026-12-14, on the reasoning
+    /// that a refusal is two separate facts and the forwarding row could
+    /// carry the distinction in its message. `findings.md` §72 is what that
+    /// cost: against polkajam the acceptance row has never once passed, so
+    /// one decoder a revision behind produced three Hard duty failures per
+    /// run, and the duty rows named behaviours the node does not lack.
+    ///
+    /// A message is not the place for it. The report's unit is the row and
+    /// its outcome; a reader scanning Hard failures sees three defects
+    /// whatever the third column says. "Unexercised" is the outcome the
+    /// project already has for a duty the run could not pose, and it is
+    /// what CE 144 arranged structurally when `n5_announcement_is_current_format`
+    /// was split out so its duty rows stay format-independent (§32).
+    ///
+    /// Nothing is lost: the refusal is still a Hard failure, on
+    /// `n5_accepted_the_negative_judgment`, which is the row about it.
     #[test]
-    fn a_refused_judgment_still_fails_the_forwarding_row() {
+    fn a_refused_judgment_leaves_the_forwarding_duty_unexercised() {
         let ctx = N5Ctx {
             published: vec![refused(9, 1, true)],
             judgments: Vec::new(),
@@ -2742,7 +2800,33 @@ mod ce145_tests {
         };
         assert_eq!(
             run(forwards_a_negative_judgment(&ctx)),
-            vec![("n5_forwarded_the_negative_judgment".to_string(), false)]
+            vec![("n5_no_negative_judgment_published".to_string(), false)],
+            "the control reports the absence; the duty is not graded"
+        );
+
+        // And the defect itself is still reported, once, hard.
+        assert_eq!(
+            run(accepts_a_negative_judgment(&ctx)),
+            vec![("n5_accepted_the_negative_judgment".to_string(), false)]
+        );
+    }
+
+    /// The same, for the obtaining duty `simple.md:801` puts on a node that
+    /// has been *told* a report is invalid. A node that refused the frame
+    /// was not told.
+    #[test]
+    fn a_refused_judgment_leaves_the_ce136_duty_unexercised() {
+        let ctx = N5Ctx {
+            published: vec![refused(9, 1, false)],
+            judgments: Vec::new(),
+            ..one_judged()
+        };
+        let rows = run(asks_for_a_report_it_does_not_hold(&ctx));
+        assert!(
+            !rows
+                .iter()
+                .any(|(name, _)| name == "n5_asked_for_the_judged_report"),
+            "the duty is not graded against a node that would not read it: {rows:?}"
         );
     }
 
