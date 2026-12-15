@@ -16,6 +16,14 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Message direction for a traced record.
+///
+/// **The names are from the node's side, not the harness's.** `Tx` is what
+/// the node under test sent; `Rx` is what it received. A reader sitting in
+/// the emulator, where this code runs, will guess the opposite, and the guess
+/// is not self-correcting: every count still adds up, every peer still has
+/// traffic, and the story that comes out is a coherent one about a different
+/// system. It cost an hour of `findings.md` §76 and produced a tidier wrong
+/// diagnosis than the right one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Direction {

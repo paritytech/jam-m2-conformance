@@ -138,7 +138,7 @@ What is left is node-side:
 | `ce129_boundary_parent_before_child` | a node defect, standing since the first N0 runs |
 | `n5_announcement_is_current_format` | the node announces in polkajam's superseded CE 144 wire shape (`findings.md` §32). The lane keeps this to one row on purpose, so the announce duties it grades stay readable |
 | `n5_accepted_the_negative_judgment` ×2 | `findings.md` §53 — the node reads CE 145 as **two** messages, taking the guarantee as a second one, where `:793-794` puts it inside `Validity` in the first. So the spec's negative judgment — 108 bytes bare, 306 carrying the three guarantees `:807` asks for — overruns the 103-byte judgment struct and the connection is closed over it. Positive judgments are byte-identical under both readings, which is why the send side grades clean. polkajam's `feat/tranche-redesign` carries the fix; upstream main does not |
-| `n2_proxy_duty_forwarded` | `findings.md` §45, §47, §73, §74 — the node closes the whole connection on a bad ticket rather than resetting the stream, so honest deliveries queued behind the fault on that connection are lost. **Intermittent**, and it moves between two sibling CE 132 rows: this run's failure is the proxy-duty one, the previous run's was `n2_self_proxy_ce132_all_peers`. Which row fires is not the defect; a single peer missing a broadcast is |
+| `n2_proxy_duty_forwarded` | `findings.md` §76 — **diagnosed 2026-12-15**. The node closes the whole connection on a bad ticket (§45), is slow to re-dial a peer it is the preferred initiator for, and a ticket broadcast falling in that gap is abandoned after one attempt, though `simple.md:305-337` gives it until half-way through the lottery to forward to *all* current validators. The node logs each loss itself — 22 of the 25 runs that failed a row carry its warning naming the same validator, and **26 further runs carry the warning with every row passing**, so the rows undercount it by half. **Intermittent**, and it moves between two sibling CE 132 rows: which row fires is not the defect; a single peer missing a broadcast is |
 
 Each has a `findings.md` section. One further row is **intermittent and did not fire** —
 `n4_ce141_invalid_assurance_cost_a_block`, which cannot fire against this pin at all, since
@@ -190,8 +190,11 @@ dropped from its eight-block recent window, so refusing it was correct (`finding
 node with accepting what it had in fact refused: polkajam enforces both size rules, and
 refuses by closing the connection rather than by resetting the stream, which the lane could
 not see (`findings.md` §8). Both rows pass now. The third, `n2_self_proxy_ce132_all_peers`,
-was never an N2 defect either — the node had closed the connection to that peer over an
-assurance it would not accept, so there was nothing there to reach (§29, §30).
+was read the same way at the time — the node had closed the connection to that peer, so
+there was nothing there to reach (§29, §30). That half is right and the conclusion drawn
+from it was wrong: §76 shows the close explains why the broadcast failed and not why it was
+never retried, which `simple.md:305-337` gives the node until half-way through the lottery
+to do. It is an N2 defect after all.
 
 All three were one blind spot: a refusal the harness could not read. It is now read once,
 by the Soft row `rejection_keeps_the_connection`, which reports every connection the node
@@ -225,9 +228,11 @@ a ceiling rather than a baseline -- `ce147-req-1`, with two more checks in it, c
   (`n2_proxy_duty_bad_proof_ignored`); and the stopping rule
   (`n2_forward_stops_at_finality`) reports itself unexercised, because polkajam sends each
   ticket to each peer exactly once and so never had a forward to stop.
+  That "exactly once" is the defect §76 names: a broadcast the node cannot deliver because
+  the peer is momentarily unreachable is abandoned rather than re-sent.
   `n2_self_proxy_ce132_all_peers` failed in earlier runs with one ticket short of one
-  peer -- the peer whose connection the node had closed over an assurance (§29, §30) --
-  and passes every block in the latest run.
+  peer -- the peer whose connection the node had closed (§29, §30, §76) -- and passes
+  every block in the latest run.
 - **N3 guaranteeing**: the node takes the harness's work packages over CE 133 and CE 146,
   shares each with both co-guarantors over CE 134 with the right segments-root mappings,
   and distributes a correctly-signed report over CE 135 that it then includes. Four
