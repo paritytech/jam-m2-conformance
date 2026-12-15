@@ -509,6 +509,11 @@ pub struct AvailPlan {
     /// and the exclusion row would pass for a reason that has nothing to do
     /// with the assurance being invalid.
     pub spoiled_from: u32,
+    /// Which validator index the NUT holds.
+    ///
+    /// Only the fault assignment uses it, and it needs it because the
+    /// assurers are every validator *but* this one -- see [`spoil_for`].
+    pub nut_index: u16,
 }
 
 /// Run one emulated validator's availability exchange against the NUT.
@@ -743,7 +748,7 @@ pub async fn drive_availability(
     // rather than planned, because an assurance names the block it is about
     // and a hash chosen when the plan was written names a block several
     // slots old by then.
-    let kind = spoil_for(peer);
+    let kind = spoil_for(peer, plan.nut_index);
     let mut last_engaged: Option<Vec<u16>> = None;
     for slot in plan.honest_slot..plan.honest_slot.saturating_add(plan.assurance_slots) {
         // A reconnection restarts this loop at the plan's first slot, which
@@ -912,14 +917,28 @@ const STABLE_READ_ATTEMPTS: usize = 3;
 
 /// Which fault this validator poses.
 ///
-/// By index, so a run poses all three where there are three or more
-/// emulated validators, and so the same validator poses the same one on
-/// every run. A random choice would make a failing row unreproducible.
-fn spoil_for(peer: u16) -> AssuranceFaultKind {
-    match peer % 3 {
+/// By the validator's place among the *assurers* -- every validator but the
+/// NUT -- rather than by its own index. Assigned rather than drawn at
+/// random, so the same validator poses the same fault on every run against
+/// the same node and a failing row is reproducible.
+///
+/// Ranking rather than `peer % 4` is not a flourish. With six validators and
+/// four faults there is no assignment by index alone that poses all four
+/// whichever index the node holds: a fault given to one validator is lost on
+/// the run where that validator *is* the node, so each fault needs two
+/// validators, and four faults need eight places in a set of six. With three
+/// faults it fit exactly, six places for six, which is why this was
+/// `peer % 3` and correct until a fourth fault arrived. Ranking skips the
+/// node instead, and the arithmetic stops depending on where it sits -- live
+/// runs put it at index 5, the N4 simulations at index 2, and before this
+/// the simulations quietly stopped posing `EmptyCore`.
+fn spoil_for(peer: u16, nut: u16) -> AssuranceFaultKind {
+    let rank = if peer > nut { peer - 1 } else { peer };
+    match rank % 4 {
         0 => AssuranceFaultKind::WrongAnchor,
         1 => AssuranceFaultKind::BadSignature,
-        _ => AssuranceFaultKind::EmptyCore,
+        2 => AssuranceFaultKind::EmptyCore,
+        _ => AssuranceFaultKind::PaddingBit,
     }
 }
 
@@ -927,10 +946,11 @@ fn spoil_for(peer: u16) -> AssuranceFaultKind {
 ///
 /// Each fault is posed at the level it belongs to: a wrong anchor is signed
 /// genuinely over a block that does not exist, a bad signature is a genuine
-/// statement signed by someone else, and an empty core is a genuine
-/// signature over a claim about a core carrying nothing. A node that catches
-/// one and not another is a node with a specific hole, which is what the
-/// lane grades them separately for.
+/// statement signed by someone else, an empty core is a genuine signature
+/// over a claim about a core carrying nothing, and a padding bit is wrong in
+/// the bytes before anything they decode to is looked at. A node that
+/// catches one and not another is a node with a specific hole, which is what
+/// the lane grades them separately for.
 fn spoil(
     peer: u16,
     anchor: [u8; 32],
@@ -971,6 +991,28 @@ fn spoil(
                 m2_reference::assurance::sign_assurance(peer, anchor, &claimed),
                 claimed,
             ))
+        }
+        AssuranceFaultKind::PaddingBit => {
+            // Set in the wire bytes after signing, because it cannot be set
+            // before: the engine's bitfield type has no bit past the last
+            // core to set, and the statement the signature covers is formed
+            // from that type. So the signature is genuine over the claim
+            // without the bit -- which is the whole discrimination. A node
+            // that masks the spare bits off rebuilds exactly that statement,
+            // verifies the signature and accepts; only a node that refuses
+            // the bytes refuses this at all. Posing it as a bad signature
+            // instead would grade a rule the lane already grades.
+            let active = jam_types::core_count();
+            let width = m2_reference::assurance::bitfield_len() as u16 * 8;
+            // None where the cores fill the bytes exactly: there is no spare
+            // bit to set, and spoiling some other way would quietly grade a
+            // different rule from the one recorded.
+            if active >= width {
+                return None;
+            }
+            let mut assurance = m2_reference::assurance::sign_assurance(peer, anchor, cores);
+            assurance.bitfield[active as usize / 8] |= 1 << (active % 8);
+            Some((assurance, cores.to_vec()))
         }
     }
 }
@@ -1627,6 +1669,120 @@ mod tests {
         jam_types::ProtocolParameters::tiny()
             .apply()
             .expect("the tiny parameters are valid");
+    }
+
+    /// The padding-bit fault sets a bit the format does not define, and
+    /// changes nothing else.
+    ///
+    /// Posed against `check_assurance`, which is the harness's own reader
+    /// and refuses the bit separately from everything else. If this ever
+    /// came back `BadSignature` the fault would be grading the wrong rule.
+    #[test]
+    fn the_padding_bit_fault_sets_a_bit_past_the_last_core() {
+        tiny();
+        let anchor = [0x11; 32];
+        let (spoiled, claimed) =
+            spoil(2, anchor, &[0], AssuranceFaultKind::PaddingBit).expect("tiny leaves spare bits");
+
+        assert_eq!(claimed, vec![0], "the claim itself must be untouched");
+
+        let active = jam_types::core_count();
+        let bit = spoiled.bitfield[active as usize / 8] & (1 << (active % 8));
+        assert_ne!(bit, 0, "the first spare bit must be set");
+        assert_eq!(
+            spoiled.bitfield.len(),
+            m2_reference::assurance::bitfield_len(),
+            "the width must not change; a short bitfield is a different fault"
+        );
+
+        assert_eq!(
+            m2_reference::assurance::check_assurance(&spoiled, 2, &[anchor]),
+            Err(m2_reference::assurance::AssuranceFault::BitBeyondCores {
+                bit: active,
+                cores: active,
+            }),
+            "the fault must be refused as a bit past the cores, not as anything else"
+        );
+    }
+
+    /// Masking the spare bit off leaves an assurance that verifies.
+    ///
+    /// This is what makes the row discriminating rather than decorative: a
+    /// node lenient enough to ignore the bit finds a genuine signature over
+    /// a true claim underneath and has every reason to accept. Only a node
+    /// that refuses the bytes refuses this.
+    #[test]
+    fn masking_the_padding_bit_leaves_a_valid_assurance() {
+        tiny();
+        let anchor = [0x11; 32];
+        let (mut spoiled, _) =
+            spoil(3, anchor, &[0], AssuranceFaultKind::PaddingBit).expect("tiny leaves spare bits");
+
+        let honest = m2_reference::assurance::sign_assurance(3, anchor, &[0]);
+        assert_ne!(
+            spoiled.bitfield, honest.bitfield,
+            "the spoiled bytes must differ from the honest ones"
+        );
+
+        let active = jam_types::core_count();
+        spoiled.bitfield[active as usize / 8] &= !(1 << (active % 8));
+        assert_eq!(
+            spoiled.bitfield, honest.bitfield,
+            "masking the spare bit must give back exactly the honest bytes"
+        );
+        assert_eq!(
+            m2_reference::assurance::check_assurance(&spoiled, 3, &[anchor]),
+            Ok(()),
+            "with the bit masked the assurance must be entirely valid"
+        );
+    }
+
+    /// Every fault is posed wherever the node sits.
+    ///
+    /// The property that matters, and the one `peer % 4` did not have. A
+    /// live run puts the NUT at index 5 and the N4 simulations put it at 2;
+    /// under the old arithmetic the simulations posed no `EmptyCore` at all,
+    /// which is the only fault that survives to block composition and so the
+    /// only one §22's lost-turn row can blame. A fault nobody poses is a row
+    /// that cannot fail (`findings.md` §58).
+    #[test]
+    fn every_fault_is_posed_whichever_index_the_node_holds() {
+        let all = [
+            AssuranceFaultKind::WrongAnchor,
+            AssuranceFaultKind::BadSignature,
+            AssuranceFaultKind::EmptyCore,
+            AssuranceFaultKind::PaddingBit,
+        ];
+        let validators = jam_types::max_val_count();
+        for nut in 0..validators {
+            let posed: Vec<AssuranceFaultKind> = (0..validators)
+                .filter(|peer| *peer != nut)
+                .map(|peer| spoil_for(peer, nut))
+                .collect();
+            for kind in all {
+                assert!(
+                    posed.contains(&kind),
+                    "a node at index {nut} leaves {kind:?} unposed: {posed:?}"
+                );
+            }
+        }
+    }
+
+    /// And the same validator poses the same fault every run.
+    ///
+    /// Which is why the assignment is ranked rather than random: a row that
+    /// names a different validator each time cannot be chased
+    /// (`findings.md` §65).
+    #[test]
+    fn a_validator_poses_the_same_fault_against_the_same_node() {
+        assert_eq!(spoil_for(3, 5), spoil_for(3, 5));
+        assert_eq!(spoil_for(0, 5), AssuranceFaultKind::WrongAnchor);
+        assert_eq!(spoil_for(1, 5), AssuranceFaultKind::BadSignature);
+        assert_eq!(spoil_for(2, 5), AssuranceFaultKind::EmptyCore);
+        assert_eq!(spoil_for(3, 5), AssuranceFaultKind::PaddingBit);
+        // Index 2 is the node here, so validator 3 ranks second and poses
+        // what validator 2 poses against a node at 5.
+        assert_eq!(spoil_for(3, 2), AssuranceFaultKind::EmptyCore);
     }
 
     fn obs_codes(obs: &Mutex<ObsLog>) -> Vec<u8> {

@@ -133,6 +133,7 @@ async fn grade(fault: SimFault) -> Vec<(&'static str, Outcome)> {
         honest_slot: offers_from,
         assurance_slots: period,
         spoiled_from: offers_from + period / 2,
+        nut_index: NUT_INDEX as u16,
     });
 
     // Drive the chain. The harness authors every slot that is not the

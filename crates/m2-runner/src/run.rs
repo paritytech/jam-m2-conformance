@@ -601,7 +601,15 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
             // plan does (`findings.md` §50).
             let exportless = emu.exportless_root();
             dial_tasks.push(tokio::spawn(async move {
-                plan_availability(reports, shard_count, planner, exportless, budget).await;
+                plan_availability(
+                    reports,
+                    shard_count,
+                    planner,
+                    exportless,
+                    budget,
+                    nut_index as u16,
+                )
+                .await;
             }));
         }
         let real_run = RealRunData {
@@ -1968,6 +1976,9 @@ async fn plan_availability(
     // the tail of this function.
     exportless_root: Arc<Mutex<Option<[u8; 32]>>>,
     budget_secs: u64,
+    // Which index the NUT holds, for the assurance fault assignment: the
+    // assurers are every validator but this one.
+    nut_index: u16,
 ) {
     let deadline = jamnp_s::clock::current().wall_ms() + budget_secs * 1000;
     let spec = loop {
@@ -2029,6 +2040,7 @@ async fn plan_availability(
         // Half honest, half spoiled. Either half has to contain a slot the
         // node authors the child of, or its row goes ungraded.
         spoiled_from: now + 1 + assurance_slots / 2,
+        nut_index,
     };
     eprintln!(
         "[availability] planning against root {} coded into {} shards, {} segment(s)",

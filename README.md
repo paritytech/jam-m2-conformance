@@ -118,9 +118,9 @@ report (`sessions/<id>/report/{report.md,findings.json}`, `traces/jamnp.{bin,jso
 `M2-status.md` records the milestone evidence in full, and how to point the suite at a
 third-party node.
 
-Latest run, `sessions/pin1447-1` (2026-12-15, polkajam `c14dc9449`, GP 0.8.1), carrying
-**all eight lanes** over a 480 s window: **693 rows — 556 hard passes, 75 soft passes, 5
-hard findings** (N0 58, N1 121, N2 184, N3 91, N4 112, N5 107, N6 5, N7 15).
+Latest run, `sessions/padbit-2` (2026-12-15, polkajam `c14dc9449`, GP 0.8.1), carrying
+**all eight lanes** over a 480 s window: **823 rows — 669 hard passes, 91 soft passes, 5
+hard findings** (N0 56, N1 187, N2 179, N3 93, N4 179, N5 109, N6 5, N7 15).
 
 **One fewer hard finding than `pin1445-1`, and it is the first one to close because the
 node was fixed.** `n3_ce146_oversized_refused` found that polkajam applied the
@@ -128,10 +128,8 @@ work-package size cap on CE 133 and not on CE 146 (`findings.md` §71); that bec
 polkajam [#1447](https://github.com/paritytech/polkajam/pull/1447), it merged, and the row
 went FAIL to HARD PASS when the pin moved — without the row changing (§74).
 
-The row count is lower than the previous run's and the coverage is not. A run grades what
-the node did: this window saw 11 authored blocks against the previous 18, and N1 grades 11
-rows per block, which is the whole of the difference. Only two row *names* stopped being
-graded, both conditional.
+The N4 lane poses a fourth assurance fault since this run: a bitfield with a bit set past
+the last core, which polkajam refuses on decode and which nothing graded before (§75).
 
 What is left is node-side:
 
@@ -140,14 +138,14 @@ What is left is node-side:
 | `ce129_boundary_parent_before_child` | a node defect, standing since the first N0 runs |
 | `n5_announcement_is_current_format` | the node announces in polkajam's superseded CE 144 wire shape (`findings.md` §32). The lane keeps this to one row on purpose, so the announce duties it grades stay readable |
 | `n5_accepted_the_negative_judgment` ×2 | `findings.md` §53 — the node reads CE 145 as **two** messages, taking the guarantee as a second one, where `:793-794` puts it inside `Validity` in the first. So the spec's negative judgment — 108 bytes bare, 306 carrying the three guarantees `:807` asks for — overruns the 103-byte judgment struct and the connection is closed over it. Positive judgments are byte-identical under both readings, which is why the send side grades clean. polkajam's `feat/tranche-redesign` carries the fix; upstream main does not |
-| `n2_self_proxy_ce132_all_peers` | `findings.md` §45, §47, §73, §74 — the node closes the whole connection on a bad ticket rather than resetting the stream, so honest deliveries queued behind the fault on that connection are lost. **Intermittent**, and the shape moves between two sibling rows: here the self-proxy row missed peer 4 while `n2_proxy_duty_forwarded`, which has failed in 12 of the 83 runs that graded it, passed |
+| `n2_proxy_duty_forwarded` | `findings.md` §45, §47, §73, §74 — the node closes the whole connection on a bad ticket rather than resetting the stream, so honest deliveries queued behind the fault on that connection are lost. **Intermittent**, and it moves between two sibling CE 132 rows: this run's failure is the proxy-duty one, the previous run's was `n2_self_proxy_ce132_all_peers`. Which row fires is not the defect; a single peer missing a broadcast is |
 
 Each has a `findings.md` section. One further row is **intermittent and did not fire** —
 `n4_ce141_invalid_assurance_cost_a_block`, which cannot fire against this pin at all, since
 polkajam#1420 fixed the §22 defect this harness found and reported. That distinction is
 what matters when reading a single report: **a row that does not appear is not a row that
 passed**, and here the absence was checked rather than assumed —
-`n4_ce141_invalid_assurance_excluded` hard-passes seven times in the same run, so the node
+`n4_ce141_invalid_assurance_excluded` hard-passes nine times in the same run, so the node
 authored after the false claim and left it out, which is the fix working rather than a row
 with nothing to grade.
 

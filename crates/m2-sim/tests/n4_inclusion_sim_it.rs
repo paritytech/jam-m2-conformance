@@ -139,6 +139,7 @@ async fn grade(fault: SimFault) -> Vec<(&'static str, Outcome)> {
         honest_slot: offers_from,
         assurance_slots: period,
         spoiled_from: offers_from + period / 2,
+        nut_index: NUT_INDEX as u16,
     });
 
     // Drive the chain. The harness authors every slot that is not the
@@ -294,8 +295,9 @@ async fn the_inclusion_checks_catch_a_node_that_mishandles_the_assurances_it_is_
     );
 
     // And one that pools whatever arrives. The spoiled offer -- a wrong
-    // anchor, another validator's signature, or a bit for a core carrying
-    // nothing, by validator index -- then lands in a block.
+    // anchor, another validator's signature, a bit for a core carrying
+    // nothing, or a bit past the last core, by the validator's place among
+    // the assurers -- then lands in a block.
     //
     // The wrong-anchor fault cannot reach a block even here, and the filter
     // is the stand-in's own: `carry_refused_assurances` keeps only what was
@@ -303,7 +305,11 @@ async fn the_inclusion_checks_catch_a_node_that_mishandles_the_assurances_it_is_
     // nothing was authored on top of is not one any author would carry.
     // Said plainly because it would otherwise read as the engine's doing,
     // and a fault nobody can say who poses has a shelf life (`findings.md`
-    // §58). That the other two reach a block is what makes the row fail.
+    // §58). That the other three reach a block is what makes the row fail
+    // -- the padding bit included, because the stand-in is built against
+    // the published crate, which decodes the spare bits rather than
+    // refusing them. Which is the whole point of the row: a lenient
+    // receiver takes it.
     let includes = grade(SimFault::AssuranceIncludesInvalid).await;
     assert!(
         failed(&includes, "n4_ce141_invalid_assurance_excluded"),
