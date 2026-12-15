@@ -124,6 +124,7 @@ async fn grade(fault: SimFault) -> Vec<(&'static str, Outcome)> {
         // that needs a run of them.
         assurance_slots: 2,
         spoiled_from: now + 2,
+        nut_index: NUT_INDEX as u16,
     });
 
     // The node's own assurance, which is what `n4_ce141_send` grades. Sent

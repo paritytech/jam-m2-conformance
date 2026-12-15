@@ -106,6 +106,7 @@ async fn grade(fault: SimFault) -> Vec<Row> {
         // node's answer to them is the only thing that differs.
         assurance_slots: 1,
         spoiled_from: now + 1,
+        nut_index: NUT_INDEX as u16,
     });
 
     let slot_ms = jam_types::slot_period_sec() * 1000;

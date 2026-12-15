@@ -134,9 +134,18 @@ pub fn check_assurance(
 /// The statement a wire assurance says it is signing.
 ///
 /// Only the first `core_count()` bits are read, so the spare bits a
-/// fixed-width bitfield leaves over cannot smuggle a core in. The caller
-/// that cares whether any of them were set asks [`check_assurance`], which
-/// refuses that separately rather than quietly dropping it here.
+/// fixed-width bitfield leaves over cannot smuggle a core in *here*. The
+/// caller that cares whether any of them were set asks [`check_assurance`],
+/// which refuses that separately rather than quietly dropping it here.
+///
+/// Masking rather than refusing is deliberate and is not what a receiver
+/// should do with the bytes. polkajam#1441 refuses them outright, on the
+/// grounds that decoding a bit string is the inverse of encoding it and the
+/// encoding never sets such a bit. This function exists to rebuild the
+/// statement a signature was formed over, which is a different question from
+/// whether the bytes were admissible -- and keeping the two apart is what
+/// lets `AssuranceFault::BitBeyondCores` be reported as itself rather than
+/// surfacing as a signature that does not verify.
 fn statement_of(assurance: &Assurance) -> AvailabilityStatement {
     let mut bitfield = AvailabilityBitfield::new();
     for core in 0..jam_types::core_count() {

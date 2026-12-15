@@ -7546,3 +7546,102 @@ It also corrects the lead §73 recorded. "Peer 0 in six of seven" was a
 property of `n2_proxy_duty_forwarded`'s sample, not of the defect: here the
 missing peer is 4. §73 was careful to say peer 0 was "not proof of anything
 on its own"; this is what that caution was for.
+
+## 75. A fourth assurance fault, and the arithmetic that had been posing the other three only by luck
+
+**Status:** built and run live 2026-12-15 (`sessions/padbit-1`, `padbit-2`).
+The row §74 wrote down rather than built. Building it turned up a defect in
+how faults are assigned that was not about the new fault at all.
+
+### The rule
+
+polkajam#1441 makes the node refuse an assurance whose bitfield has a bit
+set past the last core. `simple.md:690` gives the bitfield one bit per core,
+so the spare bits a whole number of bytes leaves over are not bits the
+format defines — under tiny, two cores in one byte leave six. The node's
+grounds are that decoding a bit string is the inverse of encoding it and the
+encoding never sets such a bit, so a node that reads one imports a block a
+conforming node rejects.
+
+Nothing graded it. The harness's *reference* has refused a spare bit since
+it was written (`AssuranceFault::BitBeyondCores`), but that is the reference
+grading itself.
+
+### Posing it means setting the bit after signing
+
+The fault cannot be built the way the other three are, and the reason is
+worth stating because it is what makes the row discriminating.
+
+The engine's `AvailabilityBitfield` has no bit past the last core to set,
+and the statement a signature covers is formed from that type. So the bit
+goes into the wire bytes *after* signing, and the signature is genuine over
+the claim without it. A node lenient enough to mask the spare bits off
+rebuilds exactly that statement, verifies the signature, finds a true claim
+about real cores and has every reason to accept. **Only a node that refuses
+the bytes refuses this at all** — which is precisely the rule under test,
+and why posing it as a malformed signature instead would have graded a rule
+the lane already grades.
+
+The live run says the node refuses it, and says it in the node's own words:
+
+```
+validator 3: the connection to the NUT ended (closed by the peer:
+  Malformed jam_node::availability::net::protocol::AssuranceMessage:
+  Could not decode `AssuranceMessage::statement`)
+```
+
+Twelve times in `padbit-2`, eight in `padbit-1`. A **decode** refusal, which
+is a different answer from the one the node gives any other assurance fault,
+and the evidence that the rule reached is the one intended.
+
+### The defect the fourth fault exposed
+
+`spoil_for` assigned faults by `peer % 3`. A fourth fault makes that
+`peer % 4`, which looks like a one-character change and is not.
+
+The emulated assurers are every validator *but* the NUT. A live run puts the
+NUT at index 5, so the assurers are 0–4 and `% 4` poses all four faults.
+**The N4 simulations put the NUT at index 2**, so their assurers are
+0, 1, 3, 4, 5 — and under `% 4` that is WrongAnchor, BadSignature,
+PaddingBit, WrongAnchor, BadSignature. `EmptyCore` would never have been
+posed in a simulation again.
+
+`EmptyCore` is the only fault that survives to block composition, and so the
+only one §22's lost-turn row can blame. The row would have kept passing, on
+a stand-in nobody was accusing of anything, for exactly the reason §58
+records: a fault nobody poses is a row that cannot fail.
+
+**No assignment by validator index alone can work.** A fault given to one
+validator is lost on the run where that validator *is* the node, so each
+fault needs two validators; four faults need eight places in a set of six.
+Checked exhaustively rather than argued — of the 4⁶ mappings, zero cover all
+four faults for every choice of node index. With three faults it fit
+exactly, six places for six, which is why `% 3` was correct right up until
+it wasn't. The old arithmetic was not wrong; it had no margin, and nothing
+said so.
+
+The assignment now ranks the peer among the assurers, skipping the node, so
+it stops depending on where the node sits. That needed `nut_index` on
+`AvailPlan`. The test that replaced the old one asserts the property rather
+than the mapping: every fault is posed for every node index.
+
+### One failure that did not reproduce
+
+`padbit-1` failed `n4_ce141_valid_assurance_included` — validator 1's honest
+assurance was not carried — for the **first time in 92 runs that graded it**.
+On the run that changed assurance faults, that deserved suspicion rather
+than a shrug.
+
+It did not reproduce: `padbit-2`, a different seed, hard-passes the row ten
+times. Validator 1 poses `BadSignature` under both the old arithmetic and
+the new one, so its treatment did not change, and its connection was closed
+five times in `padbit-1` on its own bad signature. That is §45 and §47's
+collateral loss — honest deliveries queued behind a refusal on a connection
+the node closes — landing on this row rather than one of the N2 rows it
+usually lands on. Recorded because the next person to see it should know it
+has a precedent and a mechanism, and that it is not the padding bit.
+
+Note that the churn went *down*, not up: `pin1447-1` had twenty assurance
+closes with two validators posing `BadSignature`; `padbit-1` has thirteen,
+five on the signature and eight on the padding bit. Whatever made the row
+fire, it was not more connection resets.

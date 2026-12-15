@@ -99,6 +99,7 @@ async fn grade(fault: SimFault) -> Vec<(&'static str, Outcome)> {
         honest_slot: now + 1,
         assurance_slots: 2,
         spoiled_from: now + 2,
+        nut_index: NUT_INDEX as u16,
     });
 
     let slot_ms = jam_types::slot_period_sec() * 1000;

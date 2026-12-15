@@ -447,6 +447,16 @@ pub enum AssuranceFaultKind {
     BadSignature,
     /// A bit set for a core carrying no report.
     EmptyCore,
+    /// A bit set past the last core, where the bitfield's width leaves one.
+    ///
+    /// `simple.md:690` gives the bitfield one bit per core, so the bits a
+    /// whole number of bytes leaves over are not bits the format defines --
+    /// under tiny, two cores in one byte leave six of them. polkajam#1441
+    /// makes the node refuse these bytes outright, on the grounds that
+    /// decoding a bit string is the inverse of encoding it and the encoding
+    /// never sets such a bit, so a node that reads one imports a block a
+    /// conforming node rejects.
+    PaddingBit,
 }
 
 impl AssuranceFaultKind {
@@ -460,8 +470,11 @@ impl AssuranceFaultKind {
     /// anchored at a real block. Only the claim is false, and nothing but
     /// the engaged set says so.
     ///
-    /// So this is the only fault that can still be in a node's pool when
-    /// it comes to author, and the only one that can cost it the slot
+    /// `PaddingBit` is refusable earlier still than the other two: it is
+    /// wrong in the bytes, before anything they decode to is looked at.
+    ///
+    /// So `EmptyCore` is the only fault that can still be in a node's pool
+    /// when it comes to author, and the only one that can cost it the slot
     /// (`findings.md` §22). Blaming the others would be blaming assurances
     /// the node had already thrown away.
     pub fn survives_until_composition(&self) -> bool {
@@ -473,6 +486,7 @@ impl AssuranceFaultKind {
             Self::WrongAnchor => "an assurance anchored to the wrong block",
             Self::BadSignature => "an assurance signed by the wrong key",
             Self::EmptyCore => "an assurance claiming a core with no report",
+            Self::PaddingBit => "an assurance with a bit set past the last core",
         }
     }
 }
@@ -1723,10 +1737,12 @@ pub fn n4_ce141_inclusion(ctx: &N4Ctx) -> Check {
 
         // One row per lost turn, naming every peer whose false claim could
         // still have been in the pool when the node came to author -- which
-        // is `EmptyCore` and nothing else, since the other two are
-        // refusable on arrival. Which of them the node actually choked on
-        // is not observable from outside and does not matter: each one
-        // alone would have been enough.
+        // is `EmptyCore` and nothing else, since the other three are
+        // refusable on arrival: a wrong anchor names no block, a bad
+        // signature does not verify, and a padding bit does not decode.
+        // Which of them the node actually choked on is not observable from
+        // outside and does not matter: each one alone would have been
+        // enough.
         for LostTurn {
             slot,
             anchor,
@@ -2730,6 +2746,51 @@ mod tests {
                     && matches!(o, Outcome::Fail(_))),
             "a badly signed assurance that was included fails: {out:?}"
         );
+    }
+
+    /// A padding bit is refused for the same reason a bad signature is, and
+    /// is not allowed to reach a block either.
+    ///
+    /// Graded through the same row on purpose: the question "did the node
+    /// carry something it should have refused" does not change with the
+    /// reason it should have refused it, and a row per reason would say the
+    /// same thing four times. The *reason* survives in the detail, which is
+    /// what `describe` is for.
+    #[test]
+    fn an_assurance_with_a_bit_past_the_last_core_must_be_left_out() {
+        let ctx = N4Ctx {
+            assurances_offered: vec![AssuranceOffered {
+                validator: 3,
+                anchor: [0x33; 32],
+                cores: vec![0],
+                sent_in_slot: 10,
+                included: true,
+                had_opportunity: true,
+                cost_a_slot: None,
+                fault: Some(AssuranceFaultKind::PaddingBit),
+            }],
+            availability_threshold: 5,
+            ..Default::default()
+        };
+        let out = results(n4_ce141_inclusion(&ctx));
+        assert!(
+            out.iter()
+                .any(|(n, o)| n == "n4_ce141_invalid_assurance_excluded"
+                    && matches!(o, Outcome::Fail(_))),
+            "an assurance with a spare bit set that was included fails: {out:?}"
+        );
+    }
+
+    /// And it cannot be blamed for a lost turn.
+    ///
+    /// `findings.md` §22's row blames only faults a node could still be
+    /// holding when it comes to author. A padding bit is wrong in the bytes,
+    /// so a node that refused it threw it away on arrival -- blaming it for
+    /// a slot would be blaming an assurance the node never pooled.
+    #[test]
+    fn a_padding_bit_cannot_be_blamed_for_a_lost_turn() {
+        assert!(!AssuranceFaultKind::PaddingBit.survives_until_composition());
+        assert!(AssuranceFaultKind::EmptyCore.survives_until_composition());
     }
 
     /// The node took its turn, built nothing, and the assurance it had
