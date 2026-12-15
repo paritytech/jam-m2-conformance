@@ -6238,6 +6238,80 @@ about what had already drifted.
 
 ---
 
+## 63. Vendoring the protocol works, costs what we thought, and is not being taken yet
+
+**Status:** tried end to end and reverted, 2026-12-11. A feasibility result,
+not a change. The oracle stays in this repository and keeps depending on
+`crates/m2-oracle-proto` until there is authorisation to move it into
+polkajam and publish the binary.
+
+**Superseded in part, 2026-12-16 (§78).** The second copy is being made a
+*registry* copy rather than a vendored one, which answers the costliest
+thing in this entry: with the crate on crates.io there is one source again,
+and the control condition the codec probe rests on survives the repository
+boundary. What is not superseded is the gap below, which turned out to be
+live either way -- §78 closes it -- and the warning about the dependency
+list, which publishing makes sharper rather than softer.
+
+### What was built and thrown away
+
+`oracle/proto/` as a copy of `crates/m2-oracle-proto`, with
+`oracle/Cargo.toml` path-depending on it instead of reaching into the
+workspace. The oracle built, the harness talked to an oracle compiled from
+that separate copy, and the suite was green at 777 -- the post-move
+arrangement running here, before the move. Then reverted, because proving
+something works is not a reason to take its costs early.
+
+### What it would cost
+
+Two copies of one file, with a repository boundary about to appear between
+them and no compiler checking that they agree.
+
+More precisely, it costs a premise. `DESIGN.md` justified the codec probe
+(§7) on the grounds that `m2-oracle-proto` is compiled once in each tree,
+which makes one source run in both places -- and that sentence is the
+*control condition* for the probe, not a convenience. The probe asks what
+each tree's codec does with a fixed set of inputs; it only means anything if
+the inputs are identical on both sides. One independent variable, everything
+else held. Vendoring removes that guarantee and replaces it with an
+argument, and the argument has to be written down before the copy exists
+rather than after.
+
+### Why it is cheap when it comes
+
+The protocol crate is `jam-codec` and `thiserror` and nothing else, so a
+copy costs polkajam no dependency it does not already have. That is only
+true because the two unused polkajam dependencies came out first; while they
+were declared, vendoring looked like a much larger question than it is.
+
+**Which is the thing to protect.** If `m2-oracle-proto` ever acquires a
+dependency that is not on crates.io, or a polkajam crate it actually uses,
+the cheap option closes quietly and nothing would report it.
+
+### A gap to close at vendoring time, not now
+
+`ShapeProbe` (§62) does not cover `PROBE_VALUES` or `PROBE_CANARIES` -- the
+codec probe's own inputs. There is no guard on the guard.
+
+It is latent while there is one source. At vendoring it becomes live, and
+the failure it produces is specifically misleading: `disagreement` reads the
+value being reported from *this* build's constant, so a copy whose third
+probe value moved from 63 to 65 would be refused with "encoding 63: this
+build writes 3f, the other writes 41" -- asserting the other side encodes 63
+differently when it never encoded 63 at all. Someone would go diffing
+`cargo tree -p jam-codec` across two trees chasing a codec bug that does not
+exist.
+
+Adding the two constants to the shape probe reports the real cause instead.
+Two lines, and they belong in the commit that creates the second copy.
+
+### Where this leaves §62
+
+The shape probe is merged and currently inert: it guards a second copy that
+does not exist yet. That is the intended order. A probe written after the
+copy would be a guess about what had already drifted, and the cost of having
+it early is that it runs and agrees with itself.
+
 ## 64. A shard index is not a validator index, and the rule that maps them is not exported
 
 The emulator gained an inbound serve path for CE 137/138/139/140 on
@@ -7920,3 +7994,149 @@ own account of its behaviour is evidence, and the level it is emitted at is
 part of the harness's observational contract with it.** Worth a check
 whenever the pin moves, alongside the published-crate diff that
 `prepare-nut.sh` already makes.
+
+## 78. Publishing the protocol instead of copying it, and the guard on the guard that was reporting the wrong culprit
+
+**Status:** metadata, pins and guards landed 2026-12-16. Nothing is on
+crates.io yet -- that is one command and one naming decision, below.
+
+### Why publishing and not vendoring
+
+§63 priced the second copy of `m2-oracle-proto` as a vendored one: a file
+duplicated into polkajam's tree, with a repository boundary between the two
+and no compiler checking they agree. Everything in that entry holds. What
+changed is that a vendored copy turned out not to be the only way to have
+two consumers.
+
+The oracle depends on exactly one crate of ours. Its whole dependency list
+is `m2-oracle-proto`, three polkajam crates and `jam-codec`, so if the
+`m2-oracle` binary ever moves into polkajam's tree, this is the only thing
+that would have to travel with it -- and a crate taken from a registry does
+not travel. It is fetched, by both sides, from somewhere neither of them
+owns.
+
+That matters more than it sounds. The alternatives are all worse in a way
+that is structural rather than inconvenient:
+
+- a git dependency from polkajam to this repository makes the **graded**
+  implementation's build depend on the **grader's** source tree, and needs
+  our repository readable from their CI;
+- vendoring gives two copies that drift, in a tree where we would not see
+  the drift happen;
+- moving the protocol crate into polkajam puts the wire format we grade
+  against in the hands of the implementation we are grading.
+
+A registry copy is the one arrangement where the protocol is downstream of
+neither repository. It also preserves the thing §63 said vendoring would
+cost: the codec probe's control condition is that one source is compiled in
+both trees, and that is still true of a published crate.
+
+### The ordering defect, which was not latent after all
+
+§63 filed `ShapeProbe`'s blind spot -- it did not cover `PROBE_VALUES` or
+`PROBE_CANARIES`, the codec probe's own inputs -- as "two lines, at
+vendoring time". It is two lines plus an ordering change, and the ordering
+is the part that was wrong.
+
+`CodecProbe` compares what each side *did* with those constants, position by
+position. That comparison only means anything if both sides were asked the
+same question. The handshake asked the codec question first, so two copies
+of the protocol whose constants had drifted would be refused by the codec
+check, and the refusal looked like this -- the harness's own message, with
+the check removed to produce it:
+
+```
+the oracle's codec and this build's do not agree -- encoding 16383: this
+build writes bfff, the other writes bffe. They are separate cargo trees
+...: compare `cargo tree -p jam-codec` here with the same in `oracle/`
+```
+
+The other side never encoded 16383. It encoded 16382, because its copy of
+the constant said so. The message names `jam-codec`, which is innocent, and
+sends whoever reads it to diff a dependency across two trees for a bug that
+is not there.
+
+Adding the constants to the shape probe is not enough on its own, because
+the shape check ran *after* the codec check and would never have been
+reached. Nor is simply swapping the two, which produces the same
+misattribution pointing the other way: every other shape exemplar is encoded
+with the codec, so a genuine codec divergence moves them too, and a shape
+check that ran first would blame the protocol for a codec bug.
+
+So the probe inputs are exemplified in a form the codec cannot touch --
+fixed-width little-endian bytes rather than `Encode` -- and asked about
+first, in their own check with its own message. Three questions in the order
+that makes each one's answer worth reading:
+
+1. do we agree on what to probe,
+2. do our codecs agree,
+3. do our protocols agree.
+
+A test drives the first with a stand-in whose `PROBE_VALUES` moved by one,
+asserts the refusal names `PROBE_VALUES`, and asserts it does **not** say
+`jam-codec`. That second assertion is the whole change: without the
+reordering the test fails with the message quoted above.
+
+### What else had to be true
+
+**The pin.** `jam-codec` was asked for by caret in four manifests across two
+trees, which is the arrangement that let them resolve apart in §7 with every
+conformance row green. It is now `=0.1.2`, declared once in the workspace
+root and once in `oracle/Cargo.toml`, so the divergence is a resolver error
+at build time rather than a handshake refusal at run time. `CodecProbe`
+stays, because a pin is a statement about one build and the probe is a
+question about two.
+
+The one manifest that deliberately keeps the caret is `m2-oracle-proto`
+itself. A published library that pinned `=` would force its own choice of
+`jam-codec` on everyone downstream, which is exactly what we are asking
+polkajam not to have to accept. The pin belongs in the binaries.
+
+**The re-export.** `pub use codec` -- because a consumer cannot use
+`Message` without the codec, and having to name `jam-codec` separately is
+how a consumer ends up on a different version of it from the protocol they
+are speaking. That is §7, one repository further out.
+
+**The version bump.** `PROTOCOL_VERSION` went to 12 although no message
+changed shape. A stale oracle now sends a handshake whose shape probe is
+short, and without the bump that reports as a protocol drift between two
+copies -- when what it is is an old binary. The version check says "rebuild
+both from one checkout"; the shape check would send somebody looking for a
+divergence between two copies that do not exist yet. It was caught by the
+suite, which failed ten tests against the binary in `third_party/bin` until
+it was rebuilt, each one naming the version it found.
+
+**A test on the manifest.** §63's real warning was that the cheap option
+closes quietly: if this crate ever acquires a path dependency or a polkajam
+crate, nothing fails here, and the cost lands on whoever next tries to take
+it. `tests/publishable.rs` asserts the dependency list against an explicit
+allowlist and asserts nothing is reached by `path` or `git`. It reads the
+manifest in both the form it has here and the form `cargo package` rewrites
+it into, because the packaged crate ships that test and a panic there would
+be the first thing a new consumer ran.
+
+`cargo package` succeeds, and the normalised manifest it produces carries
+the two crates.io dependencies and nothing else.
+
+### What this does not do
+
+It does not publish anything. That is `cargo publish` and a decision about
+the name: `m2-oracle-proto` is generic for a global namespace, crates.io
+names are permanent, and `jam-m2-oracle-proto` is the obvious alternative at
+the cost of a rename through every `use` in two trees. Worth settling before
+the command, not after.
+
+It does not make the protocol a cross-implementation interface. Thirteen
+places still reason in polkajam's terms -- `proxy_index` is documented as
+"polkajam's rule", `DEV_BOOTSTRAP_SERVICE_ID` is a copy of the node's -- and
+each needs classifying as spec-derived or polkajam-derived before anyone
+builds an independent oracle against it. That audit is the next piece of
+work and is useful on its own: the list of polkajam-derived messages is a
+map of where "conformance" currently means "agrees with polkajam".
+
+And it does not grade oracles. A second oracle without a suite to grade it
+makes verdicts less trustworthy rather than more, because nothing then
+distinguishes a wrong node from a wrong oracle -- §6's failure mode one
+level up. The suite has to be written against the oracle that exists, before
+the second one does, for the same reason §62's shape probe was written
+before the copy it guards.

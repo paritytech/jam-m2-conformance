@@ -3,9 +3,17 @@
 //! Two guards ride the handshake, and until this test neither had been seen
 //! to fire over a socket. The protocol version has refused a mismatch since
 //! it existed; the codec probe is new, and exists because the harness and
-//! the oracle are separate cargo trees with separate lockfiles that both ask
-//! for `jam-codec` by a caret requirement -- and have already resolved
-//! differently once, silently (`findings.md` §7).
+//! the oracle are separate cargo trees with separate lockfiles -- and have
+//! already resolved `jam-codec` differently once, silently
+//! (`findings.md` §7). Both manifests now pin `=0.1.2`, which makes this a
+//! backstop rather than the guard, and it is still worth driving: a pin is
+//! a statement about one build, and this is a question about two.
+//!
+//! A third guard has since joined them, and it goes first. The codec probe
+//! is measured against constants this protocol declares, so two copies of
+//! the protocol that disagree about the constants produce a codec probe
+//! that disagrees about nothing -- reported, before this, as a `jam-codec`
+//! divergence with instructions to go and diff an innocent dependency.
 //!
 //! The stand-in answers the way a **real** divergence answers. `jam-codec`
 //! 0.1.1 takes a compact integer written in more bytes than it needs and
@@ -273,6 +281,70 @@ fn an_oracle_whose_wire_shapes_agree_is_accepted() {
     assert_eq!(oracle.revision(), "d92cadd30");
 
     drop(oracle);
+    let _ = served.join();
+    let _ = std::fs::remove_file(&socket);
+}
+
+/// A second copy of the protocol whose [`m2_oracle_proto::PROBE_VALUES`]
+/// drifted -- the case `findings.md` §63 flagged as the one that reports
+/// itself under the wrong name.
+///
+/// The drift is one value: `16_383` became `16_382`. That moves the other
+/// side's **codec** probe as well as its shape probe, because the codec
+/// probe is nothing but the answers to these constants, and that is the
+/// whole difficulty -- the symptom is indistinguishable from a codec that
+/// encodes `16_383` wrongly, and the two have completely different fixes.
+fn drifted_probe_values() -> (CodecProbe, m2_oracle_proto::ShapeProbe) {
+    use m2_oracle_proto::codec::{Compact, Encode};
+
+    const INDEX: usize = 4;
+    const DRIFTED: u64 = 16_382;
+
+    let mut codec = m2_oracle_proto::codec_probe();
+    codec.encodings[INDEX] = Compact(DRIFTED).encode();
+
+    let mut shape = m2_oracle_proto::shape_probe();
+    for (name, bytes) in shape.exemplars.iter_mut() {
+        if name == "PROBE_VALUES" {
+            bytes[INDEX * 8..(INDEX + 1) * 8].copy_from_slice(&DRIFTED.to_le_bytes());
+        }
+    }
+    (codec, shape)
+}
+
+#[test]
+fn a_drifted_probe_constant_is_refused_as_a_protocol_difference_not_a_codec_one() {
+    let socket = socket_path("probe-inputs");
+    let _ = std::fs::remove_file(&socket);
+    let (codec, shape) = drifted_probe_values();
+    let served = stand_in(
+        socket.clone(),
+        PeerInfo {
+            protocol_version: PROTOCOL_VERSION,
+            polkajam_revision: "d92cadd30".into(),
+            name: "stand-in".into(),
+            codec,
+            shape,
+        },
+    );
+
+    let said = match Oracle::connect(&socket) {
+        Err(refused) => refused.to_string(),
+        Ok(_) => panic!("a drifted probe constant must be refused"),
+    };
+    assert!(
+        said.contains("PROBE_VALUES"),
+        "the refusal names the constant that moved: {said}"
+    );
+    // The point of the whole change. Before the probe inputs were checked
+    // first, this same stand-in was refused by the codec guard, which told
+    // the reader to go and diff `jam-codec` across two trees -- a
+    // dependency with nothing wrong with it, in a bug that is not there.
+    assert!(
+        !said.contains("jam-codec"),
+        "and does not send the reader after an innocent dependency: {said}"
+    );
+
     let _ = served.join();
     let _ = std::fs::remove_file(&socket);
 }

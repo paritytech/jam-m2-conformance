@@ -23,6 +23,16 @@
 //! that was correctly rejected.
 #![deny(unsafe_code)]
 
+/// The codec this protocol is defined in terms of, re-exported.
+///
+/// A consumer cannot use [`Message`] without it, and having to name
+/// `jam-codec` separately is how a consumer ends up on a different version
+/// of it from the protocol they are speaking -- which is `findings.md` §7,
+/// one repository further out. Depend on this crate and you have the codec
+/// it was compiled against; `CodecProbe` is then checking a mistake that is
+/// harder to make.
+pub use codec;
+
 use codec::{Decode, Encode};
 
 /// Version of this protocol, carried in the handshake.
@@ -32,14 +42,24 @@ use codec::{Decode, Encode};
 /// conformance verdict rather than an error.
 ///
 /// It is hand-bumped, which is why [`ShapeProbe`] exists beside it: this
-/// catches a change somebody declared, and once the oracle carries its own
-/// copy of this file the change that matters is the one nobody did.
+/// catches a change somebody declared, and once the oracle builds against
+/// its own copy of this crate the change that matters is the one nobody
+/// did.
+/// **12 as of 2026-12-16**: [`ShapeProbe`] gained exemplars for
+/// [`PROBE_VALUES`] and [`PROBE_CANARIES`]. No message changed shape, so on
+/// the letter of the rule above this did not need a bump -- but a stale
+/// oracle now sends a handshake whose shape probe is short, and without the
+/// bump that is reported as a protocol drift when what it is is an old
+/// binary. The version check says "rebuild both"; the shape check sends
+/// somebody looking for a divergence between two copies that do not exist
+/// yet.
+///
 /// **11 as of 2026-12-13**: `GuaranteedWork` gained the exported segments
 /// and `AvailableShards` gained `recovery_threshold`. Both are additions a
 /// stale oracle would answer without, and the client would read the next
 /// field in their place rather than fail -- which is the silent misread
 /// this constant exists to turn into an error.
-pub const PROTOCOL_VERSION: u16 = 11;
+pub const PROTOCOL_VERSION: u16 = 12;
 
 /// Largest frame either side will read, matching the fuzz protocol's.
 pub const MAX_MESSAGE_SIZE: u32 = 256 * 1024 * 1024;
@@ -875,11 +895,13 @@ pub const PROBE_PROXY_INPUTS: [([u8; 32], usize); 4] = [
 /// had, that the constants read the same, and that a rule both sides
 /// implement gives both the same answer.
 ///
-/// It exists because the protocol is about to stop being one file. While the
-/// harness and the oracle compile against a single copy, the compiler is the
-/// guard: a field added on one side is added on both or it does not build.
-/// Once the oracle lives in polkajam and carries a vendored copy, nothing
-/// checks that. [`PROTOCOL_VERSION`] is the declared guard and is
+/// It exists because the protocol is about to stop being one build. While
+/// the harness and the oracle compile against a single copy, the compiler
+/// is the guard: a field added on one side is added on both or it does not
+/// build. Once the oracle lives in polkajam and takes this crate from a
+/// registry, nothing checks that -- the source is still one source, but
+/// the two sides can be on different releases of it. [`PROTOCOL_VERSION`]
+/// is the declared guard and is
 /// hand-bumped, so it catches a change someone remembered to declare -- and
 /// the change that matters is the one nobody remembered.
 ///
@@ -898,8 +920,32 @@ pub const PROBE_PROXY_INPUTS: [([u8; 32], usize); 4] = [
 /// `proxy_index` is here because it is shared *behaviour* rather than
 /// shape, and the only rule on this wire that a second implementation has
 /// already got wrong: one that folded the first sixteen bytes instead of the
-/// last four sent every delivery in a simulated run to the wrong peer. After
-/// the vendoring there are two implementations again.
+/// last four sent every delivery in a simulated run to the wrong peer. Once
+/// another tree builds an oracle there are two implementations again.
+///
+/// # It also covers the other probe's inputs
+///
+/// [`PROBE_VALUES`] and [`PROBE_CANARIES`] are exemplified here, and they
+/// are the reason [`probe_input_disagreement`] exists apart from
+/// [`disagreement`]. [`CodecProbe`] compares the two sides' answers
+/// position by position, which only means anything if both sides were asked
+/// the same question. Let the constants drift between two copies of this
+/// file and the codec check fires first, reporting that one build encodes
+/// `16383` as one thing and the other as another -- naming `jam-codec`,
+/// which is innocent, and sending whoever reads it to diff a dependency
+/// across two trees for a bug that is not there.
+///
+/// So these two exemplars are built from fixed-width little-endian bytes
+/// rather than through `Encode`. Everything else here is encoded with the
+/// codec, which is right -- the shapes are what the codec puts on the wire
+/// -- but it makes those exemplars differ when the *codec* differs, which
+/// is the same misattribution pointing the other way. The probe inputs are
+/// the one thing that has to be comparable before either probe is
+/// trustworthy, so they are built so that only a source change can move
+/// them.
+///
+/// [`disagreement`]: ShapeProbe::disagreement
+/// [`probe_input_disagreement`]: ShapeProbe::probe_input_disagreement
 #[derive(Clone, Debug, Encode, Decode, PartialEq, Eq, Default)]
 pub struct ShapeProbe {
     /// `(what was encoded, the bytes)`, in a fixed order.
@@ -913,6 +959,23 @@ pub fn shape_probe() -> ShapeProbe {
     }
 
     let mut exemplars = Vec::new();
+
+    // Fixed-width, and not through `put`: these two are what makes
+    // `CodecProbe`'s comparison mean anything, so they must not be encoded
+    // by the codec that comparison is about. See the type's docs.
+    exemplars.push((
+        "PROBE_VALUES".to_string(),
+        PROBE_VALUES
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect(),
+    ));
+    let mut canaries = Vec::new();
+    for input in PROBE_CANARIES {
+        canaries.extend_from_slice(&(input.len() as u16).to_le_bytes());
+        canaries.extend_from_slice(input);
+    }
+    exemplars.push(("PROBE_CANARIES".to_string(), canaries));
 
     put(&mut exemplars, "PROTOCOL_VERSION", &PROTOCOL_VERSION);
     put(&mut exemplars, "MAX_MESSAGE_SIZE", &MAX_MESSAGE_SIZE);
@@ -974,14 +1037,35 @@ pub fn shape_probe() -> ShapeProbe {
     ShapeProbe { exemplars }
 }
 
+/// The exemplars that have to agree before any other comparison is worth
+/// reading. See [`ShapeProbe`].
+pub const PROBE_INPUT_EXEMPLARS: [&str; 2] = ["PROBE_VALUES", "PROBE_CANARIES"];
+
 impl ShapeProbe {
+    /// How the two builds' *probe inputs* differ, or `None` if they agree.
+    ///
+    /// Ask this before [`CodecProbe::disagreement`]. It answers "are we
+    /// asking each other the same question", and until it answers yes the
+    /// codec comparison is comparing two builds' answers to two different
+    /// questions, which it cannot tell from a codec that misbehaves.
+    pub fn probe_input_disagreement(&self, other: &Self) -> Option<String> {
+        self.first_difference(other, |name| PROBE_INPUT_EXEMPLARS.contains(&name))
+    }
+
     /// How this probe differs from `other`, or `None` if they agree.
     ///
     /// Names what differed, for the same reason [`CodecProbe::disagreement`]
     /// does: the two sides are different checkouts, and whoever reads this
     /// cannot diff them.
+    ///
+    /// Covers the probe inputs too, so a caller that asks only this one
+    /// still cannot miss a drift -- it may just name it second.
     pub fn disagreement(&self, other: &Self) -> Option<String> {
-        for (name, ours) in &self.exemplars {
+        self.first_difference(other, |_| true)
+    }
+
+    fn first_difference(&self, other: &Self, want: impl Fn(&str) -> bool) -> Option<String> {
+        for (name, ours) in self.exemplars.iter().filter(|(name, _)| want(name)) {
             match other
                 .exemplars
                 .iter()
@@ -1002,7 +1086,7 @@ impl ShapeProbe {
                 Some(_) => {}
             }
         }
-        for (name, _) in &other.exemplars {
+        for (name, _) in other.exemplars.iter().filter(|(name, _)| want(name)) {
             if !self.exemplars.iter().any(|(ours, _)| ours == name) {
                 return Some(format!(
                     "{name}: the other build encodes it, this one does not define it"
@@ -1562,6 +1646,104 @@ mod tests {
                 "the refusal must name what moved, got {how}"
             );
         }
+    }
+
+    /// The narrowed check sees the probe inputs and nothing else.
+    ///
+    /// Both halves matter. It has to fire on a drifted constant, because
+    /// that is the misreport it exists to prevent; and it has to stay
+    /// silent on a drifted `WireItem`, because it runs before the codec
+    /// check and a shape error raised there would pre-empt the codec error
+    /// that is the better explanation.
+    #[test]
+    fn the_probe_input_check_covers_the_inputs_and_only_the_inputs() {
+        let ours = shape_probe();
+
+        for name in PROBE_INPUT_EXEMPLARS {
+            let mut theirs = ours.clone();
+            for (exemplar, bytes) in theirs.exemplars.iter_mut() {
+                if exemplar == name {
+                    bytes.push(0xff);
+                }
+            }
+            let how = ours
+                .probe_input_disagreement(&theirs)
+                .unwrap_or_else(|| panic!("a drifted {name} went unreported"));
+            assert!(
+                how.contains(name),
+                "the refusal must name {name}, got {how}"
+            );
+        }
+
+        let mut shapes_moved = ours.clone();
+        for (name, bytes) in shapes_moved.exemplars.iter_mut() {
+            if name == "WireItem" {
+                bytes.push(0xff);
+            }
+        }
+        assert_eq!(
+            ours.probe_input_disagreement(&shapes_moved),
+            None,
+            "a wire shape is not a probe input, and reporting it here would \
+             take the explanation away from whichever check explains it best"
+        );
+        assert!(
+            ours.disagreement(&shapes_moved).is_some(),
+            "the wide check still has to see it"
+        );
+    }
+
+    /// The probe inputs are built without the codec, which is the property
+    /// that makes them a tiebreak rather than one more thing that moves
+    /// when everything else does.
+    ///
+    /// Written out longhand rather than compared to a helper: a test that
+    /// called the same code as the thing it checks would agree with a
+    /// `shape_probe` that had quietly started encoding these through
+    /// `Compact`, which is exactly the regression worth catching.
+    #[test]
+    fn the_probe_inputs_are_encoded_without_the_codec() {
+        let probe = shape_probe();
+        let exemplar = |want: &str| {
+            probe
+                .exemplars
+                .iter()
+                .find(|(name, _)| name == want)
+                .map(|(_, bytes)| bytes.clone())
+                .unwrap_or_else(|| panic!("{want} is exemplified"))
+        };
+
+        let values = exemplar("PROBE_VALUES");
+        assert_eq!(
+            values.len(),
+            PROBE_VALUES.len() * 8,
+            "fixed width, no prefix"
+        );
+        assert_eq!(
+            &values[..8],
+            &0u64.to_le_bytes(),
+            "little-endian, not compact"
+        );
+        assert_eq!(&values[8..16], &1u64.to_le_bytes());
+        assert_ne!(
+            values,
+            PROBE_VALUES
+                .iter()
+                .flat_map(|v| codec::Compact(*v).encode())
+                .collect::<Vec<u8>>(),
+            "if these ever match, the exemplar has gone through the codec and \
+             can no longer tell a drifted constant from a drifted codec"
+        );
+
+        let canaries = exemplar("PROBE_CANARIES");
+        let expected: usize = PROBE_CANARIES.iter().map(|c| c.len() + 2).sum();
+        assert_eq!(canaries.len(), expected, "two length bytes, then the input");
+        assert_eq!(
+            &canaries[..2],
+            &1u16.to_le_bytes(),
+            "the first canary is one byte"
+        );
+        assert_eq!(canaries[2], 0x00, "and that byte is it");
     }
 
     /// A type dropped on one side is as much a divergence as one that

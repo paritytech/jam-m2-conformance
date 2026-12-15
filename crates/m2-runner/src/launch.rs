@@ -452,7 +452,10 @@ mod tests {
     #[test]
     fn an_empty_setting_falls_back_to_the_default() {
         assert_eq!(log_filter_or_default(Some(String::new())), NUT_LOG_DEFAULT);
-        assert_eq!(log_filter_or_default(Some("  ".to_string())), NUT_LOG_DEFAULT);
+        assert_eq!(
+            log_filter_or_default(Some("  ".to_string())),
+            NUT_LOG_DEFAULT
+        );
     }
 
     #[test]
