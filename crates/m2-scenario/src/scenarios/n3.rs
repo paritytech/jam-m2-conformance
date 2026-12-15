@@ -791,11 +791,15 @@ fn grade_fault(
         // in CE 146's own section, in the same words, so this is one rule
         // stated twice and not CE 133's rule carried over.
         //
-        // **polkajam enforces it on CE 133 and not on CE 146**, which is
-        // the lane's one standing Hard failure and is the node's
-        // (`findings.md` §71): it closed a 205071-byte CE 133 message
-        // naming the cap, and read a 205073-byte CE 146 `Work-Package`
-        // message without a word.
+        // **polkajam enforced it on CE 133 and not on CE 146** until
+        // polkajam#1447: it closed a 205071-byte CE 133 message naming the
+        // cap, and read a 205073-byte CE 146 `Work-Package` message without
+        // a word. The row found that, carried it as the lane's one standing
+        // Hard failure, and now passes on both protocols
+        // (`findings.md` §71, §74). It is worth saying why the row did not
+        // change when the node did: it asks the same question of both
+        // protocols and always did, which is the only reason it could tell
+        // them apart.
         //
         // The row asks only whether the node refused. *Where* it put the
         // refusal is N0's `rejection_keeps_the_connection`, because that is
