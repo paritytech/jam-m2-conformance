@@ -260,6 +260,13 @@ fn proof_verdict(
 /// those are `n2_proxy_duty`'s to judge. Counting them here graded the same
 /// broadcast twice and, worse, let a run that self-proxied nothing report
 /// self-proxy coverage on the strength of a forward.
+///
+/// This row and `n2_proxy_duty_forwarded` are the two that caught the CE 132
+/// broadcast defect (`findings.md` §76). Keeping them separate is what made
+/// it diagnosable: the failure moves between them run to run, so neither
+/// alone shows that which row fires is noise and a peer short is the signal.
+/// Neither row changed when the defect was explained -- the node corroborates
+/// both in its own log, and the rows undercount it by half.
 pub fn n2_self_proxy(ctx: &N2Ctx) -> Check {
     let ctx = ctx.clone();
     check("n2_self_proxy", Severity::Hard, move |_obs| {

@@ -4101,7 +4101,11 @@ stop compiling against a new pin without any workspace command noticing.
 **Status:** answered 2026-12-01, **deliberate** -- reported as this
 repository's issue #46 and confirmed upstream as an intentional security
 measure, not a defect. The row stays soft and keeps reporting; the answer is
-at the end of this entry.
+at the end of this entry. **It has a consequence the answer did not cover**:
+the close is the first half of the CE 132 broadcast defect, because a ticket
+broadcast falling into the gap before the node re-dials is abandoned rather
+than retried (§76). Deliberate or not, closing the connection costs the node
+data it never recovers.
 First measured 2026-11-30 on the GP 0.8.1 re-pin (`1e11eedfc`); a row of its
 own since 2026-12-01, soft since the same day -- it was hard for an
 afternoon, on a misread citation, and that correction is below too.
@@ -7645,3 +7649,159 @@ Note that the churn went *down*, not up: `pin1447-1` had twenty assurance
 closes with two validators posing `BadSignature`; `padbit-1` has thirteen,
 five on the signature and eight on the padding bit. Whatever made the row
 fire, it was not more connection resets.
+
+## 76. The CE 132 broadcast defect, diagnosed: the node drops a ticket a closed connection cost it, and never tries again
+
+**Status:** diagnosed 2026-12-15 from the 133 sessions already on disk. No
+new run was needed and no row changed. The defect is the node's, it is
+corroborated by the node's own log in 22 of the 25 runs that caught it, and
+it occurs about twice as often as the rows report.
+
+This is the harness's oldest live failure. It has been characterised since
+§8 and never explained: a CE 132 broadcast reaches four of the five emulated
+validators, which peer is short moves from run to run, and the failure moves
+between two sibling rows — `n2_proxy_duty_forwarded` and
+`n2_self_proxy_ce132_all_peers`. §73 and §74 both recorded it as open. The
+two rows were the thing that made the diagnosis possible: one defect seen
+from two angles is enough to tell which part is the signal.
+
+### What the spec asks
+
+`simple.md:305-337` is unusually emphatic. A Safrole ticket goes to its
+proxy by CE 131, and "this proxy validator then sends the ticket to _all_
+current validators" — the emphasis is the spec's own. The forwarding section
+repeats it: "they should forward the ticket to all current validators",
+"evenly spaced out from this point until half-way through the Safrole
+lottery period".
+
+It is worth saying what this is *not*, because the grid is right there in
+the same document and would have excused the behaviour. `simple.md:182-190`
+arranges validators in a grid, and UP 0 block announcement is opened only
+between grid neighbours. CE 132 is not grid-scoped. Under tiny the NUT at
+index 5 has grid neighbours {1, 3, 4}, and sure enough the harness opens UP
+0 with exactly those three and not with 0 and 2 — which is correct, and was
+a false lead until the grid arithmetic came out. The ticket broadcast has no
+such licence. All current validators means all of them.
+
+### The node says it itself
+
+In `sessions/padbit-2`, `n2_proxy_duty_forwarded` failed with *reached
+peer(s) [4, 3, 1, 2] and not [0]*. The node's own log, at the same instant:
+
+```
+WARN authoring  Ticket broadcast failure, communication error with peer
+  eecgwpgwq3noky4ijm4jmvjtmuzv44qvigciusxakq5epnrfj2utb:
+  Error opening stream: Not connected to the peer
+```
+
+That peer id is validator 0. Reading it took a detour worth recording,
+because the obvious way fails silently: polkajam's peer-id text is base32
+with the bits taken **least-significant first**, not RFC 4648. Decoded the
+standard way every id in the log is a plausible-looking string that matches
+no validator, which is the worst kind of wrong answer. With the real bit
+order (`jam-std-common`'s `Text::new`, alphabet
+`abcdefghijklmnopqrstuvwxyz234567`) the node's own id resolves to
+`trivial(5)`, which is the NUT, and the warned peer resolves to validator 0
+exactly.
+
+Across all 133 sessions:
+
+| | sessions |
+|---|---|
+| a CE 132 row failed | 25 |
+| the node logged a ticket broadcast failure | 48 |
+| both, naming the same validator | 22 |
+| the node warned and every row passed | **26** |
+| a row failed and the node was silent | 3 |
+
+The 22 are an exact match, peer for peer. `n3n4-6` is the sharpest: the row
+says the forward missed `[0, 1, 2]`, and the node logs a broadcast failure
+to 0, to 1 and to 2. The harness is not mis-observing anything. The node
+knows it failed to deliver, writes a warning, and carries on.
+
+The 26 are the more useful number. **The defect happens about twice as often
+as the rows catch it**, because a lost broadcast only fails a row if the
+ticket it lost was one the rows were grading. Any claim about its frequency
+built on the row failures alone understates it by half.
+
+### Why the node thinks it is not connected
+
+The connection is the node's own. The preferred initiator for a pair is
+decided by `P(a, b)` on the two Ed25519 keys (`simple.md:70-80`), and on the
+trivial keyset with the NUT at index 5 it gives the NUT validators 0, 1 and
+2 to dial, and leaves 3 and 4 to dial in. The traces agree: on connections
+to 0, 1 and 2 the node sends on client-parity QUIC streams, and on 3 and 4
+on server-parity ones. The node dials exactly what it should.
+
+So the sequence, in `padbit-2`, is the node's own doing from end to end:
+
+- **t = 4.3s** The harness proxies a deliberately bad ticket. The node
+  closes the *whole connection* to validator 0 — "Bad ticket: invalid
+  ticket signature". That is §45, already known and already reported.
+- **t = 7.7s** It closes it again, over "current node is not the proxy for
+  the ticket".
+- **t = 14.8s** A ticket broadcast falls due. The node is still not
+  reconnected to validator 0 — seven seconds after a close it is itself
+  responsible for repairing, since it is the preferred initiator for that
+  pair. The stream cannot be opened. It logs the warning.
+- **t ≈ 19s** The connection is back; the node's own `Net status` line goes
+  from 4 peers to 5.
+- **Never** The ticket is not re-sent. Four of the five tickets that run
+  reached all five validators; the fifth reached four, and stayed that way
+  for the remaining eight minutes of the run.
+
+### What is actually chargeable
+
+The close itself is §45 and is not new. What is new is the second half, and
+it is a separate defect with a separate fix:
+
+**A ticket broadcast that fails because a peer is momentarily unreachable is
+abandoned after one attempt.** The spec does not ask for the broadcast to
+be instantaneous; it asks for it to be spread out "until half-way through
+the Safrole lottery period", which under tiny is minutes. There is both time
+and obligation to try again. The node had the connection back within five
+seconds and never used it for that ticket.
+
+The two defects compose into the thing that matters: a node that drops a
+whole connection on one bad ticket *and* does not retry what the drop cost
+it will silently withhold tickets from a peer that sends it anything it
+dislikes. Either behaviour alone is survivable. Together they lose data.
+
+### Three things had been filed as one
+
+The diagnosis separates them, and only the first is the above:
+
+1. **One peer short, node warns.** 22 sessions. The defect described here.
+2. **The node warns and no row fails.** 26 sessions. The same defect, not
+   graded. The rows undercount it by half.
+3. **The forward reached nobody and the node was silent.** `clock-1`,
+   `probe-seed3`, `solicit-rotation-2` — the three row failures with no
+   corroborating warning, and in each the row reports *reached peer(s) []*
+   rather than four of five. The node did not fail to deliver the broadcast;
+   it never attempted one. That is a different question — whether the duty
+   was owed at all on that run — and it should not be filed under this
+   finding. It is the open end of §76.
+
+### A dead end worth recording
+
+Midway through, the connection topology looked inverted: `P(a, b)` says the
+node should dial validators 0, 1 and 2, and the traces appeared to show it
+dialling 3 and 4. If that had been true the N0 preferred-initiator rows
+would have been passing against the very mistake they exist to catch, which
+is the §6 shape and would have outranked this finding entirely.
+
+It was not true. `trace.rs:21-26` defines the directions from the node's
+side -- `Tx` is node to emulated peer, `Rx` is emulated peer to node -- and
+they had been read the other way round. Every conclusion drawn from the
+traces was inverted for about an hour, including a confident reading that
+the node never gossiped on connections it accepted. Re-derived with the
+directions the right way round, the topology matches `P(a, b)` exactly and
+the N0 rows are sound.
+
+The reason to write this down rather than quietly fix it: the inverted
+reading was *coherent*. It explained the peer-index bias, it explained the
+missing UP 0 streams, and it produced a tidier finding than the true one. A
+trace field read backwards does not announce itself; it hands back a
+consistent story about a different system. The check that caught it was
+cheap and should have come first — read the definition of the field before
+building on it.
