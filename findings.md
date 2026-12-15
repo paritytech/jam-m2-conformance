@@ -6945,7 +6945,9 @@ row would have to see to pass, and whether this node could ever produce it.
 
 **Status:** confirmed 2026-12-13 against the pinned revision. A node
 finding, not a harness one, and the first one this harness has produced
-that is not about itself.
+that is not about itself. **Reported as polkajam#1447, merged, and
+confirmed fixed on the live surface 2026-12-15 — the row went FAIL to
+HARD PASS when the pin moved to `c14dc9449` (§74).**
 
 `n3_ce146_oversized_refused` has been the lane's one standing Hard failure
 for long enough to have been written down as "a known polkajam
@@ -7433,3 +7435,114 @@ every run, and the run's grid, connection order and preferred-initiator rule
 all treat it as the lowest index. But it is a lead where there was none, and
 it cost one query over reports already on disk. Recorded here rather than
 left as "intermittent", which is what the row has been called for a month.
+
+## 74. The first node finding closed, and the pin that closed it tripped a tripwire we wrote ourselves
+
+**Status:** pin moved to polkajam `c14dc9449` and run live 2026-12-15
+(`sessions/pin1447-1`). One row recovered, one deviation accepted on terms
+that had to be argued rather than assumed, and one rule the node now
+enforces that nothing grades.
+
+### `n3_ce146_oversized_refused` went FAIL to HARD PASS
+
+§71 found that polkajam closed a 205071-byte CE 133 message naming the cap
+and read a 205073-byte CE 146 `Work-Package` message without a word, which
+`simple.md:362-364` and `simple.md:382-385` both forbid in the same words.
+That became polkajam#1447, it merged, and the pin bump picked it up.
+
+The evidence is in the run log beside the rule it was modelled on:
+
+```
+closed by the peer: Message size 205071 outside expected range 0..=204802   (CE 133)
+closed by the peer: Message size 205069 outside expected range 0..=204800   (CE 146)
+```
+
+Two caps, because the two protocols put the core index in different
+messages, and now two refusals. Hard findings fell from 6 to 5.
+
+**The row did not change.** It asked the same question of both protocols
+before the fix and after it, which is the whole reason it could tell them
+apart — a row written per protocol, phrased as "did the node refuse",
+grading `refused_either_way()` so that *where* the refusal went stays N0's
+question (§8). This is the first row in the project to close because the
+node was fixed rather than because the harness was, and it closed without
+anyone touching it.
+
+### The deviation note predicted the next deviation, correctly
+
+`polkajam.pin` records every file where crates.io 0.2.0 differs from the
+pinned revision. The entry for `crates/jam-std-common/src/availability.rs`
+had ended, since §22, with a warning:
+
+> If a future deviation changes a type that derives `Encode` rather than
+> adding a method, it must not be accepted: that is exactly the §6 failure,
+> where the harness and the oracle disagree about a wire format while every
+> row stays green.
+
+polkajam#1441, three commits later, does exactly that. It drops `Decode`
+from `AvailabilityBitfield`'s derive list and hand-writes one that refuses
+a bitfield with any bit set past the last core — a real behaviour change on
+a wire type, in the file the warning names.
+
+It is accepted, and the reason is narrow enough to be worth writing in full
+rather than summarising: **the harness never decodes an
+`AvailabilityBitfield`.** It only builds them, `new()` then `set(core)` over
+`0..core_count()`, at `crates/m2-reference/src/assurance.rs:54`, `:64` and
+`:141`, so it cannot construct one carrying a padding bit. A wire assurance
+arriving at the harness is read byte-wise out of `Assurance::bitfield` by
+`statement_of`, which never calls `Decode`. The encoding is untouched by
+#1441. The two copies therefore cannot disagree about anything the harness
+can produce or parse.
+
+That is a statement about today's call sites, not about the type, so the
+pin entry now says the day the harness decodes one is the day the entry
+stops being true. The warning did its job: it did not stop the deviation,
+it stopped the deviation from being waved through.
+
+### A rule the node now enforces and nothing grades
+
+#1441 makes polkajam refuse an assurance it used to accept. No row poses
+that. The harness's own reference has refused a spare bit since it was
+written — `AssuranceFault::BitBeyondCores`, tested at `assurance.rs:280` —
+but that is the reference grading itself, not the node. And
+`assurance.rs:136` still says the spare bits "cannot smuggle a core in"
+because only the first `core_count()` are read, which is now true of the
+harness and false of the node.
+
+Under tiny, two cores leave six spare bits in one byte, so the row is
+constructible: send an assurance with bit 2 set and grade the refusal. The
+emulator injects three assurance faults today (`avail_io.rs:920`:
+`WrongAnchor`, `BadSignature`, `EmptyCore`) and this would be a fourth.
+Written down here rather than built, because it belongs with N4's other
+injected faults and not in a pin bump.
+
+### What the run did not show
+
+Two things in `sessions/pin1447-1` look like regressions and are not.
+
+**693 rows against the previous run's 793.** Only two row *names* stopped
+being graded. The gap is event volume: the node authored 11 blocks in the
+window where the previous run authored 18, and N1 grades 11 rows per block
+— 7 × 11 is the entire 77-row N1 delta. A run's row count is a function of
+what the node did, which is worth remembering before reading a drop as lost
+coverage.
+
+**Twenty `Bad assurance: Invalid message (code 257)` closes.** The tempting
+reading, on the run that first carries #1441, is that the node is now
+refusing the harness's assurances. It is not: those are the three
+deliberate faults being refused, none of which sets a bit beyond cores, and
+`n4_ce141_valid_assurance_included` hard-passes eight times in the same run
+— the direct evidence that the node decodes, accepts and includes the
+harness's honest assurances at the new pin.
+
+### One correction to §73
+
+`n2_self_proxy_ce132_all_peers` failed this run — `did not reach peer(s)
+[4]` — while `n2_proxy_duty_forwarded`, which §73 was about, passed. That
+is the single-missing-peer shape appearing on the *sibling* row, which
+makes the two CE 132 broadcast rows look like one defect rather than two.
+
+It also corrects the lead §73 recorded. "Peer 0 in six of seven" was a
+property of `n2_proxy_duty_forwarded`'s sample, not of the defect: here the
+missing peer is 4. §73 was careful to say peer 0 was "not proof of anything
+on its own"; this is what that caution was for.

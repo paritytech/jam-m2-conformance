@@ -11,7 +11,7 @@
 #   - `scripts/prepare-nut.sh` checks out polkajam here
 #   - the oracle binary's `--revision` must print it
 #   - the published crates below are diffed against this revision's source
-revision = 2e592f89b73fe567ffabcf9a47556837581deb62
+revision = c14dc944911c21a55e99547f4d4c2d681139c85a
 
 # The crates.io version the workspace depends on, and which must correspond
 # to the revision above.
@@ -28,17 +28,41 @@ version = 0.2.0
 # at each one and say it does not matter.
 #
 # crates/jam-std-common/src/availability.rs:
-#   The pinned revision adds `AvailabilityBitfield::is_subset_of` and its
-#   tests; crates.io 0.2.0 has neither. This is polkajam#1420, the fix our
-#   own §22 report produced: `node/src/chain/authoring/mod.rs:346` uses it to
-#   drop assurances whose bitfield is not a subset of the engaged cores.
-#   Accepted because the addition is additive and nothing in this workspace
-#   calls it -- the harness never evaluates assurance validity itself, it
-#   observes what the node does. The oracle, built from the pinned revision,
-#   has the fix. If a future deviation changes a type that derives `Encode`
-#   rather than adding a method, it must not be accepted: that is exactly the
-#   §6 failure, where the harness and the oracle disagree about a wire format
-#   while every row stays green.
+#   Two differences now, and the second is the one the first one warned about.
+#
+#   polkajam#1420 adds `AvailabilityBitfield::is_subset_of` and its tests;
+#   crates.io 0.2.0 has neither. That is the fix our own §22 report produced:
+#   `node/src/chain/authoring/mod.rs:346` uses it to drop assurances whose
+#   bitfield is not a subset of the engaged cores. Additive, uncalled here,
+#   and present in the oracle -- accepted on the same terms as before.
+#
+#   polkajam#1441 is not additive. It drops `Decode` from
+#   `AvailabilityBitfield`'s derive list and hand-writes one that refuses a
+#   bitfield with any bit set past the last core. This entry used to end by
+#   saying that a deviation changing a type's codec rather than adding a
+#   method must not be accepted, because that is the §6 failure: harness and
+#   oracle disagreeing about a wire format while every row stays green. That
+#   warning was right to write and it is this change it was pointing at.
+#
+#   It is accepted anyway, for a reason that has to be checked rather than
+#   assumed: the harness never decodes an `AvailabilityBitfield`. It only
+#   builds them -- `AvailabilityBitfield::new()` then `set(core)` over
+#   `0..core_count()`, at `crates/m2-reference/src/assurance.rs:54`, `:64` and
+#   `:141` -- so it cannot construct one carrying a padding bit, and the
+#   encoding is untouched by #1441. A wire assurance arriving at the harness
+#   is read byte-wise out of `Assurance::bitfield` by `statement_of`, which
+#   never calls `Decode`. The two copies therefore cannot disagree about
+#   anything the harness can produce or parse. If the harness ever decodes
+#   this type off the wire, this entry stops being true the same day.
+#
+#   The deviation is also a finding. #1441 makes the node refuse something
+#   it used to accept, and no row grades that refusal -- the harness's own
+#   reference refuses a spare bit (`assurance.rs:280`), which is the
+#   reference grading itself, not the node. `assurance.rs:136` says the
+#   spare bits "cannot smuggle a core in" because only the first
+#   `core_count()` are read; upstream they are now a decode error. Under
+#   tiny, two cores leave six spare bits in one byte, so the row is
+#   constructible.
 deviation = crates/jam-std-common/src/availability.rs
 
 # crates/jam-types/src/simple.rs:

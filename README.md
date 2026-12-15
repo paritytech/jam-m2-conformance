@@ -118,24 +118,29 @@ report (`sessions/<id>/report/{report.md,findings.json}`, `traces/jamnp.{bin,jso
 `M2-status.md` records the milestone evidence in full, and how to point the suite at a
 third-party node.
 
-Latest run, `sessions/pin1445-1` (2026-12-14, polkajam `2e592f89b`, GP 0.8.1), carrying
-**all eight lanes** over a 480 s window: **793 rows — 639 hard passes, 91 soft passes, 6
-hard findings** (N0 59, N1 198, N2 196, N3 88, N4 126, N5 106, N6 5, N7 15).
+Latest run, `sessions/pin1447-1` (2026-12-15, polkajam `c14dc9449`, GP 0.8.1), carrying
+**all eight lanes** over a 480 s window: **693 rows — 556 hard passes, 75 soft passes, 5
+hard findings** (N0 58, N1 121, N2 184, N3 91, N4 112, N5 107, N6 5, N7 15).
 
-Three fewer hard findings than `pin1420-1`, and none of the three was the node's. Two N2
-rows read a stream reset where polkajam refuses by closing the connection, so they reported
-a refusal as inaction — one of them for eighty-eight consecutive runs, written down as a
-node divergence it never was (`findings.md` §72). Three N5 duty rows were failing on a
-defect they are downstream of and now report themselves unexercised instead. What is left
-is node-side:
+**One fewer hard finding than `pin1445-1`, and it is the first one to close because the
+node was fixed.** `n3_ce146_oversized_refused` found that polkajam applied the
+work-package size cap on CE 133 and not on CE 146 (`findings.md` §71); that became
+polkajam [#1447](https://github.com/paritytech/polkajam/pull/1447), it merged, and the row
+went FAIL to HARD PASS when the pin moved — without the row changing (§74).
+
+The row count is lower than the previous run's and the coverage is not. A run grades what
+the node did: this window saw 11 authored blocks against the previous 18, and N1 grades 11
+rows per block, which is the whole of the difference. Only two row *names* stopped being
+graded, both conditional.
+
+What is left is node-side:
 
 | row | what it is |
 |---|---|
 | `ce129_boundary_parent_before_child` | a node defect, standing since the first N0 runs |
-| `n3_ce146_oversized_refused` | `findings.md` §4, §71 — the node applies the work-package size cap on CE 133 and not on CE 146. polkajam confirmed this a bug 2026-11-25; the fix is polkajam [#1447](https://github.com/paritytech/polkajam/pull/1447), open at the time of this run |
 | `n5_announcement_is_current_format` | the node announces in polkajam's superseded CE 144 wire shape (`findings.md` §32). The lane keeps this to one row on purpose, so the announce duties it grades stay readable |
 | `n5_accepted_the_negative_judgment` ×2 | `findings.md` §53 — the node reads CE 145 as **two** messages, taking the guarantee as a second one, where `:793-794` puts it inside `Validity` in the first. So the spec's negative judgment — 108 bytes bare, 306 carrying the three guarantees `:807` asks for — overruns the 103-byte judgment struct and the connection is closed over it. Positive judgments are byte-identical under both readings, which is why the send side grades clean. polkajam's `feat/tranche-redesign` carries the fix; upstream main does not |
-| `n2_proxy_duty_forwarded` | `findings.md` §45, §47 — the node closes the whole connection on a bad ticket rather than resetting the stream, so honest deliveries queued behind the fault on that connection are lost. **Intermittent**, and it *did* fire here: the forward reached validators 2, 4, 3 and 1 and not 0. It has failed in 12 of the 83 runs that graded it |
+| `n2_self_proxy_ce132_all_peers` | `findings.md` §45, §47, §73, §74 — the node closes the whole connection on a bad ticket rather than resetting the stream, so honest deliveries queued behind the fault on that connection are lost. **Intermittent**, and the shape moves between two sibling rows: here the self-proxy row missed peer 4 while `n2_proxy_duty_forwarded`, which has failed in 12 of the 83 runs that graded it, passed |
 
 Each has a `findings.md` section. One further row is **intermittent and did not fire** —
 `n4_ce141_invalid_assurance_cost_a_block`, which cannot fire against this pin at all, since
@@ -573,13 +578,13 @@ what polkajam PR
 [#1420](https://github.com/paritytech/polkajam/pull/1420) has it run on
 every block. **That PR merged to upstream main on 2026-12-04 as
 `dfb0c6c15`**, and the harness re-pinned to it on 2026-12-09 and has
-moved on to `2e592f89b` since — so the
+moved on to `2e592f89b` and then `c14dc9449` since — so the
 behaviour above is what a node *before* that commit does, and the three
 `n4_ce141_invalid_assurance_cost_a_block` rows in runs up to and including
 `ce135-incl-1` are measuring a fixed defect against the old pin.
 
 **The pin is on upstream main.** `polkajam.pin` declares it and nothing else
-does: polkajam `2e592f89b` (`polkajam 0.2.0`, GP 0.8.1) as of 2026-12-14,
+does: polkajam `c14dc9449` (`polkajam 0.2.0`, GP 0.8.1) as of 2026-12-15,
 which exports four things the harness cannot do without.
 `hazmat::availability::our_shard_index` and `availability_shard_indices`
 are the rotation that says which shard index a validator holds of a core,
