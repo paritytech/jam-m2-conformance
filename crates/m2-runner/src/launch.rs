@@ -266,6 +266,7 @@ pub async fn spawn_tagged(cmd: &str, session_dir: &Path, tag: &str) -> std::io::
 
     let child = tokio::process::Command::new(program)
         .args(args)
+        .env("RUST_LOG", nut_log_filter())
         .stdout(stdout_file)
         .stderr(stderr_file)
         // The run kills the NUT explicitly at teardown, but every `?` between
@@ -282,6 +283,41 @@ pub async fn spawn_tagged(cmd: &str, session_dir: &Path, tag: &str) -> std::io::
         container: None,
     })
 }
+
+/// The `RUST_LOG` filter the NUT is launched under, honouring an operator's
+/// own setting when there is one.
+///
+/// This default is load-bearing, not tidiness (`findings.md` §77). polkajam
+/// names the reason it refuses a ticket -- "invalid ticket signature",
+/// "current node is not the proxy for the ticket" -- and until 2026-11-29 it
+/// said so at WARN, which the default level keeps. From the GP 0.8.1 re-pin
+/// on it says so at DEBUG, which the default level drops. Every run between
+/// then and now recorded a node dropping tickets for no stated reason, and
+/// the one question the archive could not answer about §76 turned out to be
+/// one the node had been answering all along, below the threshold.
+///
+/// Set on the child rather than written into the launch command, because
+/// `spawn_tagged` splits the command on whitespace and calls `Command::new`
+/// on the first token: there is no shell, so a `VAR=value` prefix would be
+/// taken as the program name.
+///
+/// Does not reach the docker preset, where the container needs `-e` for the
+/// variable to cross the boundary.
+fn nut_log_filter() -> String {
+    log_filter_or_default(std::env::var("RUST_LOG").ok())
+}
+
+/// The decision [`nut_log_filter`] makes, split out so it can be tested
+/// without writing to a process-global the rest of the suite shares.
+fn log_filter_or_default(from_env: Option<String>) -> String {
+    from_env
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| NUT_LOG_DEFAULT.to_string())
+}
+
+/// Quiet enough to read, verbose enough to keep the node's ticket-refusal
+/// reasons (`findings.md` §77).
+const NUT_LOG_DEFAULT: &str = "info,authoring=debug";
 
 /// Kills and reaps the NUT process. Safe on an already-exited child: a failed
 /// `kill()` is ignored and `wait()` returns the cached exit status.
@@ -326,8 +362,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        docker_container_name, preset_docker, preset_polkajam, spawn, split_host_port, substitute,
-        LaunchConfig, LaunchError,
+        docker_container_name, log_filter_or_default, preset_docker, preset_polkajam, spawn,
+        split_host_port, substitute, LaunchConfig, LaunchError, NUT_LOG_DEFAULT,
     };
 
     fn test_config() -> LaunchConfig {
@@ -390,6 +426,33 @@ mod tests {
             "polkajam must not reuse its default persistent data dir across \
              runs (stale chain state blocks sync/authoring); got: {cmd}"
         );
+    }
+
+    #[test]
+    fn the_nut_log_default_keeps_ticket_refusal_reasons() {
+        // The level the node names a refused ticket at since the GP 0.8.1
+        // re-pin. Dropping below this is what left §76's open end
+        // unanswerable from the archive for a fortnight.
+        assert_eq!(log_filter_or_default(None), "info,authoring=debug");
+        assert!(log_filter_or_default(None).contains("authoring=debug"));
+    }
+
+    #[test]
+    fn an_operator_setting_wins_over_the_default() {
+        assert_eq!(
+            log_filter_or_default(Some("trace".to_string())),
+            "trace",
+            "an explicit RUST_LOG must not be silently overridden"
+        );
+    }
+
+    /// An empty `RUST_LOG` is the shell's way of saying nothing, not a
+    /// request for no logging -- `RUST_LOG= cmd` would otherwise lose the
+    /// reasons without anyone asking it to.
+    #[test]
+    fn an_empty_setting_falls_back_to_the_default() {
+        assert_eq!(log_filter_or_default(Some(String::new())), NUT_LOG_DEFAULT);
+        assert_eq!(log_filter_or_default(Some("  ".to_string())), NUT_LOG_DEFAULT);
     }
 
     #[test]

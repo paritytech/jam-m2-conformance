@@ -7780,7 +7780,9 @@ The diagnosis separates them, and only the first is the above:
    rather than four of five. The node did not fail to deliver the broadcast;
    it never attempted one. That is a different question — whether the duty
    was owed at all on that run — and it should not be filed under this
-   finding. It is the open end of §76.
+   finding. It is the open end of §76. **Answered 2026-12-15 in §77**: the
+   node had been naming its reason all along, at a log level the harness
+   dropped from the GP 0.8.1 re-pin onward.
 
 ### A dead end worth recording
 
@@ -7805,3 +7807,116 @@ trace field read backwards does not announce itself; it hands back a
 consistent story about a different system. The check that caught it was
 cheap and should have come first — read the definition of the field before
 building on it.
+
+## 77. §76's open end was a question the node had been answering all along, below the log threshold
+
+**Status:** diagnosed and fixed 2026-12-15 (`sessions/fwd-drop-1`). §76 left
+one thing open: three runs where `n2_proxy_duty_forwarded` reported *reached
+peer(s) []* rather than four of five, with nothing in the node's log to
+explain it. The answer is not that the node was silent. It is that the
+harness had stopped listening.
+
+### What the archive could and could not settle
+
+Two things fell out of the archive before the run, and both are worth
+keeping.
+
+**Most unforwarded tickets are supposed to be unforwarded.** Every session in
+the corpus has them, typically two of four or five, and they are the
+harness's own fault tickets -- bad proofs, out-of-range attempt values,
+tickets the NUT is not the proxy for. The node refuses them and the row
+correctly excludes them. "Never forwarded" is not a signal by itself, and an
+early count that treated it as one said every session was affected.
+
+**The failing cases are not timing, connectivity or duplication.** Matching
+every ticket by `(epoch, attempt, proof)` across the traces, `ce145-recv-1`
+takes three graded tickets that arrive in one burst at t=2.3s and forwards
+two of them at t=4.0s; `padbit-2` takes three that arrive at t=2.2s and
+forwards all three at t=2.8s. Every forward in the corpus happens within
+four to fifteen seconds of arrival, in runs lasting five to eight minutes,
+so the window is never the explanation. Two tickets from the same peer in
+the same burst go out fine, so the connection is not either. And `padbit-2`
+forwards two attempt-3 tickets from different peers without complaint, so it
+is not a duplicate-attempt rule.
+
+What the archive could not settle is why. The node gave no reason.
+
+### Why it gave no reason
+
+It did give one. The harness threw it away.
+
+polkajam names the reason it refuses a ticket -- `invalid ticket signature`,
+`current node is not the proxy for the ticket`, `bad ticket attempt value 4`,
+`received a ticket after the lottery period`. Until 2026-11-29 it said so at
+WARN. From the GP 0.8.1 re-pin on 2026-11-30 it says so at DEBUG. The
+harness launched the node at its default level, which keeps WARN and drops
+DEBUG:
+
+| session | date | ticket-refusal lines |
+|---|---|---|
+| `clock-1` | 2026-11-09 | 6, at WARN |
+| `ce134-1` | 2026-11-20 | 6, at WARN |
+| `solicit-rotation-2` | 2026-11-29 | 6, at WARN |
+| `gp081-1` | 2026-11-30 | **none** |
+| `ce145-1` | 2026-12-04 | **none** |
+| `ce145-recv-1` | 2026-12-08 | **none** |
+| `pin1445-1` | 2026-12-14 | **none** |
+| `padbit-2` | 2026-12-15 | **none** |
+
+The cutover is exact and it is the re-pin date. `sessions/fwd-drop-1`, run
+with `authoring=debug`, gets all six lines back -- same messages, same
+order, now tagged DEBUG.
+
+So the three runs §76 could not explain are two different situations wearing
+the same face. `clock-1` and `solicit-rotation-2` are from the WARN era and
+their logs do carry refusal reasons. `probe-seed3` is from 2026-12-01, and
+its log carries none because by then there were none to carry.
+
+### The fix
+
+The NUT is now launched under `info,authoring=debug` unless an operator sets
+`RUST_LOG`, with an empty setting treated as unset. Three tests hold it:
+the default keeps `authoring=debug`, an explicit setting wins, and an empty
+one falls back.
+
+The filter is set on the child process rather than written into the launch
+command. `spawn_tagged` splits the command on whitespace and hands the first
+token to `Command::new`, so there is no shell -- a `VAR=value` prefix would
+have been taken as the program name and failed every launch. It was written
+the wrong way first and caught by reading `spawn_tagged` rather than by the
+build, which would have passed.
+
+It does not reach the docker preset, where the variable needs `-e` to cross
+the container boundary. Recorded rather than fixed, because the docker preset
+has no run behind it yet.
+
+### What the live run showed
+
+`sessions/fwd-drop-1`, current pin, seed 11: **the `[]` shape did not
+reproduce.** Both graded tickets forwarded to all five validators. That is
+now ten runs since 2026-12-08 without it.
+
+It did reproduce §76, on the other sibling row: `n2_self_proxy_ce132_all_peers`
+failed with *did not reach peer(s) [3]*, and the node logged `Ticket
+broadcast failure ... Not connected to the peer` naming validator 3. The
+twenty-third exact corroboration, and the first from a run made after the
+diagnosis was written.
+
+### What is still open
+
+Whether the `[]` shape still happens at all. It has not appeared in ten
+runs, and the reason it was never explained is now fixed rather than the
+shape itself. The next run that produces one will carry the node's own
+answer in its log, which is the whole point -- the work here was to make the
+question answerable the next time it is asked, not to force an answer out of
+runs that cannot give one.
+
+The general lesson is cheaper than the specific one. The harness grades what
+the node does on the wire and reads its log only for corroboration, so a log
+level is easy to treat as cosmetic. It is not: a node that explains itself
+into a dropped stream is indistinguishable from a node that says nothing,
+and the harness cannot tell those apart by watching the wire. **The node's
+own account of its behaviour is evidence, and the level it is emitted at is
+part of the harness's observational contract with it.** Worth a check
+whenever the pin moves, alongside the published-crate diff that
+`prepare-nut.sh` already makes.
