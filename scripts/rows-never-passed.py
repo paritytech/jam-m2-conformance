@@ -34,11 +34,22 @@ words for refusing it. A report that disagrees with itself is worth a query
 of its own.
 
 The filters read the source with regular expressions, so they see a row
-name only where it is written as a literal at the call site. A name handed
-to a helper that emits it -- `proof_verdict`'s `unjudged_id`, for one --
-is classified as unexplained even though it can never pass. That is the
+name where it is written as a literal -- at the call site, or passed to a
+helper that emits it. **One level of indirection is followed** and no more:
+a `fn` taking `&'static str` row names is read for which verdict each of
+those parameters is emitted with, and its call sites supply the names
+positionally. `proof_verdict`'s `unjudged_id` is the case that prompted
+this; before it was followed, `n2_gen_proof_unjudged` and
+`n2_self_proxy_proof_unjudged` sat in the unexplained list although neither
+can pass by construction.
+
+A helper that computes its verdict, or one called through another helper,
+is still invisible and its rows land in the unexplained list. That is the
 safe direction to be wrong in: the list is short enough to read, and a
 false positive costs a minute where a false negative costs the audit.
+
+Helper bodies are taken as "from the `fn` line to the next one", which is
+sound on rustfmt'd source and would not be on source with nested items.
 """
 import collections
 import glob
@@ -70,12 +81,100 @@ def control_rows(src: str) -> set:
     return names
 
 
+ROW_PARAM = re.compile(r"(\w+)\s*:\s*&'static str")
+EMITS = re.compile(r"(?:check_detail|log::check)\(\s*(\w+)\s*,\s*([^,\n]+),")
+
+
+def split_top(args: str) -> list:
+    """Split an argument list on commas that are not nested or quoted."""
+    out, depth, quoted, current = [], 0, False, []
+    for ch in args:
+        if quoted:
+            current.append(ch)
+            if ch == '"':
+                quoted = False
+            continue
+        if ch == '"':
+            quoted = True
+        elif ch in "([{<":
+            depth += 1
+        elif ch in ")]}>":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            out.append("".join(current))
+            current = []
+            continue
+        current.append(ch)
+    if current:
+        out.append("".join(current))
+    return [a.strip() for a in out if a.strip()]
+
+
+def helper_verdicts(src: str) -> dict:
+    """Helpers that emit a row under a name their caller supplies.
+
+    Returns `{fn name: (parameter order, {parameter: verdicts emitted})}`,
+    so a call site's positional string literals can be paired with the
+    verdicts the helper hands them.
+    """
+    helpers = {}
+    for match in re.finditer(r"^\s*(?:pub )?fn (\w+)\(", src, re.M):
+        name, open_paren = match.group(1), match.end() - 1
+        params = read_balanced(src, open_paren)
+        if params is None:
+            continue
+        row_params = set(ROW_PARAM.findall(params))
+        if not row_params:
+            continue
+        order = [p.split(":")[0].strip() for p in split_top(params)]
+        # The body as far as the next item. Sound on rustfmt'd source,
+        # where every `fn` starts its own line at a known indent.
+        rest = src[match.end():]
+        end = re.search(r"\n(?:pub )?(?:fn|struct|enum|impl|mod) ", rest)
+        body = rest[: end.start()] if end else rest
+        verdicts = collections.defaultdict(set)
+        for call in EMITS.finditer(body):
+            if call.group(1) in row_params:
+                verdicts[call.group(1)].add(call.group(2).strip())
+        if verdicts:
+            helpers[name] = (order, verdicts)
+    return helpers
+
+
+def read_balanced(src: str, open_paren: int):
+    """The text inside the parentheses starting at `open_paren`."""
+    depth, i = 0, open_paren
+    while i < len(src):
+        if src[i] == "(":
+            depth += 1
+        elif src[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return src[open_paren + 1 : i]
+        i += 1
+    return None
+
+
 def only_ever_false(src: str) -> set:
     """Rows whose every emission passes a literal `false` as the verdict."""
     verdicts = collections.defaultdict(set)
     for call in re.finditer(r'check_detail\(\s*(?:leak\()?\s*([^,]+),\s*([^,\n]+),', src):
         for name in ROWS.findall(call.group(1)):
             verdicts[name].add(call.group(2).strip())
+
+    # One level of indirection: a name the call site writes as a literal and
+    # a helper emits under a parameter of its own.
+    for fn, (order, by_param) in helper_verdicts(src).items():
+        for call in re.finditer(r"\b" + re.escape(fn) + r"\(", src):
+            args = read_balanced(src, call.end() - 1)
+            if args is None:
+                continue
+            for position, arg in enumerate(split_top(args)):
+                if position >= len(order):
+                    break
+                for name in ROWS.findall(arg):
+                    verdicts[name].update(by_param.get(order[position], set()))
+
     return {name for name, seen in verdicts.items() if seen == {"false"}}
 
 
@@ -88,7 +187,12 @@ def emitted(src: str, row: str) -> bool:
 
 
 def main() -> int:
-    reports = sorted(glob.glob("sessions/*/report/report.md"))
+    # Oldest first, by when the report was written. `sessions/` sorts
+    # alphabetically and that is not chronological: `pin1420-1` precedes
+    # `audit72-2` by name and follows it by weeks. The order matters because
+    # the last report a row appeared in is what separates a row failing
+    # today from one a fix stopped emitting.
+    reports = sorted(glob.glob("sessions/*/report/report.md"), key=os.path.getmtime)
     if not reports:
         print("no session reports under sessions/*/report/report.md", file=sys.stderr)
         return 1
@@ -97,6 +201,7 @@ def main() -> int:
     passed = collections.Counter()
     outcomes = collections.defaultdict(collections.Counter)
     runs = collections.defaultdict(set)
+    last_seen = {}
 
     for report in reports:
         run = report.split(os.sep)[1]
@@ -109,6 +214,7 @@ def main() -> int:
                 seen[row] += 1
                 outcomes[row][outcome] += 1
                 runs[row].add(run)
+                last_seen[row] = run
                 if outcome.endswith("PASS"):
                     passed[row] += 1
 
@@ -127,16 +233,37 @@ def main() -> int:
         else:
             buckets["unexplained"].append(row)
 
+    # A row that stopped being emitted is not the same finding as one that
+    # fails today, and "never passed" alone cannot tell them apart. Two of
+    # the seven in the 2026-12-14 sweep were rows a fix had replaced with a
+    # control runs earlier; they read exactly like the live failures beside
+    # them.
+    latest = reports[-1].split(os.sep)[1]
+    current = [r for r in buckets["unexplained"] if last_seen.get(r) == latest]
+    stale = [r for r in buckets["unexplained"] if last_seen.get(r) != latest]
+
     print(f"{len(seen)} distinct rows over {len(reports)} live reports; "
           f"{len(never)} have never passed\n")
     for kind in ("gone", "control", "reports a problem"):
         if buckets[kind]:
             print(f"{len(buckets[kind]):3d}  {kind}")
     print(f"{len(buckets['unexplained']):3d}  unexplained -- read these\n")
-    for row in buckets["unexplained"]:
-        tally = ", ".join(f"{k} x{v}" for k, v in outcomes[row].most_common())
-        print(f"  {row}")
-        print(f"      {seen[row]} appearance(s) in {len(runs[row])} run(s): {tally}")
+
+    def report_on(rows, heading):
+        if not rows:
+            return
+        print(f"  {heading}")
+        for row in rows:
+            tally = ", ".join(f"{k} x{v}" for k, v in outcomes[row].most_common())
+            print(f"    {row}")
+            print(f"        {seen[row]} appearance(s) in {len(runs[row])} "
+                  f"run(s): {tally}")
+            if last_seen.get(row) != latest:
+                print(f"        last seen in {last_seen.get(row)}")
+        print()
+
+    report_on(current, f"still failing as of {latest}:")
+    report_on(stale, "not in the newest report -- a fix may have taken them:")
     return 0
 
 
