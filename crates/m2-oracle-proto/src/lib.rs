@@ -45,6 +45,18 @@ use codec::{Decode, Encode};
 /// catches a change somebody declared, and once the oracle builds against
 /// its own copy of this crate the change that matters is the one nobody
 /// did.
+///
+/// **13 as of 2026-12-16**: three changes from the audit's list of what
+/// stops a non-polkajam oracle being written (`findings.md` 79, done in
+/// 80). `Open` carries the spec's bytes instead of a path to them, which
+/// changes its shape: a stale oracle would read the spec's leading bytes as
+/// a path and fail on a filename nobody wrote. `PeerInfo.polkajam_revision`
+/// became `engine_revision`, which changes no encoding at all -- a `String`
+/// is a `String` -- and that is exactly why it needs the version, since the
+/// two sides would otherwise agree on every byte and disagree about what
+/// the bytes are for. And [`ShapeProbe`] gained `DEV_BASE_PORT`, a constant
+/// the dev genesis is now stored against rather than asked for.
+///
 /// **12 as of 2026-12-16**: [`ShapeProbe`] gained exemplars for
 /// [`PROBE_VALUES`] and [`PROBE_CANARIES`]. No message changed shape, so on
 /// the letter of the rule above this did not need a bump -- but a stale
@@ -59,7 +71,7 @@ use codec::{Decode, Encode};
 /// stale oracle would answer without, and the client would read the next
 /// field in their place rather than fail -- which is the silent misread
 /// this constant exists to turn into an error.
-pub const PROTOCOL_VERSION: u16 = 12;
+pub const PROTOCOL_VERSION: u16 = 13;
 
 /// Largest frame either side will read, matching the fuzz protocol's.
 pub const MAX_MESSAGE_SIZE: u32 = 256 * 1024 * 1024;
@@ -73,6 +85,16 @@ pub const MAX_MESSAGE_SIZE: u32 = 256 * 1024 * 1024;
 /// caught -- the same arrangement as the revision pin, and for the same
 /// reason: one source, one guard, no second copy to forget.
 pub const DEV_BOOTSTRAP_SERVICE_ID: u32 = 0;
+
+/// The base port [`Message::DevSpec`] is asked for.
+///
+/// Only the genesis *keys* reach the header hash, and a runner overwrites
+/// every address in the state it gets back, so this port never reaches a
+/// spec file. It is named here rather than passed because the two sides
+/// that ask -- a runner building a spec, and the oracle dumping the same
+/// answer to a file for a runner that would rather not ask -- have to ask
+/// identically or the file is not the answer.
+pub const DEV_BASE_PORT: u16 = 40_000;
 
 /// Index of the validator designated as proxy for a ticket.
 ///
@@ -191,16 +213,26 @@ pub type SessionId = u16;
 #[allow(clippy::large_enum_variant)]
 pub enum Message {
     /// Handshake, both directions. The response carries the oracle's
-    /// protocol version and the polkajam revision it was built from.
+    /// protocol version and the engine revision it was built from.
     PeerInfo(PeerInfo) = 0,
     /// A block to import, answered with `StateRoot` or `Error`.
     ImportBlock(Vec<u8>) = 3,
     /// State at a header hash, answered with `State`.
     GetState([u8; 32]) = 4,
 
-    /// Open a session over a genesis spec file.
+    /// Open a session over a genesis spec.
     Open {
-        spec_path: String,
+        /// The spec's bytes: polkajam's own spec JSON, as the runner writes
+        /// it. Empty opens the oracle's default dev spec.
+        ///
+        /// The bytes rather than a path to them (`findings.md` 80). A path
+        /// said that the oracle and the harness share a filesystem, which
+        /// they do today and which nothing in the protocol should require;
+        /// it also meant the harness could not tell the oracle apart from
+        /// something that read a *different* file at that path. The cost is
+        /// one copy of ~300 KB per run, once, and it buys the two sides
+        /// starting from bytes the harness has in its hand.
+        spec: Vec<u8>,
         /// Validator indices whose secrets this session holds.
         holds: Vec<u16>,
         /// The slot to seed the session's virtual clock to.
@@ -360,11 +392,21 @@ pub enum Message {
     ///
     /// The bootstrap-service blob that genesis state is built around lives
     /// inside the node crate, so this is the one thing a workspace without a
-    /// node dependency cannot produce for itself. It is about 280 KB, once
-    /// per run.
+    /// node dependency cannot produce for itself.
+    ///
+    /// **Not on the run path any more** (`findings.md` 80). It was, once per
+    /// run, and that made it the single message a non-polkajam oracle could
+    /// not answer without which no run could start. The harness now carries
+    /// the answer -- `crates/m2-runner/dev-genesis.bin` -- and asks only to
+    /// check that copy against a live oracle. An oracle with no dev genesis
+    /// to offer should answer `Error`; nothing but that test will ask.
+    ///
+    /// The answer is sorted by key, so two oracles built from one revision
+    /// produce the same bytes and a stored copy can be compared to a fresh
+    /// one.
     ///
     /// Applies the tiny protocol parameters in the oracle before building,
-    /// the same as `Open` with an empty path: the validator set is sized
+    /// the same as `Open` with an empty spec: the validator set is sized
     /// from the process-wide globals, so under the `full` default it would
     /// try to fit 1023 validators into the tiny bound of 6.
     DevSpec {
@@ -374,7 +416,8 @@ pub enum Message {
     DevSpecIs {
         /// Encoded `Header`.
         genesis_header: Vec<u8>,
-        /// 31-byte key, value.
+        /// 31-byte key, value, sorted by key. See [`Message::DevSpec`] for
+        /// why the order is part of the answer.
         keyvals: Vec<(Vec<u8>, Vec<u8>)>,
         /// Encoded `ProtocolParameters`, which a spec file carries so that
         /// whoever loads it is configured the way it was built.
@@ -753,9 +796,21 @@ pub enum Message {
 #[derive(Clone, Debug, Encode, Decode, PartialEq, Eq)]
 pub struct PeerInfo {
     pub protocol_version: u16,
-    /// The polkajam revision the oracle was built from, so the client can
-    /// refuse an oracle that does not match the node under test.
-    pub polkajam_revision: String,
+    /// Which build of the reference engine this oracle speaks for.
+    ///
+    /// Named for the engine rather than for polkajam (`findings.md` 80): an
+    /// oracle built on something else has no polkajam revision to report,
+    /// and a field it can only leave empty is a field that stops meaning
+    /// anything. What the harness does with it is compare it against the
+    /// revision it pinned, which is a question about *this* oracle's
+    /// provenance, not about the protocol.
+    ///
+    /// Free-form, and deliberately so. A git revision is what the polkajam
+    /// oracle puts here because that is what identifies a polkajam build;
+    /// another implementation should put whatever identifies one of its own.
+    /// Only the harness's own pin check reads it, and it compares for
+    /// equality with a string it was configured with.
+    pub engine_revision: String,
     pub name: String,
     /// What the sender's own codec does with [`PROBE_VALUES`] and
     /// [`PROBE_CANARIES`], so the two sides can refuse to run on codecs that
@@ -1009,6 +1064,7 @@ pub fn shape_probe() -> ShapeProbe {
         "DEV_BOOTSTRAP_SERVICE_ID",
         &DEV_BOOTSTRAP_SERVICE_ID,
     );
+    put(&mut exemplars, "DEV_BASE_PORT", &DEV_BASE_PORT);
 
     put(
         &mut exemplars,
@@ -1205,7 +1261,7 @@ mod tests {
         vec![
             Message::PeerInfo(PeerInfo {
                 protocol_version: PROTOCOL_VERSION,
-                polkajam_revision: "e3d216c2".into(),
+                engine_revision: "e3d216c2".into(),
                 name: "m2-oracle".into(),
                 codec: codec_probe(),
                 shape: shape_probe(),
@@ -1213,7 +1269,7 @@ mod tests {
             Message::ImportBlock(vec![0x01; 16]),
             Message::GetState([0x22; 32]),
             Message::Open {
-                spec_path: "/tmp/spec.json".into(),
+                spec: b"{}".to_vec(),
                 now_slot: 10_711_224,
                 holds: vec![0, 4, 5],
             },
@@ -1542,7 +1598,7 @@ mod tests {
             (
                 Message::PeerInfo(PeerInfo {
                     protocol_version: 1,
-                    polkajam_revision: String::new(),
+                    engine_revision: String::new(),
                     name: String::new(),
                     codec: CodecProbe::default(),
                     shape: ShapeProbe::default(),
@@ -1634,6 +1690,7 @@ mod tests {
             "PROTOCOL_VERSION",
             "MAX_MESSAGE_SIZE",
             "DEV_BOOTSTRAP_SERVICE_ID",
+            "DEV_BASE_PORT",
             "WireState",
             "WireItem",
             "WireTicket",

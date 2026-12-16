@@ -40,7 +40,10 @@ pub struct Oracle {
     /// `None` when the handle connected to one somebody else owns.
     owned: Mutex<Option<Owned>>,
     socket: PathBuf,
-    /// The polkajam revision the oracle reports, for a run to record.
+    /// The engine revision the oracle reports, for a run to record.
+    ///
+    /// For the polkajam oracle this is a git revision, and the pin check
+    /// treats it as one. Nothing here requires that.
     revision: String,
     /// How many requests have gone over this connection, and how long they
     /// took in total.
@@ -162,7 +165,7 @@ impl Oracle {
         let reply = oracle
             .request(Message::PeerInfo(PeerInfo {
                 protocol_version: PROTOCOL_VERSION,
-                polkajam_revision: String::new(),
+                engine_revision: String::new(),
                 name: "m2-reference".to_string(),
                 codec: ours.clone(),
                 shape: our_shape.clone(),
@@ -251,11 +254,11 @@ impl Oracle {
         let mut oracle = oracle;
         Arc::get_mut(&mut oracle)
             .expect("the handle has not been shared yet")
-            .revision = info.polkajam_revision;
+            .revision = info.engine_revision;
         Ok(oracle)
     }
 
-    /// The polkajam revision the oracle was built from.
+    /// The build of the reference engine the oracle was made from.
     pub fn revision(&self) -> &str {
         &self.revision
     }
@@ -344,17 +347,17 @@ impl Oracle {
         }
     }
 
-    /// Open a session over `spec_path`, holding the given validators.
+    /// Open a session over the spec in `spec`, holding the given validators.
     ///
-    /// An empty path opens the default dev spec, which is what this crate's
+    /// An empty spec opens the default dev spec, which is what this crate's
     /// own tests run on.
     pub fn open(
         self: &Arc<Self>,
-        spec_path: &str,
+        spec: &[u8],
         holds: Vec<u16>,
     ) -> Result<(SessionId, [u8; 32], u32), ChainError> {
         match self.expect(Message::Open {
-            spec_path: spec_path.to_string(),
+            spec: spec.to_vec(),
             holds,
             // This process's clock, which under a simulation is the
             // installed virtual one. The oracle has no way to know it.

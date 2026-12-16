@@ -82,7 +82,7 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
     // handle.
     let oracle = m2_reference::oracle::Oracle::spawn(session_dir).map_err(internal)?;
     let anchor_slot = m2_reference::chain::current_epoch_start_slot();
-    let chain_spec = spec::tiny_spec(&oracle, &ips, &ports, anchor_slot).map_err(internal)?;
+    let chain_spec = spec::tiny_spec(&ips, &ports, anchor_slot).map_err(internal)?;
     let genesis_hash = chain_spec.genesis_hash();
     let spec_id = format!("m2-{}", cli.seed);
     let m2_spec = spec::m2_spec(&spec_id, &chain_spec).map_err(internal)?;
@@ -3249,7 +3249,7 @@ mod tests {
         let oracle = m2_reference::oracle::Oracle::for_tests();
         let ports: Vec<u16> = (0..VALIDATOR_COUNT).map(|i| base_port + i as u16).collect();
         let anchor = m2_reference::chain::current_epoch_start_slot();
-        let spec = spec::tiny_spec(&oracle, &loopback_ips(), &ports, anchor)
+        let spec = spec::tiny_spec(&loopback_ips(), &ports, anchor)
             .map_err(|e| m2_reference::chain::ChainError::Chain(e.to_string()))?;
         let dir =
             std::env::temp_dir().join(format!("m2-run-spec-{}-{base_port}", std::process::id()));

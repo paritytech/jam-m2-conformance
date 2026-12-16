@@ -8147,6 +8147,12 @@ before the copy it guards.
 same commit. No wire change, no `PROTOCOL_VERSION` bump: what moved is what
 the file claims about itself.
 
+**Three of the four blockers below are closed (§80), 2026-12-16.** The names
+in this entry are the names at the time of the audit: `Open.spec_path` now
+carries the spec's bytes and `PeerInfo.polkajam_revision` is
+`PeerInfo.engine_revision`. `DevSpec` still exists and is still polkajam's,
+but no run asks it. `AssignmentView::Epoch` is unchanged and still open.
+
 ### The question
 
 §78 made `m2-oracle-proto` publishable and said what it did not do: make the
@@ -8292,3 +8298,112 @@ from polkajam would be aimed at wrongly, and the row would report the node.
 That is one named thing instead of a diffuse worry, which is what the audit
 was for. It is also the first thing a second oracle would disagree with us
 about, and the disagreement would be worth having.
+
+## 80. Three of the audit's four blockers, closed -- and a reply that was not a function of its question
+
+**Status:** done 2026-12-16. `PROTOCOL_VERSION` 12 -> 13. The fourth
+blocker, `AssignmentView::Epoch`, is untouched: it is a decision, not a
+rename, and §79 says why.
+
+### What was blocking what
+
+§79 ended with four things that stop somebody writing an oracle that is not
+polkajam. Three are mechanical. They are done, and this is what each cost.
+
+**`Open` carries the spec, not a path to it.** The field was
+`spec_path: String` and the oracle opened the file. That said, in the
+protocol, that the two processes share a filesystem -- which they do today,
+and which nothing about the arrangement requires. It also meant the harness
+could not distinguish its oracle from one that read a *different* file at
+that path, which is a thing paths do.
+
+It is now `spec: Vec<u8>`, the bytes `m2-reference` reads from the file it
+just wrote. polkajam already had the reader for it:
+`ChainSpec::parse_and_apply_parameters(&str)` is what
+`load_from_file_and_apply_parameters` calls once it has read the file, so the
+oracle lost a line rather than gaining one. The cost is one copy of ~290 KB
+per run, once, at open.
+
+A file is still written, because the node under test is a process that reads
+one. What changed is that the oracle's copy is the bytes the harness holds
+rather than a second read of the same name.
+
+**`polkajam_revision` is `engine_revision`.** The field is how the harness
+refuses an oracle built from something other than the revision it pinned. A
+second oracle has no polkajam revision, so the only thing it could put there
+is nothing, and a field that one implementation can only leave empty is a
+field that has stopped meaning anything. Renamed, documented as free-form,
+and the pin check is unchanged: it compares the string with the one it was
+configured with, and for the polkajam oracle that string is a git revision
+because that is what identifies a polkajam build.
+
+This one does not change the encoding at all -- a `String` is a `String` --
+which is why it is in the version bump rather than merely beside it. Two
+builds either side of this rename agree on every byte on the wire and
+disagree about what the bytes are for, and that is exactly the failure
+`PROTOCOL_VERSION` exists to turn into a refusal.
+
+**`DevSpec` is off the run path.** The hard one, and the one §79 called a
+genuine dependency: the dev genesis is built around polkajam's
+bootstrap-service blob, which lives inside the node crate, and every run
+asked the oracle for it before it had done anything else. An oracle that
+could not answer could not be used at all.
+
+The answer is now a file in this tree -- `crates/m2-runner/dev-genesis.bin`,
+the encoded `DevSpecIs`, about 140 KB -- written by a new
+`m2-oracle --dev-genesis <path>`, which calls the same handler that answers
+the message so the file cannot drift from the answer by being produced a
+second way. `spec::tiny_spec` decodes it and patches it exactly as it patched
+the reply.
+
+The dependency has not gone away; nothing could make it go away, because the
+blob is polkajam's. It has moved from every run to the moment somebody
+re-pins polkajam, which is the only moment it can change. Two things check
+that it moved and nobody noticed: a test that asks a live oracle and compares
+the bytes, and `prepare-nut.sh`, which does the same immediately after
+building the oracle -- the step a re-pin goes through. A stale copy fails
+there, a second after the build, instead of surfacing as a genesis-hash
+mismatch in every run and a search for the cause.
+
+The base port the question is asked with moved into the protocol crate and
+into the shape probe, because it is now part of what a stored answer is an
+answer *to*: a copy generated under one port and compared against an oracle
+asked with another would differ, and would differ for a reason that is not
+the one the check is looking for.
+
+A side effect worth naming: fourteen of `spec.rs`'s own unit tests used to
+spawn an oracle to build a spec they then patched and threw away. They now
+need no oracle at all.
+
+### The thing that was not in the plan
+
+The fixture could not be compared with the oracle's answer, because the
+oracle's answer was not a function of the question. First attempt: same
+length, different bytes.
+
+`ChainSpec::build_storage` returns a `HashMap`, and `DevSpec` collected its
+pairs in iteration order. Two calls, one process, one revision, one base
+port -- and the reply's bytes differed. Nothing had ever noticed, because
+nothing had ever compared two replies: the runner drops them straight into a
+`BTreeMap`, where order is discarded on arrival.
+
+It is sorted now, and documented as part of the answer. The general shape is
+worth keeping: *a reply nobody compares can be nondeterministic for years
+without costing anything, and the first thing that compares it pays the whole
+bill at once*. The same would be true of any other message here whose
+payload comes out of a hash map, and the fix is the same -- sort at the
+source, not at the one call site that happens to care.
+
+### What is left
+
+`AssignmentView::Epoch`, which §79 already set out: polkajam caches the core
+assignment and a polkajam guarantor reads the cache rather than the state, so
+rows that aim submissions with the cached view would report a node that
+derived the assignment the graypaper's way. There is no spec answer to copy
+and no rename that helps. It stays open, documented in `IMPLEMENTORS.md` §9
+where a team holding a failed row would find it.
+
+Three down is not "a second oracle is now possible" -- the oracle conformance
+suite does not exist yet, and without it "behaves like ours" has no answer
+but comparing behaviour in production. It is that the protocol no longer
+*requires* polkajam at the three places where it did so for no reason.

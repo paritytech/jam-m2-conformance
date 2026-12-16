@@ -80,7 +80,7 @@ fn a_session_runs_over_the_socket() {
         &mut stream,
         Message::PeerInfo(PeerInfo {
             protocol_version: PROTOCOL_VERSION,
-            polkajam_revision: String::new(),
+            engine_revision: String::new(),
             name: "test".into(),
             codec: m2_oracle_proto::codec_probe(),
             shape: m2_oracle_proto::shape_probe(),
@@ -89,7 +89,7 @@ fn a_session_runs_over_the_socket() {
     match reply {
         Message::PeerInfo(info) => {
             assert_eq!(info.protocol_version, PROTOCOL_VERSION);
-            assert!(!info.polkajam_revision.is_empty());
+            assert!(!info.engine_revision.is_empty());
             // The probe crosses the socket intact: this is the oracle
             // binary's own codec, answering from its own tree, which is the
             // thing the client compares against (`findings.md` §7).
@@ -111,13 +111,13 @@ fn a_session_runs_over_the_socket() {
         );
     }
 
-    // A spec that is not there is reported, and the oracle stays up: the
+    // A spec that will not parse is reported, and the oracle stays up: the
     // next request still gets an answer.
     let reply = ask(
         &mut stream,
         Message::Open {
             now_slot: wall_clock_slot(),
-            spec_path: "/nonexistent/spec.json".into(),
+            spec: b"{ \"id\": \"not-a-spec\" }".to_vec(),
             holds: vec![0, 1],
         },
     );
@@ -164,7 +164,7 @@ fn a_real_session_authors_imports_and_reads_state() {
         stream,
         Message::Open {
             now_slot: wall_clock_slot(),
-            spec_path: String::new(),
+            spec: Vec::new(),
             holds,
         },
     ) {
@@ -310,7 +310,7 @@ fn tickets_are_proved_over_the_context_the_oracle_gave() {
         &mut stream,
         Message::Open {
             now_slot: wall_clock_slot(),
-            spec_path: String::new(),
+            spec: Vec::new(),
             holds: (0..6).collect(),
         },
     ) {
@@ -386,7 +386,7 @@ fn tickets_are_proved_over_the_context_the_oracle_gave() {
         &mut stream,
         Message::Open {
             now_slot: wall_clock_slot(),
-            spec_path: String::new(),
+            spec: Vec::new(),
             holds: vec![0],
         },
     ) {
@@ -426,7 +426,7 @@ fn packages_are_built_authorized_and_not() {
         &mut stream,
         Message::Open {
             now_slot: wall_clock_slot(),
-            spec_path: String::new(),
+            spec: Vec::new(),
             holds: (0..6).collect(),
         },
     ) {
@@ -567,7 +567,7 @@ fn both_assignment_views_answer_and_say_when_they_cannot() {
         &mut stream,
         Message::Open {
             now_slot: wall_clock_slot(),
-            spec_path: String::new(),
+            spec: Vec::new(),
             holds: (0..6).collect(),
         },
     ) {
@@ -684,7 +684,7 @@ fn a_session_authors_only_for_the_validators_it_holds() {
             &mut stream,
             Message::Open {
                 now_slot: wall_clock_slot(),
-                spec_path: String::new(),
+                spec: Vec::new(),
                 holds,
             },
         ) {
@@ -732,7 +732,7 @@ fn two_sessions_on_one_spec_author_the_same_blocks() {
         stream,
         Message::Open {
             now_slot: wall_clock_slot(),
-            spec_path: String::new(),
+            spec: Vec::new(),
             holds: (0..6).collect(),
         },
     ) {
@@ -770,7 +770,7 @@ fn the_genesis_state_root_is_the_first_blocks_declared_prior() {
         &mut stream,
         Message::Open {
             now_slot: wall_clock_slot(),
-            spec_path: String::new(),
+            spec: Vec::new(),
             holds: (0..6).collect(),
         },
     ) {
@@ -819,7 +819,7 @@ fn an_import_reports_its_roots_and_its_refusals() {
         stream,
         Message::Open {
             now_slot: wall_clock_slot(),
-            spec_path: String::new(),
+            spec: Vec::new(),
             holds: (0..6).collect(),
         },
     ) {

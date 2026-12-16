@@ -17,6 +17,7 @@ mod session;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 
+use m2_oracle_proto::codec::Encode;
 use m2_oracle_proto::{frame, read_frame, Message};
 
 use session::Sessions;
@@ -61,19 +62,52 @@ fn main() {
     if watch_stdin {
         exit_when_stdin_closes();
     }
-    let path = match positional.into_iter().next() {
+    let path = match positional.first().map(String::as_str) {
         // The revision this binary was built from, on stdout and nothing
         // else, so a build script can compare it with the pin. Checking it
         // there costs a process start; discovering a mismatch from a
         // handshake costs whatever the run had done by then.
-        Some(flag) if flag == "--revision" => {
+        Some("--revision") => {
             println!("{}", handle::POLKAJAM_REVISION);
             return;
         }
-        Some(path) => path,
+        // Write the dev genesis to a file and exit, so a harness can hold
+        // the answer instead of asking for it (`findings.md` 80). The
+        // genesis is built around polkajam's bootstrap-service blob and is
+        // the one thing a non-polkajam oracle cannot produce; dumping it
+        // here means the ability to produce it stays where polkajam is,
+        // while needing it no longer does.
+        //
+        // The bytes are the encoded `DevSpecIs` and nothing else, produced
+        // by the same handler that answers the message, so the file cannot
+        // drift from the answer by being written a second way.
+        Some("--dev-genesis") => {
+            let Some(path) = positional.get(1).cloned() else {
+                eprintln!("m2-oracle: --dev-genesis needs a path to write");
+                std::process::exit(2);
+            };
+            let reply = handle::answer(
+                &mut Sessions::default(),
+                Message::DevSpec {
+                    base_port: m2_oracle_proto::DEV_BASE_PORT,
+                },
+            );
+            if let Message::Error(e) | Message::OracleFault(e) = &reply {
+                eprintln!("m2-oracle: building the dev genesis: {e}");
+                std::process::exit(1);
+            }
+            if let Err(e) = std::fs::write(&path, reply.encode()) {
+                eprintln!("m2-oracle: writing {path}: {e}");
+                std::process::exit(1);
+            }
+            eprintln!("m2-oracle: wrote the dev genesis to {path}");
+            return;
+        }
+        Some(path) => path.to_string(),
         None => {
             eprintln!("usage: m2-oracle [--exit-on-stdin-eof] <socket-path>");
             eprintln!("       m2-oracle --revision");
+            eprintln!("       m2-oracle --dev-genesis <path>");
             std::process::exit(2);
         }
     };

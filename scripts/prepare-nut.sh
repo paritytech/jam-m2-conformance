@@ -267,6 +267,22 @@ if [ "$STAMPED" != "$PINNED" ]; then
     exit 1
 fi
 
+# The harness builds every run's genesis from a checked-in copy of the dev
+# spec rather than asking the oracle for it (findings.md 80), and a copy
+# goes stale when the pin moves. The copy is only ever wrong just after a
+# re-pin, which is here: catching it now costs a second, and catching it
+# later costs a genesis-hash mismatch in every run and a search for why.
+FIXTURE=crates/m2-runner/dev-genesis.bin
+FRESH=$(mktemp)
+trap 'rm -f "$FRESH"' EXIT
+"$BIN/m2-oracle" --dev-genesis "$FRESH" >/dev/null
+if ! cmp -s "$FIXTURE" "$FRESH"; then
+    echo "$FIXTURE no longer matches the dev genesis at ${PINNED}." >&2
+    echo "regenerate it and commit the result:" >&2
+    echo "  $BIN/m2-oracle --dev-genesis $FIXTURE" >&2
+    exit 1
+fi
+
 echo
 echo "both binaries are in $BIN, built from $PINNED:"
 echo "  $BIN/polkajam"

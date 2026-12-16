@@ -4,12 +4,15 @@
 //! - the M2-standard JSON (`spec-m2.json`, `M2Spec`) that the NUT reads, and
 //! - polkajam's own spec JSON (`spec.json`) that the oracle loads.
 //!
-//! The dev genesis underneath both comes from the oracle. It is built around
-//! a bootstrap-service blob that lives inside polkajam's node crate, so it is
-//! the one thing this workspace cannot produce for itself; everything after
-//! that -- anchoring the genesis to a slot, writing this run's validator
-//! addresses into the four places the state keeps a copy of the keyset -- is
-//! done here, from `jam-std-common` types.
+//! The dev genesis underneath both is built around a bootstrap-service blob
+//! that lives inside polkajam's node crate, so it is the one thing this
+//! workspace cannot produce for itself. It used to be asked for, once per
+//! run, over the oracle socket. It is now read from [`DEV_GENESIS`], a file
+//! in this crate holding the answer -- see that constant for why, and for
+//! how to regenerate it. Everything after that -- anchoring the genesis to a
+//! slot, writing this run's validator addresses into the four places the
+//! state keeps a copy of the keyset -- is done here, from `jam-std-common`
+//! types.
 //!
 //! The genesis header is `Header::genesis_with_epoch(epoch0_mark(...))`: slot 0,
 //! and its hash is a function of the validators' bandersnatch/ed25519 keys only
@@ -18,13 +21,11 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
 
 use codec::{DecodeAll, Encode};
 use jam_std_common::{Header, StorageKey, SystemKey, ValKeysets};
 use jam_types::BoundedFromFn;
 use m2_oracle_proto::Message;
-use m2_reference::oracle::Oracle;
 use serde::Serialize;
 
 /// A genesis, in the pieces a spec file is written from.
@@ -49,13 +50,27 @@ impl TinySpec {
     }
 }
 
-/// polkajam's own default dev base port.
+/// The dev genesis, as the oracle would answer [`Message::DevSpec`].
 ///
-/// Only the genesis *keys* reach the header hash, and this run overwrites
-/// every address in the state below, so the port here never shows up in a
-/// spec this module writes. It is named rather than passed so that the
-/// request is the same on every run.
-const DEV_BASE_PORT: u16 = 40_000;
+/// The encoded `Message::DevSpecIs`, written by `m2-oracle --dev-genesis
+/// <path>`. Regenerate it with exactly that after a pin bump.
+/// `tests/dev_genesis_it.rs` checks it against a live oracle and
+/// `scripts/prepare-nut.sh` checks it the moment the oracle is built, so a
+/// stale copy is a failure a second after the re-pin rather than a wrong
+/// run some time later.
+///
+/// **Why a file and not a question** (`findings.md` 80). The audit of the
+/// protocol found this the one message a second oracle could not answer: a
+/// genuine dependency on polkajam, in the middle of the one path every run
+/// takes. Asking for it made every run need an oracle with polkajam inside
+/// it before it had started. Holding it moves that dependency to the moment
+/// somebody regenerates the file, which is a polkajam re-pin -- where it
+/// belongs, since the blob only changes when polkajam does.
+///
+/// It is ~140 KB and it is binary, which is not nothing to carry in a git
+/// tree. What it buys is that the harness's genesis no longer comes from
+/// the implementation the harness grades, except at a moment we choose.
+const DEV_GENESIS: &[u8] = include_bytes!("../dev-genesis.bin");
 
 /// Errors raised while building or writing chain specs.
 #[derive(Debug, thiserror::Error)]
@@ -86,7 +101,6 @@ pub enum SpecError {
 /// `m2_reference::chain::current_epoch_start_slot()` to start in the present,
 /// or 0 for the unanchored genesis the tests pin values against.
 pub fn tiny_spec(
-    oracle: &Arc<Oracle>,
     validator_ips: &[[u8; 16]],
     ports: &[u16],
     anchor_slot: jam_types::Slot,
@@ -105,22 +119,10 @@ pub fn tiny_spec(
     // header hash depends only on bandersnatch/ed25519 keys (EpochKeySet), so
     // overriding the on-chain PeerAddr metadata leaves the hash untouched.
     //
-    // From the oracle, because the bootstrap-service blob it is built around
-    // lives inside polkajam's node crate. Everything below works on the
-    // result with types this workspace has of its own.
-    let (header_bytes, keyvals, protocol_parameters) = match oracle
-        .expect(Message::DevSpec {
-            base_port: DEV_BASE_PORT,
-        })
-        .map_err(|e| SpecError::Storage(e.to_string()))?
-    {
-        Message::DevSpecIs {
-            genesis_header,
-            keyvals,
-            protocol_parameters,
-        } => (genesis_header, keyvals, protocol_parameters),
-        other => return Err(SpecError::Storage(format!("DevSpec answered {other:?}"))),
-    };
+    // From `DEV_GENESIS` rather than from the oracle: see that constant.
+    // Everything below works on the result with types this workspace has of
+    // its own.
+    let (header_bytes, keyvals, protocol_parameters) = dev_genesis()?;
     let mut genesis_header = Header::decode_all(&mut header_bytes.as_slice())
         .map_err(|e| SpecError::Storage(format!("decode the dev genesis header: {e}")))?;
     let mut state: BTreeMap<[u8; 31], Vec<u8>> = BTreeMap::new();
@@ -192,6 +194,29 @@ pub fn tiny_spec(
         state,
         protocol_parameters,
     })
+}
+
+/// Decode [`DEV_GENESIS`] into the three pieces `tiny_spec` patches.
+///
+/// Returns the same triple the oracle's `DevSpecIs` carries, so the two
+/// sources are interchangeable and `tests/dev_genesis_it.rs` can compare
+/// them.
+#[allow(clippy::type_complexity)]
+fn dev_genesis() -> Result<(Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>, Vec<u8>), SpecError> {
+    match Message::decode_all(&mut &DEV_GENESIS[..]) {
+        Ok(Message::DevSpecIs {
+            genesis_header,
+            keyvals,
+            protocol_parameters,
+        }) => Ok((genesis_header, keyvals, protocol_parameters)),
+        Ok(other) => Err(SpecError::Storage(format!(
+            "dev-genesis.bin holds {other:?}, not a DevSpecIs"
+        ))),
+        Err(e) => Err(SpecError::Storage(format!(
+            "decoding dev-genesis.bin: {e}. Regenerate it with \
+             `m2-oracle --dev-genesis crates/m2-runner/dev-genesis.bin`."
+        ))),
+    }
 }
 
 /// The §7 M2-standard spec JSON shape read by the node under test.
@@ -374,8 +399,7 @@ mod tests {
     /// `attempts_per_validator`, the one most likely to move.
     #[test]
     fn m2_spec_parameters_match_the_engine() {
-        let chain_spec = tiny_spec(&Oracle::for_tests(), &loopback_ips(), &ports(), 0)
-            .expect("tiny spec builds");
+        let chain_spec = tiny_spec(&loopback_ips(), &ports(), 0).expect("tiny spec builds");
         let spec = m2_spec("m2-test", &chain_spec).expect("m2 spec builds");
         let param = |name: &str| {
             spec.parameters[name]
@@ -434,8 +458,7 @@ mod tests {
     /// handed to a third-party node to the same quantity.
     #[test]
     fn the_declared_attempt_cap_is_the_one_tickets_are_generated_against() {
-        let chain_spec = tiny_spec(&Oracle::for_tests(), &loopback_ips(), &ports(), 0)
-            .expect("tiny spec builds");
+        let chain_spec = tiny_spec(&loopback_ips(), &ports(), 0).expect("tiny spec builds");
         let spec = m2_spec("m2-test", &chain_spec).expect("m2 spec builds");
 
         let declared = spec.parameters["tickets_per_validator"]
@@ -454,8 +477,7 @@ mod tests {
 
     #[test]
     fn m2_spec_shape_and_consistency() {
-        let chain_spec = tiny_spec(&Oracle::for_tests(), &loopback_ips(), &ports(), 0)
-            .expect("tiny spec builds");
+        let chain_spec = tiny_spec(&loopback_ips(), &ports(), 0).expect("tiny spec builds");
         let spec = m2_spec("m2-test", &chain_spec).expect("m2 spec builds");
 
         assert!(spec.genesis_header.starts_with("0x"));
@@ -492,8 +514,7 @@ mod tests {
             .apply()
             .expect("tiny parameters apply");
         let anchor = m2_reference::chain::current_epoch_start_slot();
-        let chain_spec = tiny_spec(&Oracle::for_tests(), &loopback_ips(), &ports(), anchor)
-            .expect("tiny spec builds");
+        let chain_spec = tiny_spec(&loopback_ips(), &ports(), anchor).expect("tiny spec builds");
         let period = jam_types::epoch_period();
         let now = m2_reference::chain::wall_clock_slot();
 
@@ -513,8 +534,7 @@ mod tests {
     fn anchored_genesis_state_agrees_with_its_header() {
         const ANCHOR: u32 = 9_373_122;
 
-        let chain_spec = tiny_spec(&Oracle::for_tests(), &loopback_ips(), &ports(), ANCHOR)
-            .expect("tiny spec builds");
+        let chain_spec = tiny_spec(&loopback_ips(), &ports(), ANCHOR).expect("tiny spec builds");
         let value = |key: jam_std_common::SystemKey| {
             chain_spec
                 .state
@@ -543,8 +563,7 @@ mod tests {
 
     #[test]
     fn genesis_header_hash_consistency() {
-        let chain_spec = tiny_spec(&Oracle::for_tests(), &loopback_ips(), &ports(), 0)
-            .expect("tiny spec builds");
+        let chain_spec = tiny_spec(&loopback_ips(), &ports(), 0).expect("tiny spec builds");
         let spec = m2_spec("m2-test", &chain_spec).expect("m2 spec builds");
 
         let bytes = hex::decode(&spec.genesis_header[2..]).expect("valid hex header");
@@ -564,10 +583,8 @@ mod tests {
     fn anchored_spec_and_reference_chain_share_a_genesis() {
         const ANCHOR: u32 = 9_373_122;
 
-        let chain_spec = tiny_spec(&Oracle::for_tests(), &loopback_ips(), &ports(), ANCHOR)
-            .expect("tiny spec builds");
-        let ref_spec = tiny_spec(&Oracle::for_tests(), &loopback_ips(), &ports(), ANCHOR)
-            .expect("tiny spec builds");
+        let chain_spec = tiny_spec(&loopback_ips(), &ports(), ANCHOR).expect("tiny spec builds");
+        let ref_spec = tiny_spec(&loopback_ips(), &ports(), ANCHOR).expect("tiny spec builds");
         let dir = temp_dir("shared-genesis");
         let ref_path = write_polkajam_spec(&dir, &ref_spec).expect("writes polkajam spec");
         let reference =
@@ -589,8 +606,7 @@ mod tests {
 
     #[test]
     fn polkajam_spec_reopens() {
-        let chain_spec = tiny_spec(&Oracle::for_tests(), &loopback_ips(), &ports(), 0)
-            .expect("tiny spec builds");
+        let chain_spec = tiny_spec(&loopback_ips(), &ports(), 0).expect("tiny spec builds");
         let dir = temp_dir("parses");
         let path = write_polkajam_spec(&dir, &chain_spec).expect("writes polkajam spec");
 
@@ -618,8 +634,7 @@ mod tests {
 
     #[test]
     fn files_written() {
-        let chain_spec = tiny_spec(&Oracle::for_tests(), &loopback_ips(), &ports(), 0)
-            .expect("tiny spec builds");
+        let chain_spec = tiny_spec(&loopback_ips(), &ports(), 0).expect("tiny spec builds");
         let spec = m2_spec("m2-test", &chain_spec).expect("m2 spec builds");
 
         let dir = temp_dir("files");
@@ -701,7 +716,7 @@ mod set_change_feasibility {
 
     #[test]
     fn a_rotation_is_a_different_set_from_the_one_at_genesis() {
-        let spec = tiny_spec(&Oracle::for_tests(), &ips(), &ports(), 0).expect("the spec builds");
+        let spec = tiny_spec(&ips(), &ports(), 0).expect("the spec builds");
         let current = spec
             .state
             .iter()
@@ -727,7 +742,7 @@ mod set_change_feasibility {
     /// one.
     #[test]
     fn todays_spec_schedules_no_change_because_all_four_slots_agree() {
-        let spec = tiny_spec(&Oracle::for_tests(), &ips(), &ports(), 0).expect("the spec builds");
+        let spec = tiny_spec(&ips(), &ports(), 0).expect("the spec builds");
         let get = |key: SystemKey| {
             spec.state
                 .iter()
