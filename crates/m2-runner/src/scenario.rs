@@ -825,7 +825,7 @@ pub(crate) fn fabricated_run_ctx(
             n6::AnnouncedPreimage {
                 solicited: n6::Solicited::OnChain,
                 peer: n6::ORDINARY_PEER,
-                service_id: m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID,
+                service_id: jam_m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID,
                 hash: n6_hash,
                 length: n6_blob.len() as u32,
                 at_wall_ms: submitted_at,
@@ -836,7 +836,7 @@ pub(crate) fn fabricated_run_ctx(
             n6::AnnouncedPreimage {
                 solicited: n6::Solicited::Never,
                 peer: n6::ORDINARY_PEER,
-                service_id: m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID,
+                service_id: jam_m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID,
                 hash: n6_unsolicited,
                 length: 33,
                 at_wall_ms: submitted_at + 1,

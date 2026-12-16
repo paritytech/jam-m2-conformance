@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
     "crates/jamnp-s",
-    "crates/m2-oracle-proto",
+    "crates/jam-m2-oracle-proto",
     "crates/m2-reference",
     "crates/m2-emu",
     "crates/m2-scenario",
@@ -77,7 +77,7 @@ repository = "https://github.com/paritytech/jam-m2-conformance"
 # catches it at `cargo build`, which is earlier and says so in one line.
 #
 # `oracle/Cargo.toml` carries the same pin for the same reason, and the two
-# have to move together. `crates/m2-oracle-proto` deliberately does not --
+# have to move together. `crates/jam-m2-oracle-proto` deliberately does not --
 # see the note there.
 codec = { package = "jam-codec", version = "=0.1.2", default-features = false, features = ["derive", "max-encoded-len"] }
 

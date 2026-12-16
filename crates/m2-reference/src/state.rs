@@ -3,9 +3,9 @@
 
 use std::collections::HashMap;
 
+use jam_m2_oracle_proto::Message;
 use jam_std_common::Block;
 use jam_types::{Decode, WorkReportHash};
-use m2_oracle_proto::Message;
 
 use crate::chain::{ChainError, RefChain};
 

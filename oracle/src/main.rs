@@ -3,7 +3,7 @@
 //! The conformance harness used to compile polkajam's node crate in-process
 //! to use as its oracle, behind the `hazmat` feature whose own docs say its
 //! interfaces may change at any time. This binary is that dependency, moved
-//! behind a unix socket: the harness speaks `m2-oracle-proto` to it and
+//! behind a unix socket: the harness speaks `jam-m2-oracle-proto` to it and
 //! depends only on polkajam's published crates.
 //!
 //! Single-threaded and serial on purpose. The harness's callers already see
@@ -17,8 +17,8 @@ mod session;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 
-use m2_oracle_proto::codec::Encode;
-use m2_oracle_proto::{frame, read_frame, Message};
+use jam_m2_oracle_proto::codec::Encode;
+use jam_m2_oracle_proto::{frame, read_frame, Message};
 
 use session::Sessions;
 
@@ -89,7 +89,7 @@ fn main() {
             let reply = handle::answer(
                 &mut Sessions::default(),
                 Message::DevSpec {
-                    base_port: m2_oracle_proto::DEV_BASE_PORT,
+                    base_port: jam_m2_oracle_proto::DEV_BASE_PORT,
                 },
             );
             if let Message::Error(e) | Message::OracleFault(e) = &reply {
@@ -158,7 +158,7 @@ fn serve(mut stream: UnixStream) {
                     }
                 }
                 // Not a whole frame yet: wait for more.
-                Err(m2_oracle_proto::FrameError::Short) => break,
+                Err(jam_m2_oracle_proto::FrameError::Short) => break,
                 // Malformed or oversized. Say so and keep the connection:
                 // the harness can tell a bad frame from a dead oracle only
                 // if the oracle survives to answer.

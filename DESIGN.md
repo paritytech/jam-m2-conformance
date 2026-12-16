@@ -69,10 +69,10 @@ content` messages (`:122-130`). Stream kinds: UP 0; CE 128, 129, 131, 132, 133, 
  │  │ validator │  5 endpoints, one   │ - endpoint/cert/ALPN         │◄──►│  a client: one session │    │
  │  │  index k  │  Ed25519 id each    │ - UP/CE stream codecs        │    │  per chain, no engine  │    │
  │  └───────────┘                     │ - per-peer reactive handlers │    └───────────┬────────────┘    │
- │        ▲                           │ - message trace recorder     │                │ m2-oracle-proto │
- │        │                           └──────────────────────────────┘                │ (unix socket)   │
- └────────┼────────────────────────────────────────────────────────────────────────── │ ────────────────┘
-          │ both built from one polkajam revision                                     ▼
+ │        ▲                           │ - message trace recorder     │            │ jam-m2-oracle-proto │
+ │        │                           └──────────────────────────────┘            │ (unix socket)       │
+ └────────┼────────────────────────────────────────────────────────────────────── │ ────────────────────┘
+          │ both built from one polkajam revision                                 ▼
           │                                                   ┌──────────────────────────────────────┐
           └─────────────────────── same revision ────────────►│ m2-oracle (bin, outside the workspace)│
                                                               │  jam-node (hazmat): STF import,       │
@@ -84,7 +84,7 @@ content` messages (`:122-130`). Stream kinds: UP 0; CE 128, 129, 131, 132, 133, 
 | crate | responsibility |
 |---|---|
 | `jamnp-s` | Independent JAMNP-S: QUIC endpoint (quinn 0.11 + rustls), Ed25519 self-signed cert and SAN derivation, ALPN, preferred-initiator rule, stream-kind byte, `u32 LE` framing, typed codecs for every UP/CE message (GP codec via `jam-types`/`codec`), request/response helpers, full message trace recording, and the transport and clock boundaries below. No policy. |
-| `m2-oracle-proto` | The wire protocol between the harness and the reference engine: a 4-byte LE length prefix and a JAM-codec message. The fuzz protocol's tags keep their numbers so a fuzz client can speak to the same socket; M2's start above them. Also the home of anything both sides must compute identically -- `proxy_index`, the dev bootstrap service id -- because a second implementation of such a rule is a divergence nothing will catch. |
+| `jam-m2-oracle-proto` | The wire protocol between the harness and the reference engine: a 4-byte LE length prefix and a JAM-codec message. The fuzz protocol's tags keep their numbers so a fuzz client can speak to the same socket; M2's start above them. Also the home of anything both sides must compute identically -- `proxy_index`, the dev bootstrap service id -- because a second implementation of such a rule is a divergence nothing will catch. |
 | `m2-reference` | A **client** of the reference engine: one connection, one session per chain. Reference chain state for the 6-validator net; authors blocks for emulated slots; signs tickets/guarantees with the five emulated keysets; refines work packages; imports NUT blocks and diffs state. Every one of those is a request; this crate holds no engine and does not depend on `jam-node`. |
 | `m2-oracle` (`oracle/`) | **Outside the workspace.** The reference engine behind a unix socket: the only crate that depends on `jam-node` and its `hazmat` feature, whose own documentation says its interfaces may change at any time. Built by `scripts/prepare-nut.sh` from the same polkajam revision as the node under test -- which is the whole basis for trusting its answers -- and it states that revision in its handshake. |
 | `m2-emu` | The five emulated validators plus an optional builder / non-validator peer. One `jamnp-s` endpoint each; reactive handlers (serve CE 128/129/137/138/139/140/147/148/136/143; accept UP 0, CE 131/132/134/135/141/142/144/145/133/146); every inbound and outbound message goes to the observation log. Behaviour is data-driven by the scenario: `m2-emu` executes **no core protocol logic** — every value (report results, segments, shards, proofs) and every decision (audit verdicts, assurance bits) is computed once by `m2-reference` and injected; `m2-emu` only keeps per-peer state, frames, and signs. |
@@ -102,7 +102,7 @@ at any time, and it was reaching into six crates. Behind a socket it reaches int
 five hundred lines, so a breaking change upstream lands there instead of across the harness.
 The harness also stops compiling the node to run its own tests. What the split costs is a
 round trip per request -- about 5 to 14 ms measured over a live run, against a 6-second slot --
-and one rule: anything both sides must compute identically lives in `m2-oracle-proto`, because
+and one rule: anything both sides must compute identically lives in `jam-m2-oracle-proto`, because
 the two defects this split introduced were both a second implementation of a rule that already
 existed.
 
@@ -396,17 +396,17 @@ silent one. The handshake still carries a probe, because a pin is a statement ab
 this is a question about two: each side encodes a fixed set of compact integers and decodes a
 fixed set of canaries *with its own codec*, and the client refuses an oracle whose answers differ.
 Behaviour rather than a version string, because two builds can carry one number and act
-differently, and because `m2-oracle-proto` is compiled once in each tree, which makes one source
+differently, and because `jam-m2-oracle-proto` is compiled once in each tree, which makes one source
 run in both places.
 
-The one manifest that keeps a caret is `m2-oracle-proto` itself, which is meant to be
+The one manifest that keeps a caret is `jam-m2-oracle-proto` itself, which is meant to be
 published. A library that pinned `=` would force its own `jam-codec` on every consumer, and the
 whole argument for publishing this one is that taking it costs a consumer nothing
 (`findings.md` §78).
 
 **The same-protocol rule.** Compiled once in each tree is what makes the codec probe work, and a
 repository boundary is what threatens it: if the oracle moves into polkajam it needs its own copy
-of `m2-oracle-proto`, and the compiler stops being the thing that keeps the two in step. Taking
+of `jam-m2-oracle-proto`, and the compiler stops being the thing that keeps the two in step. Taking
 that copy from crates.io rather than vendoring it is what preserves the premise -- one source,
 two trees, a boundary in between (`findings.md` §78). The handshake carries a second probe
 anyway, over the shapes rather than the codec: an encoded exemplar of every type whose fields can
@@ -424,7 +424,7 @@ reader to diff an innocent dependency across two trees. Those two constants are 
 without the codec, in fixed-width bytes, so that only a source change can move them
 (`findings.md` §78).
 
-**What the protocol crate is for.** `m2-oracle-proto` holds the messages and, more importantly,
+**What the protocol crate is for.** `jam-m2-oracle-proto` holds the messages and, more importantly,
 every rule both sides must compute identically. Every one of those rules has now been checked
 against the graypaper and JAMNP-S rather than against the engine (`findings.md` §79): of 56
 messages, 43 are spec-derived, 8 exist only because of how this harness drives a run, and 5 are

@@ -23,9 +23,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use codec::{DecodeAll, Encode};
+use jam_m2_oracle_proto::Message;
 use jam_std_common::{Header, StorageKey, SystemKey, ValKeysets};
 use jam_types::BoundedFromFn;
-use m2_oracle_proto::Message;
 use serde::Serialize;
 
 /// A genesis, in the pieces a spec file is written from.

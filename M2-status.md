@@ -413,7 +413,7 @@ this nothing checked that they still agree.
 version out of its own `Cargo.lock` in a `build.rs` and comparing the two.
 What was built compares what the codecs *do*: `codec_probe()` encodes ten
 compact integers at the width boundaries and decodes five canaries, and the
-handshake carries the answers. `m2-oracle-proto` is compiled once in each
+handshake carries the answers. `jam-m2-oracle-proto` is compiled once in each
 tree against that tree's own codec, so one source runs in both places. A
 version is a label, and two builds can carry one number and act differently.
 
@@ -1053,7 +1053,7 @@ Result: the node accepts every ticket the emulator offers. `invalid ticket signa
 
 | | |
 |---|---|
-| Crates | 7 (`jamnp-s`, `m2-oracle-proto`, `m2-reference`, `m2-emu`, `m2-scenario`, `m2-runner`, `m2-sim`) |
+| Crates | 7 (`jamnp-s`, `jam-m2-oracle-proto`, `m2-reference`, `m2-emu`, `m2-scenario`, `m2-runner`, `m2-sim`) |
 | Rust | 46.1k lines under `crates/*/src`, 52.8k with the integration tests |
 | `cargo test --workspace` | **739 passed / 0 failed** (plus the oracle tree's own) |
 | Lanes implemented | N0, N1, N2, N3, N4, N6, and N7 — six of N7's nine rows, the other three blocked rather than unstarted. N5 grades three of the auditor's four protocols as of 2026-12-04: CE 144's announce duty, CE 147's serve duty and CE 145's judgment. Its one standing failure is the CE 144 format row, against the node's superseded wire shape — see the ladder |

@@ -9,9 +9,9 @@
 
 use std::sync::Arc;
 
+use jam_m2_oracle_proto::{Message, SessionId};
 use jam_std_common::Block;
 use jam_types::Decode;
-use m2_oracle_proto::{Message, SessionId};
 
 use crate::oracle::Oracle;
 

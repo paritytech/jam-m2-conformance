@@ -1333,6 +1333,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "jam-m2-oracle-proto"
+version = "0.1.0"
+dependencies = [
+ "jam-codec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "jam-std-common"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1731,23 +1739,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "m2-oracle-proto"
-version = "0.1.0"
-dependencies = [
- "jam-codec",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "m2-reference"
 version = "0.1.0"
 dependencies = [
  "blake2b_simd",
  "jam-bootstrap-service-common",
+ "jam-m2-oracle-proto",
  "jam-std-common",
  "jam-types",
  "jamnp-s",
- "m2-oracle-proto",
  "thiserror 2.0.21",
 ]
 
@@ -1760,11 +1760,11 @@ dependencies = [
  "futures",
  "hex",
  "jam-codec",
+ "jam-m2-oracle-proto",
  "jam-std-common",
  "jam-types",
  "jamnp-s",
  "m2-emu",
- "m2-oracle-proto",
  "m2-reference",
  "m2-scenario",
  "serde",

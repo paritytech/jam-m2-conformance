@@ -13,7 +13,7 @@ description = "Out-of-process polkajam reference oracle for the JAM M2 conforman
 [workspace]
 
 [dependencies]
-m2-oracle-proto = { path = "../crates/m2-oracle-proto" }
+jam-m2-oracle-proto = { path = "../crates/jam-m2-oracle-proto" }
 jam-node = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "c14dc944911c21a55e99547f4d4c2d681139c85a", features = ["hazmat"] }
 jam-types = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "c14dc944911c21a55e99547f4d4c2d681139c85a" }
 jam-std-common = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "c14dc944911c21a55e99547f4d4c2d681139c85a" }

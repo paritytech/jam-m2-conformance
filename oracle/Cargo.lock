@@ -1560,6 +1560,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "jam-m2-oracle-proto"
+version = "0.1.0"
+dependencies = [
+ "jam-codec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "jam-node"
 version = "0.2.0"
 source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=c14dc944911c21a55e99547f4d4c2d681139c85a#c14dc944911c21a55e99547f4d4c2d681139c85a"
@@ -1972,18 +1980,10 @@ name = "m2-oracle"
 version = "0.1.0"
 dependencies = [
  "jam-codec",
+ "jam-m2-oracle-proto",
  "jam-node",
  "jam-std-common",
  "jam-types",
- "m2-oracle-proto",
-]
-
-[[package]]
-name = "m2-oracle-proto"
-version = "0.1.0"
-dependencies = [
- "jam-codec",
- "thiserror 2.0.21",
 ]
 
 [[package]]
