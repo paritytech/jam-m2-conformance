@@ -270,3 +270,25 @@ row is more useful to us than a passing one.
 
 The one area where we already know we are flying blind is §2's spec parsing.
 Tell us what you find there first.
+
+### One place where the reference is the rule, and we know it
+
+The reference engine is polkajam, so "conformant" carries a risk of meaning
+"agrees with polkajam". We audited the whole oracle protocol against the
+graypaper and JAMNP-S to find out how far that goes (`findings.md` §79). For
+the great majority of it the answer is: not at all -- the harness asks the
+reference for quantities the spec defines, and any conformant engine would
+give the same ones.
+
+There is one exception, and it is worth knowing before it costs you a row.
+**Core assignment has two answers in polkajam** -- one read from the state,
+which is the graypaper's rule, and one from a cached epoch view, which is
+what a polkajam guarantor actually uses when it decides who to share a
+package with. Some rows aim submissions using the cached view, because that
+is what makes a *polkajam* node accept them. If your node derives the
+assignment the way the graypaper says and the two disagree at some slot, a
+row may report you for the reference's choice rather than for yours.
+
+If a guarantee or submission row fails and the core looks wrong to you, that
+is the first thing to check, and the strongest kind of push-back you can
+send us.

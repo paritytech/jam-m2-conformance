@@ -8140,3 +8140,155 @@ distinguishes a wrong node from a wrong oracle -- §6's failure mode one
 level up. The suite has to be written against the oracle that exists, before
 the second one does, for the same reason §62's shape probe was written
 before the copy it guards.
+
+## 79. The protocol audited against the spec: less polkajam-shaped than its own comments said, and polkajam-shaped in a place they did not mention
+
+**Status:** audit complete 2026-12-16. Two doc comments corrected in the
+same commit. No wire change, no `PROTOCOL_VERSION` bump: what moved is what
+the file claims about itself.
+
+### The question
+
+§78 made `m2-oracle-proto` publishable and said what it did not do: make the
+protocol a cross-implementation interface. This is that. One question, asked
+of each of the 56 `Message` variants and of the shared rules beside them:
+
+> If another team implemented an oracle from the graypaper and JAMNP-S
+> alone, with no access to polkajam, could they answer this?
+
+Three answers:
+
+- **Spec-derived.** The quantity and its shape come from the graypaper or
+  JAMNP-S. Any conformant implementation answers the same, and a second
+  oracle can be written from the documents.
+- **polkajam-derived.** The message exists, or has the semantics it has,
+  because of how polkajam works. A second oracle either cannot answer it or
+  would answer differently without being wrong.
+- **Harness-derived.** Neither. It exists because of how *this* harness
+  drives a run -- sessions, a virtual clock, cost control. A second oracle
+  must implement it to be usable, but nothing in it is a conformance claim.
+
+### What the audit found first: the labels were wrong
+
+Three rules in the file are flagged as things the harness must take from the
+engine rather than compute. Two of them are in JAMNP-S verbatim.
+
+**`proxy_index`.** Its doc comment read "polkajam's rule: the big-endian
+last four bytes of the ticket id, modulo the validator count". JAMNP-S, CE
+131/132:
+
+> The index of the proxy validator for a ticket is determined by
+> interpreting the last 4 bytes of the ticket's VRF output as a big-endian
+> unsigned integer, modulo the number of validators.
+
+Which is the function, to the byte range and the endianness.
+
+**The shard index.** `ShardIndicesFor`'s doc said a validator's shard index
+"is rotated by core -- and `jam-node` marks both halves of the rotation
+*critical to consensus* in those words", with no mention that the rotation is
+written down. JAMNP-S, under "Shard assignment":
+
+```math
+i = (cR + v) \bmod V
+```
+
+and `jam-node`'s `our_shard_index` is `(core_index * recovery_threshold +
+our_val_index) % num_vals`, which is that expression with the names changed.
+polkajam is implementing the spec, and the comment described it as polkajam's
+own.
+
+**Why this is worth a finding rather than a typo.** The label is the
+instruction. A second implementer reading "polkajam's rule" goes and reads
+polkajam, and arrives at the right answer by the wrong route -- which holds
+only until polkajam changes and is unfalsifiable in the meantime, because
+their oracle and ours agree by construction. Told the rule is the spec's,
+they read the spec, and a disagreement between the two oracles then means
+something.
+
+The *advice* in the shard-index comment survives, for a reason that is not
+provenance: the harness must not hold a second copy of a consensus quantity,
+whatever its source, because a run would then grade a node against our
+arithmetic rather than against the engine's. That is §64's lesson and it is
+unchanged. Only the claim about where the rule comes from was false.
+
+### What is actually polkajam-derived
+
+Five whole messages, four fields, one constant and one type.
+
+| | What makes it polkajam's |
+|---|---|
+| `CoreAssignment(30)`, via `AssignmentView` | The graypaper has one rule. `Storage` is it. `Epoch` exists because polkajam caches the assignment in an `EpochInfo` built from an epoch mark, and a polkajam guarantor choosing peers reads the cache rather than the state. |
+| `DevSpec(45)` / `DevSpecIs(46)` | The dev genesis is built around polkajam's bootstrap-service blob, which lives inside the node crate. There is no spec answer to this question. |
+| `EpochProbe(32)` / `EpochProbed(33)` | `cached_index`, `EpochInfo`, the cached entropy: polkajam internals throughout. Already marked as the one message expected to be deleted. |
+| `PeerInfo(0).polkajam_revision` | A second oracle has no polkajam revision to report. |
+| `Imported(41).error`, `ShardChecked(50).detail` | "In the engine's words". |
+| `BuildPackage(26).authorized` | `false` builds against `Authorizer::any()`, whose code hash is zero -- polkajam's way of posing an unauthorized package. |
+| `DEV_BOOTSTRAP_SERVICE_ID` | A copy of `jam_node::DEV_BOOTSTRAP_SERVICE_ID`, and says so. |
+
+`EngagedCores(61)` is a near miss worth naming: the quantity -- which cores
+carry a report awaiting availability -- is chain state and spec-derived, but
+the doc justifies asking it by naming `yolo_availability`, which is what the
+engine happens to call the check. The answer is the spec's; only the
+argument for asking is polkajam's.
+
+**The two error-text fields were checked rather than assumed.** No lane
+grades on them. Every `contains(...)` over engine or node wording in the
+scenario crates sits inside a `mod tests` -- `dsl.rs:722`, `n1.rs:683`,
+`n2.rs:2165`, `n3.rs:2123`, `n7.rs:790` -- and each one is a test asserting
+that the row *quotes* a reason its own fixture supplied. Nothing on a
+production path branches on the words. So `error` and `detail` are reporting,
+not grading, and a second oracle phrasing its refusals differently costs a
+reader clarity rather than costing a row its verdict.
+
+### The tally
+
+Of 56 variants: **43 spec-derived** (4 of them carrying one polkajam-derived
+field), **8 harness-derived** -- `Open`, `Opened`, `Close`, `ChainBlocks`,
+`Blocks`, `Done`, `Error`, `OracleFault` -- and **5 polkajam-derived**.
+
+Of the shared items: `proxy_index`, `WireState`, `WireItem` and `WireTicket`
+are spec-derived; `PROTOCOL_VERSION` and `MAX_MESSAGE_SIZE` are ours;
+`DEV_BOOTSTRAP_SERVICE_ID` and `AssignmentView` are polkajam's.
+
+This is a better result than the premise expected. The worry behind the audit
+was that the protocol had absorbed polkajam's answers diffusely, so that
+"implementable from the spec" would turn out to be a rewrite. It has not. The
+coupling is concentrated in four places, three of which are already isolated
+and one of which is already marked for deletion.
+
+### What blocks a second oracle today
+
+Four things, and they are the work item this audit produces:
+
+1. **`DevSpec` / `DevSpecIs`.** The hard one. A second oracle cannot produce
+   the dev genesis because it does not have polkajam's bootstrap service.
+   The fix is probably to stop asking: let the harness take the genesis from
+   a spec file it already holds, and let the oracle's answer be optional.
+2. **`Open.spec_path`.** A filesystem path, which assumes the oracle and the
+   harness share a machine. Sending the spec's bytes instead would cost one
+   copy of a small file per run and remove the assumption.
+3. **`PeerInfo.polkajam_revision`.** Wants renaming to something an
+   implementation-agnostic oracle can fill -- what it is for is "which build
+   of the reference engine", and only this harness's pin check cares that the
+   answer is a git revision.
+4. **`AssignmentView::Epoch`.** The one with no spec answer. It does not
+   block an oracle that declines to implement it; it blocks the rows that use
+   it from meaning anything against a non-polkajam reference.
+
+### What this says about "conformance"
+
+The standing caveat on every verdict is that the reference engine is
+polkajam, so "conformant" partly means "agrees with polkajam". This audit
+puts a boundary around that sentence.
+
+For 43 of 56 messages it is not true: the harness asks polkajam for a
+quantity the spec defines, and a second oracle would be expected to agree.
+The place where the harness genuinely grades against polkajam's *behaviour*
+rather than against JAM is `core_for_in_epoch` and `guarantors_for_in_epoch`
+-- the epoch view, used to decide which core a submission is aimed at and
+who a package is shared with. A node that cached the assignment differently
+from polkajam would be aimed at wrongly, and the row would report the node.
+
+That is one named thing instead of a diffuse worry, which is what the audit
+was for. It is also the first thing a second oracle would disagree with us
+about, and the disagreement would be worth having.
