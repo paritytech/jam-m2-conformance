@@ -76,8 +76,19 @@ pub const DEV_BOOTSTRAP_SERVICE_ID: u32 = 0;
 
 /// Index of the validator designated as proxy for a ticket.
 ///
-/// polkajam's rule: the big-endian last four bytes of the ticket id, modulo
-/// the validator count.
+/// **JAMNP-S's rule, not polkajam's**, and this comment said the opposite
+/// until the protocol was audited against the spec (`findings.md` §79).
+/// CE 131/132: "The index of the proxy validator for a ticket is determined
+/// by interpreting the last 4 bytes of the ticket's VRF output as a
+/// big-endian unsigned integer, modulo the number of validators." The
+/// provenance matters to whoever reads this deciding what to implement:
+/// told it is polkajam's rule, a second implementation copies polkajam;
+/// told it is the spec's, it reads the spec and gets the same answer for a
+/// better reason.
+///
+/// `val_count` is the caller's. The spec adds that the proxy is selected
+/// from the *next* epoch's validator list, and no arithmetic here can check
+/// that the caller counted the right set.
 ///
 /// Here rather than in either crate that needs it, because both do: the
 /// oracle stamps each proved ticket with its proxy, and the lanes read that
@@ -147,6 +158,16 @@ pub struct WireTicket {
 /// slot, while a guarantor choosing who to share with reads its epoch's
 /// precomputed one. The harness needs both -- one to match what the node
 /// does, one to match the on-chain rule -- so the request says which.
+///
+/// **The most polkajam-shaped thing in this file** (`findings.md` §79).
+/// The graypaper has one rule, and [`AssignmentView::Storage`] is it.
+/// [`AssignmentView::Epoch`] exists because polkajam caches the assignment
+/// in an `EpochInfo` built from an epoch mark, and a polkajam guarantor
+/// choosing peers reads the cache rather than the state. An implementation
+/// that cached differently, or not at all, would need a different second
+/// view or none -- so a second oracle cannot answer this message by reading
+/// the spec, and a row that aims a submission with the epoch view is
+/// grading against polkajam's behaviour rather than against JAM's.
 #[derive(Clone, Copy, Debug, Encode, Decode, PartialEq, Eq)]
 pub enum AssignmentView {
     /// `storage.core_assignments_for(slot)`, which the on-chain rule uses.
@@ -576,15 +597,19 @@ pub enum Message {
     /// Session-free: the mapping is a function of the validator count and
     /// the core, and of nothing on either chain.
     ///
-    /// The one rule in this file that the harness must not reimplement. A
-    /// validator's shard index is not its validator index -- it is rotated
-    /// by core -- and `jam-node` marks both halves of the rotation *critical
-    /// to consensus* in those words. The harness composing `D(v)` with a
-    /// modulus of its own would be grading a node against a second copy of a
-    /// consensus rule, which is the mistake `proxy_index` made once already
-    /// (`findings.md` §64). Until polkajam#1445 exported the mapping there
-    /// was no honest way to ask, and the two fetch rows said so in a comment
-    /// instead of checking.
+    /// A validator's shard index is not its validator index -- it is
+    /// rotated by core. JAMNP-S gives the rotation under "Shard assignment"
+    /// as `i = (cR + v) mod V`, and `jam-node`'s `our_shard_index` is that
+    /// expression, marked *critical to consensus* in those words.
+    ///
+    /// So this is asked rather than computed for a reason that is not
+    /// provenance. The rule is in the spec and the harness could read it
+    /// there; what the harness must not do is hold a second *copy* of a
+    /// consensus quantity, because then a run grades a node against our
+    /// arithmetic rather than against the engine's -- the mistake
+    /// `proxy_index` made once already (`findings.md` §64). Until
+    /// polkajam#1445 exported the mapping there was no honest way to ask,
+    /// and the two fetch rows said so in a comment instead of checking.
     ShardIndicesFor {
         validator_count: u16,
         core: u16,

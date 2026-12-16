@@ -425,7 +425,12 @@ without the codec, in fixed-width bytes, so that only a source change can move t
 (`findings.md` §78).
 
 **What the protocol crate is for.** `m2-oracle-proto` holds the messages and, more importantly,
-every rule both sides must compute identically. Two defects found while building this were each
+every rule both sides must compute identically. Every one of those rules has now been checked
+against the graypaper and JAMNP-S rather than against the engine (`findings.md` §79): of 56
+messages, 43 are spec-derived, 8 exist only because of how this harness drives a run, and 5 are
+polkajam's. Two rules the file described as polkajam's -- `proxy_index` and the shard-index
+rotation -- turned out to be in JAMNP-S verbatim, and the comments that said otherwise would have
+sent a second implementation to read polkajam instead of the spec. Two defects found while building this were each
 a second implementation of a rule that already existed on the other side -- a `proxy_index` that
 folded the wrong bytes, and a session clock seeded from the oracle's own `SystemTime::now()`
 instead of the caller's. Neither failed to compile and neither tripped an assertion; they were
