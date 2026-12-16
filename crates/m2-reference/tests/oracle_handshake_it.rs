@@ -98,7 +98,7 @@ fn an_oracle_whose_codec_is_laxer_is_refused_with_the_input_it_took() {
         socket.clone(),
         PeerInfo {
             protocol_version: PROTOCOL_VERSION,
-            polkajam_revision: "d92cadd30".into(),
+            engine_revision: "d92cadd30".into(),
             name: "stand-in".into(),
             codec: lax_codec_probe(),
             shape: m2_oracle_proto::shape_probe(),
@@ -133,7 +133,7 @@ fn an_oracle_whose_codec_agrees_is_accepted() {
         socket.clone(),
         PeerInfo {
             protocol_version: PROTOCOL_VERSION,
-            polkajam_revision: "d92cadd30".into(),
+            engine_revision: "d92cadd30".into(),
             name: "stand-in".into(),
             codec: m2_oracle_proto::codec_probe(),
             shape: m2_oracle_proto::shape_probe(),
@@ -192,7 +192,7 @@ fn an_oracle_speaking_another_protocol_is_refused() {
         socket.clone(),
         PeerInfo {
             protocol_version: PROTOCOL_VERSION + 1,
-            polkajam_revision: "d92cadd30".into(),
+            engine_revision: "d92cadd30".into(),
             name: "stand-in".into(),
             codec: m2_oracle_proto::codec_probe(),
             shape: m2_oracle_proto::shape_probe(),
@@ -234,7 +234,7 @@ fn an_oracle_whose_wire_shapes_drifted_is_refused_with_the_type_that_moved() {
         socket.clone(),
         PeerInfo {
             protocol_version: PROTOCOL_VERSION,
-            polkajam_revision: "d92cadd30".into(),
+            engine_revision: "d92cadd30".into(),
             name: "stand-in".into(),
             codec: m2_oracle_proto::codec_probe(),
             shape: drifted_shape_probe(),
@@ -270,7 +270,7 @@ fn an_oracle_whose_wire_shapes_agree_is_accepted() {
         socket.clone(),
         PeerInfo {
             protocol_version: PROTOCOL_VERSION,
-            polkajam_revision: "d92cadd30".into(),
+            engine_revision: "d92cadd30".into(),
             name: "stand-in".into(),
             codec: m2_oracle_proto::codec_probe(),
             shape: m2_oracle_proto::shape_probe(),
@@ -321,7 +321,7 @@ fn a_drifted_probe_constant_is_refused_as_a_protocol_difference_not_a_codec_one(
         socket.clone(),
         PeerInfo {
             protocol_version: PROTOCOL_VERSION,
-            polkajam_revision: "d92cadd30".into(),
+            engine_revision: "d92cadd30".into(),
             name: "stand-in".into(),
             codec,
             shape,

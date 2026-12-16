@@ -134,10 +134,13 @@ impl RefChain {
     /// reference chain left on the slot-0 dev spec would disagree with the node
     /// about the genesis hash, and every UP 0 handshake would mismatch.
     ///
-    /// A *path*, not a spec: the oracle is another process, and the one way
-    /// to be sure the two start from the same genesis is for both to read the
-    /// same bytes off disk. The file also carries the protocol parameters,
-    /// which the oracle applies to itself as it loads it.
+    /// Read here and sent as bytes, rather than sent as the path. The node
+    /// under test is a process that reads files, so a file is written either
+    /// way; what the oracle gets is the bytes this call read, so the two
+    /// sides agreeing does not rest on them sharing a disk, and an oracle
+    /// somewhere else is a deployment choice rather than a protocol change
+    /// (`findings.md` 80). The spec also carries the protocol parameters,
+    /// which the oracle applies to itself as it parses it.
     pub fn with_spec(
         oracle: &Arc<Oracle>,
         nut_index: usize,
@@ -149,13 +152,13 @@ impl RefChain {
                 "validator index {nut_index} is outside the {validator_count}-validator set"
             )));
         }
-        let path = spec_path.to_str().ok_or_else(|| {
-            ChainError::Chain(format!("spec path {} is not utf-8", spec_path.display()))
+        let spec = std::fs::read(spec_path).map_err(|e| {
+            ChainError::Chain(format!("reading the spec {}: {e}", spec_path.display()))
         })?;
         let holds = (0..validator_count as u16)
             .filter(|i| *i as usize != nut_index)
             .collect();
-        Self::open(oracle, path, holds)
+        Self::open(oracle, &spec, holds)
     }
 
     /// The tiny dev spec, holding whichever indices `holds` accepts.
@@ -182,12 +185,12 @@ impl RefChain {
         let held = (0..validator_count as u16)
             .filter(|i| holds(*i as usize))
             .collect();
-        // An empty path is the oracle's own name for the default dev spec.
-        Self::open(oracle, "", held)
+        // An empty spec is the oracle's own name for the default dev spec.
+        Self::open(oracle, &[], held)
     }
 
-    fn open(oracle: &Arc<Oracle>, spec_path: &str, holds: Vec<u16>) -> Result<Self, ChainError> {
-        let (session, genesis_hash, genesis_slot) = oracle.open(spec_path, holds)?;
+    fn open(oracle: &Arc<Oracle>, spec: &[u8], holds: Vec<u16>) -> Result<Self, ChainError> {
+        let (session, genesis_hash, genesis_slot) = oracle.open(spec, holds)?;
         Ok(Self {
             oracle: oracle.clone(),
             session,

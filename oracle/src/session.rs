@@ -32,45 +32,47 @@ pub struct Sessions {
 }
 
 impl Sessions {
-    /// Open a session over the spec at `spec_path`, holding `holds`.
+    /// Open a session over the spec in `spec`, holding `holds`.
     ///
-    /// An empty `spec_path` opens the default dev spec under the tiny
-    /// parameters, which is what the lane's own tests want.
+    /// An empty `spec` opens the default dev spec under the tiny parameters,
+    /// which is what the lane's own tests want.
     ///
-    /// The spec comes from a file rather than over the wire: the runner
-    /// writes one and both the oracle and the node under test load it, which
-    /// is the only way to be sure they start from the same bytes. The reply
-    /// carries the genesis hash so the runner can check that.
-    pub fn open(&mut self, spec_path: &str, holds: &[u16]) -> Result<SessionId, String> {
-        // Read the way the runner writes it. The runner emits `spec.json`
-        // with `ChainSpec::to_file`, and the matching reader is
-        // `load_from_file_and_apply_parameters` -- which decodes the file's
+    /// The spec arrives as bytes rather than as a path to a file. The runner
+    /// writes a file too -- the node under test reads one -- but what the
+    /// oracle is given is the same bytes the runner wrote, so the two sides
+    /// agreeing does not depend on them sharing a disk. The reply carries
+    /// the genesis hash so the runner can check that they do agree.
+    pub fn open(&mut self, spec: &[u8], holds: &[u16]) -> Result<SessionId, String> {
+        // Parse the way the runner writes it. The runner emits polkajam's
+        // spec JSON with `ChainSpec::to_file`, and the matching reader is
+        // `parse_and_apply_parameters` -- which decodes the spec's
         // `protocol_parameters` and applies them process-wide *before*
         // decoding anything else, then rebuilds the genesis state from the
-        // file's own `genesis_state` entries.
+        // spec's own `genesis_state` entries.
         //
-        // Not `ChainSpecConfig::from_file` + `ChainSpec::from_config`: that
-        // pair reads the other file -- a spec *config*, the recipe the
+        // Not `ChainSpecConfig::from_json` + `ChainSpec::from_config`: that
+        // pair reads the other shape -- a spec *config*, the recipe the
         // runner builds a spec from -- and `from_config` does not apply the
         // parameters, it checks them and fails when they disagree. The two
-        // file shapes are both JSON and look alike enough to swap by
-        // accident.
+        // shapes are both JSON and look alike enough to swap by accident.
         //
         // `jam_node::ChainSpec`, not `jam_chainspec`'s: the node has its own
         // and `AuthoringHarness` takes that one. They look alike too.
         //
-        // An empty path means the default dev spec, which is what the lane's
+        // An empty spec means the default dev spec, which is what the lane's
         // own tests run on. Its validator set is sized from the process-wide
         // parameters, so tiny has to be applied before it is built, not
         // after.
-        let chain_spec = if spec_path.is_empty() {
+        let chain_spec = if spec.is_empty() {
             jam_types::ProtocolParameters::tiny()
                 .apply()
                 .map_err(|e| format!("applying the tiny parameters: {e}"))?;
             jam_node::hazmat::default_dev_spec()
         } else {
-            jam_node::ChainSpec::load_from_file_and_apply_parameters(spec_path)
-                .map_err(|e| format!("loading {spec_path}: {e}"))?
+            let spec =
+                std::str::from_utf8(spec).map_err(|e| format!("the spec is not utf-8: {e}"))?;
+            jam_node::ChainSpec::parse_and_apply_parameters(spec)
+                .map_err(|e| format!("loading a {} byte spec: {e}", spec.len()))?
                 .1
         };
 

@@ -47,7 +47,7 @@ fn dispatch(sessions: &mut Sessions, request: Message) -> Message {
         // (`findings.md` §7). The client compares and refuses.
         Message::PeerInfo(_) => Message::PeerInfo(PeerInfo {
             protocol_version: PROTOCOL_VERSION,
-            polkajam_revision: POLKAJAM_REVISION.to_string(),
+            engine_revision: POLKAJAM_REVISION.to_string(),
             name: "m2-oracle".to_string(),
             codec: m2_oracle_proto::codec_probe(),
             // Likewise run here rather than taken from the request: after
@@ -58,10 +58,10 @@ fn dispatch(sessions: &mut Sessions, request: Message) -> Message {
         }),
 
         Message::Open {
-            spec_path,
+            spec,
             holds,
             now_slot,
-        } => match sessions.open(&spec_path, &holds) {
+        } => match sessions.open(&spec, &holds) {
             Ok(session) => {
                 let opened = sessions.get_mut(session).expect("just opened");
                 let (genesis_hash, genesis_slot) = (opened.genesis_hash, opened.genesis_slot);
@@ -270,10 +270,19 @@ fn dispatch(sessions: &mut Sessions, request: Message) -> Message {
             };
             // Only the keys that carry a value. A `None` is a key the
             // genesis does not set, and a spec file has no way to say so.
-            let keyvals = state
+            let mut keyvals: Vec<(Vec<u8>, Vec<u8>)> = state
                 .into_iter()
                 .filter_map(|(k, v)| v.map(|v| (k.to_vec(), v)))
                 .collect();
+            // Sorted, because `StateChanges` is a hash map and two calls in
+            // one process otherwise answer with the same pairs in a
+            // different order. Nothing reading this cares -- the runner puts
+            // them straight into a `BTreeMap` -- but something comparing two
+            // answers does, and `crates/m2-runner/dev-genesis.bin` is a
+            // stored answer that a test compares byte for byte. An answer
+            // that is not a function of the question cannot be checked
+            // against a copy of itself.
+            keyvals.sort();
             Message::DevSpecIs {
                 genesis_header: spec.genesis_header.encode(),
                 keyvals,
@@ -1223,7 +1232,7 @@ mod tests {
             &mut sessions,
             Message::PeerInfo(PeerInfo {
                 protocol_version: PROTOCOL_VERSION,
-                polkajam_revision: String::new(),
+                engine_revision: String::new(),
                 name: "client".into(),
                 codec: m2_oracle_proto::codec_probe(),
                 shape: m2_oracle_proto::shape_probe(),
@@ -1232,11 +1241,11 @@ mod tests {
         match reply {
             Message::PeerInfo(info) => {
                 assert_eq!(info.protocol_version, PROTOCOL_VERSION);
-                assert_eq!(info.polkajam_revision, POLKAJAM_REVISION);
+                assert_eq!(info.engine_revision, POLKAJAM_REVISION);
                 assert!(
-                    !info.polkajam_revision.is_empty() && info.polkajam_revision != "unknown",
+                    !info.engine_revision.is_empty() && info.engine_revision != "unknown",
                     "the build must record a real revision, got {:?}",
-                    info.polkajam_revision
+                    info.engine_revision
                 );
                 // Run in *this* tree, against the codec this binary
                 // resolved. The comparison that matters is against the
@@ -1262,14 +1271,14 @@ mod tests {
         }
     }
 
-    /// Opening over a spec that is not there is reported, not panicked.
+    /// Opening over bytes that are not a spec is reported, not panicked.
     #[test]
-    fn a_missing_spec_file_is_reported() {
+    fn a_spec_that_will_not_parse_is_reported() {
         let mut sessions = Sessions::default();
         let reply = answer(
             &mut sessions,
             Message::Open {
-                spec_path: "/nonexistent/spec.json".into(),
+                spec: b"not a spec".to_vec(),
                 holds: vec![0],
                 now_slot: 10_711_224,
             },
