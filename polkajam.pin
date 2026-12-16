@@ -11,7 +11,7 @@
 #   - `scripts/prepare-nut.sh` checks out polkajam here
 #   - the oracle binary's `--revision` must print it
 #   - the published crates below are diffed against this revision's source
-revision = c14dc944911c21a55e99547f4d4c2d681139c85a
+revision = 59f84d643652ecc1432fa86bc71e63aa37f548a7
 
 # The crates.io version the workspace depends on, and which must correspond
 # to the revision above.

@@ -8477,3 +8477,83 @@ they say; §78 carries a pointer here. The same discipline as §79's field
 names: a finding records what was true when it was found, and a search that
 turns up the old name should land on the entry that explains it rather than
 on nothing.
+
+## 82. A pin declared in one place, restated in two others, and one of the restatements had gone wrong
+
+**Status:** pin moved to polkajam `59f84d643` on 2026-12-16.
+
+The move itself was the cheapest kind. `c14dc9449` to `59f84d643` is a
+single upstream commit, polkajam#1333, and its whole diff is fourteen files
+under `crates/corevm-*`. It touches none of the four polkajam crates this
+harness or the oracle compiles against, and none of the three files
+`polkajam.pin` records a deviation for. `check_published_crates` found the
+same three deviations and no fourth.
+
+This was the first re-pin since `dev-genesis.bin` was checked in (§80), so
+it is the first time `scripts/prepare-nut.sh` compared the fixture against
+a freshly built oracle for real rather than against the oracle that had
+just produced it. The fixture was byte-identical, all 146,715 of them.
+Worth saying precisely what that establishes: it establishes that the check
+runs and does not fire spuriously. It does not establish that the check
+would catch a changed genesis, because this re-pin could not have changed
+one -- the bootstrap blob's inputs are not in the diff. The first re-pin
+that touches `jam-bootstrap-service-common` is the one that tests the
+check, and that test will arrive unannounced.
+
+### The finding
+
+Grepping for the outgoing revision before editing anything is a habit, not
+a procedure, and this time it paid. The hits fell into three groups, and
+only the first was expected.
+
+The declarations: `polkajam.pin` line 14, three `rev =` values in
+`oracle/Cargo.toml`, and eight lines of `oracle/Cargo.lock` that cargo
+rewrites on its own. These are what the build reads.
+
+The records: five mentions across `M2-status.md`, `README.md` and this
+file, each of them a dated statement about a run that happened at
+`c14dc9449`. They keep that revision. Same discipline as §79's field names
+and §81's crate name -- a record says what was true when it was written,
+and moving the revision in it would be falsifying a result rather than
+updating a pointer.
+
+And then the third group, which should not exist. `README.md` line 590
+read: "**The pin is on upstream main.** `polkajam.pin` declares it and
+nothing else does: polkajam `c14dc9449` ... as of 2026-12-15." A sentence
+that asserts nothing else states the pin, in the course of being something
+else that states the pin. It is not a declaration -- nothing resolves it,
+nothing builds from it -- but it is a claim that can be false, and it goes
+stale on exactly the occasions when somebody is least likely to reread the
+README.
+
+`scripts/prepare-nut.sh` was worse, because its copy had already gone
+wrong. Its header said the revision "is read from oracle/Cargo.toml rather
+than repeated here", and explained at some length why the oracle's manifest
+was the right home for it. That was true until §60 and §61 moved the pin
+into `polkajam.pin`. The code fifteen lines below reads `polkajam.pin`, and
+a second comment block immediately above that code explains why the pin
+could not live in a manifest at all. So the file carried both stories, the
+dead one first, and a reader starting at the top of the file got the wrong
+answer to the only question the file exists to settle.
+
+Nothing failed. Nothing could have failed: comments do not run, and the
+README is not an input. That is the point. "The pin is declared in one
+place" is a property of the build, and the build does have one source.
+Prose has as many sources as somebody typed, none of them checked, and the
+cost of each one is paid by whoever next believes it.
+
+Both are corrected here, and the README's copy is now checked.
+`scripts/prepare-nut.sh` greps the paragraph beginning "The pin is on
+upstream main" for the short revision and fails the re-pin if it is not
+there, or if the paragraph has been reworded out from under the check.
+Pointed at the README as it stood this morning it fires, which is the only
+evidence about a check worth having: this re-pin is the one it would have
+caught.
+
+The script's own header is not protected the same way and cannot easily be.
+A comment describing where a value lives has nothing mechanical to compare
+itself against, which is why it could drift for two sections' worth of
+changes without anything noticing. What it has instead is proximity: it now
+sits fifteen lines above the code that reads `polkajam.pin`, saying what
+that code says. Two statements that disagree are harder to leave alone when
+a reader meets them together.

@@ -14,9 +14,9 @@ description = "Out-of-process polkajam reference oracle for the JAM M2 conforman
 
 [dependencies]
 jam-m2-oracle-proto = { path = "../crates/jam-m2-oracle-proto" }
-jam-node = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "c14dc944911c21a55e99547f4d4c2d681139c85a", features = ["hazmat"] }
-jam-types = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "c14dc944911c21a55e99547f4d4c2d681139c85a" }
-jam-std-common = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "c14dc944911c21a55e99547f4d4c2d681139c85a" }
+jam-node = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "59f84d643652ecc1432fa86bc71e63aa37f548a7", features = ["hazmat"] }
+jam-types = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "59f84d643652ecc1432fa86bc71e63aa37f548a7" }
+jam-std-common = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "59f84d643652ecc1432fa86bc71e63aa37f548a7" }
 # `=`, matching the workspace root's pin, so the two trees cannot resolve
 # `jam-codec` apart the way they did in `findings.md` §7. If polkajam ever
 # needs a version this forbids, the resolver says so at build time and the
