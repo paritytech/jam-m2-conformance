@@ -194,22 +194,45 @@ impl Oracle {
                 info.protocol_version
             )));
         }
-        // Two cargo trees, two lockfiles, one caret requirement: they have
-        // resolved differently before, and the symptom was this side
-        // accepting a non-canonical length the node under test rejects, with
-        // no error anywhere (`findings.md` §7). Refusing to start is the
-        // whole point -- a run on disagreeing codecs produces verdicts, and
-        // the verdicts are what would be wrong.
+        // Before the codec check, because the codec check reads its own
+        // result off these constants and cannot tell a drifted question
+        // from a wrong answer. Two copies of the protocol whose
+        // `PROBE_VALUES` disagree would be refused down there with a
+        // message naming `jam-codec`, which would be innocent, and
+        // instructions to diff it across two trees.
+        if let Some(how) = our_shape.probe_input_disagreement(&info.shape) {
+            return Err(ChainError::Oracle(format!(
+                "the oracle's protocol and this build's do not agree on what to probe -- \
+                 {how}. The constants the handshake's checks are measured against have \
+                 moved in one copy of `m2-oracle-proto` and not the other, so nothing \
+                 below this line would mean anything. This is a difference between the \
+                 two copies of the protocol, not a difference between their codecs: \
+                 bring them back into step and bump `PROTOCOL_VERSION`."
+            )));
+        }
+        // Two cargo trees and two lockfiles: they have resolved
+        // differently before, and the symptom was this side accepting a
+        // non-canonical length the node under test rejects, with no error
+        // anywhere (`findings.md` §7). Both manifests now pin `=0.1.2`, so
+        // this is the backstop rather than the guard -- it still has to be
+        // here, because a pin is a statement about one build and this is a
+        // question about two. Refusing to start is the whole point: a run
+        // on disagreeing codecs produces verdicts, and the verdicts are
+        // what would be wrong.
         if let Some(how) = ours.disagreement(&info.codec) {
             return Err(ChainError::Oracle(format!(
                 "the oracle's codec and this build's do not agree -- {how}. They are \
-                 separate cargo trees asking for `jam-codec` by a caret requirement, so \
-                 they can resolve differently: compare `cargo tree -p jam-codec` here \
-                 with the same in `oracle/`, pin both to one version, and rebuild both."
+                 separate cargo trees with separate lockfiles, so they can resolve \
+                 `jam-codec` differently: compare `cargo tree -p jam-codec` here \
+                 with the same in `oracle/`, pin both to one version, and rebuild both. \
+                 Both manifests ask for `=0.1.2`, so a difference here means one of \
+                 those pins was relaxed or one tree was built before they landed."
             )));
         }
-        // The protocol is one file today and two once the oracle moves into
-        // polkajam and carries a vendored copy. `PROTOCOL_VERSION` above is
+        // The protocol is one build today and two once the oracle moves
+        // into polkajam and takes this crate from a registry: one source
+        // still, but nothing makes the two sides take the same release of
+        // it. `PROTOCOL_VERSION` above is
         // hand-bumped, so it catches a shape change someone declared; this
         // catches the one nobody did. A reordered field inside `WireItem`
         // decodes to plausible nonsense rather than failing, and plausible
@@ -217,7 +240,7 @@ impl Oracle {
         if let Some(how) = our_shape.disagreement(&info.shape) {
             return Err(ChainError::Oracle(format!(
                 "the oracle's protocol and this build's do not agree -- {how}. The two \
-                 copies of `m2-oracle-proto` have diverged without `PROTOCOL_VERSION` \
+                 builds of `m2-oracle-proto` have diverged without `PROTOCOL_VERSION` \
                  moving: bring them back into step and bump it, so the next mismatch \
                  reports itself as a version rather than as a shape."
             )));

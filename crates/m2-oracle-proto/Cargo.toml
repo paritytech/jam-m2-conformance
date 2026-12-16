@@ -3,8 +3,31 @@ name = "m2-oracle-proto"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Wire protocol between the M2 conformance harness and its out-of-process polkajam oracle"
+keywords = ["jam", "conformance", "protocol"]
+categories = ["network-programming", "encoding"]
+
+# This crate is meant to leave the workspace. Two things want it from
+# outside: an oracle written by somebody else, and polkajam itself if the
+# `m2-oracle` binary ever lands in its tree -- in which case the only crate
+# of ours it would have to take is this one, and taking it from a registry
+# is the one arrangement where neither repository owns the copy. Keeping it
+# publishable is cheap; discovering it is not, late, is not.
+#
+# `tests/publishable.rs` asserts the two properties that keep it true, since
+# neither of them breaks anything here when it stops holding.
+#
+# Its dependencies are the whole reason that is cheap, so they are the thing
+# to watch: `jam-codec` and `thiserror`, both from crates.io, nothing from
+# polkajam and nothing by path. A third dependency here is a decision, not a
+# detail.
 
 [dependencies]
+# Deliberately a caret, unlike every other manifest in this repository. The
+# others pin `=0.1.2` so the harness tree and the oracle tree cannot resolve
+# apart (`findings.md` §7); a *published library* that did the same would
+# force its own choice on everyone downstream, which is exactly what we are
+# asking polkajam not to have to accept. The pin belongs in the binaries.
 codec = { package = "jam-codec", version = "0.1.2", default-features = false, features = ["derive", "max-encoded-len"] }
 thiserror = { workspace = true }

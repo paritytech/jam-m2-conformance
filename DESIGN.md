@@ -388,24 +388,41 @@ from one revision, read from the workspace `Cargo.toml`; the oracle reports that
 handshake and `--revision`, and the script refuses to finish if the binary disagrees with the
 pin.
 
-**The same-codec rule.** The two are also separate cargo trees with separate lockfiles, both
-asking for `jam-codec` by a caret requirement, and they have resolved differently once already --
-the harness ending up laxer than the node it grades, with no error anywhere (`findings.md` §7).
-So the handshake carries a probe: each side encodes a fixed set of compact integers and decodes a
+**The same-codec rule.** The two are also separate cargo trees with separate lockfiles, and they
+have resolved `jam-codec` differently once already -- the harness ending up laxer than the node it
+grades, with no error anywhere (`findings.md` §7). Both now pin `=0.1.2`, declared in the
+workspace root and in `oracle/Cargo.toml`, so a divergence is a resolver error rather than a
+silent one. The handshake still carries a probe, because a pin is a statement about one build and
+this is a question about two: each side encodes a fixed set of compact integers and decodes a
 fixed set of canaries *with its own codec*, and the client refuses an oracle whose answers differ.
 Behaviour rather than a version string, because two builds can carry one number and act
 differently, and because `m2-oracle-proto` is compiled once in each tree, which makes one source
 run in both places.
 
-**The same-protocol rule.** Compiled once in each tree is what makes the codec probe work, and it
-is also what is about to end: when the oracle moves into polkajam it carries a vendored copy of
-`m2-oracle-proto`, and the compiler stops being the thing that keeps the two in step. So the
-handshake carries a second probe, over the shapes rather than the codec -- an encoded exemplar of
-every type whose fields can move silently (`WireState`, `WireItem`, `WireTicket`,
-`AssignmentView`), the declared constants, and the output of `proxy_index`, which is shared
-behaviour rather than shape and the one rule here a second implementation has already got wrong.
-`PROTOCOL_VERSION` is hand-bumped and catches a change somebody declared; this catches the one
-nobody did (`findings.md` §62).
+The one manifest that keeps a caret is `m2-oracle-proto` itself, which is meant to be
+published. A library that pinned `=` would force its own `jam-codec` on every consumer, and the
+whole argument for publishing this one is that taking it costs a consumer nothing
+(`findings.md` §78).
+
+**The same-protocol rule.** Compiled once in each tree is what makes the codec probe work, and a
+repository boundary is what threatens it: if the oracle moves into polkajam it needs its own copy
+of `m2-oracle-proto`, and the compiler stops being the thing that keeps the two in step. Taking
+that copy from crates.io rather than vendoring it is what preserves the premise -- one source,
+two trees, a boundary in between (`findings.md` §78). The handshake carries a second probe
+anyway, over the shapes rather than the codec: an encoded exemplar of every type whose fields can
+move silently (`WireState`, `WireItem`, `WireTicket`, `AssignmentView`), the declared constants,
+and the output of `proxy_index`, which is shared behaviour rather than shape and the one rule
+here a second implementation has already got wrong. `PROTOCOL_VERSION` is hand-bumped and catches
+a change somebody declared; this catches the one nobody did (`findings.md` §62).
+
+**The three questions, in order.** The handshake asks them in the only order in which each
+answer is worth reading: do we agree on *what to probe*, do our codecs agree, do our protocols
+agree. The first exists because the codec probe is measured against constants the protocol
+declares, so two copies that disagree about the constants produce a codec probe that disagrees
+about nothing -- and, before the order was fixed, a refusal that named `jam-codec` and sent the
+reader to diff an innocent dependency across two trees. Those two constants are exemplified
+without the codec, in fixed-width bytes, so that only a source change can move them
+(`findings.md` §78).
 
 **What the protocol crate is for.** `m2-oracle-proto` holds the messages and, more importantly,
 every rule both sides must compute identically. Two defects found while building this were each

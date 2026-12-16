@@ -68,6 +68,19 @@ repository = "https://github.com/paritytech/jam-m2-conformance"
 # service misreads, and the harness would be submitting work nobody asked
 # for with every row still green.
 [workspace.dependencies]
+# `=`, not a caret, and the exactness is the point. The harness tree and the
+# oracle tree are separate cargo trees with separate lockfiles, and under a
+# caret they have already resolved `jam-codec` apart once without anything
+# failing: this side accepted a non-canonical compact length the node under
+# test rejects, and every conformance row stayed green (`findings.md` §7).
+# `CodecProbe` catches that at the handshake and refuses to start; this
+# catches it at `cargo build`, which is earlier and says so in one line.
+#
+# `oracle/Cargo.toml` carries the same pin for the same reason, and the two
+# have to move together. `crates/m2-oracle-proto` deliberately does not --
+# see the note there.
+codec = { package = "jam-codec", version = "=0.1.2", default-features = false, features = ["derive", "max-encoded-len"] }
+
 jam-types = "0.2.0"
 jam-std-common = "0.2.0"
 jam-bootstrap-service-common = "0.2.0"
