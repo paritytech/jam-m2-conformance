@@ -4,9 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Wire protocol between the M2 conformance harness and its out-of-process polkajam oracle"
+description = "Wire protocol between the JAM M2 conformance harness and its out-of-process reference oracle"
 keywords = ["jam", "conformance", "protocol"]
 categories = ["network-programming", "encoding"]
+readme = "README.md"
 
 # `jam-` prefixed, unlike every other crate in this workspace, because this
 # is the only one whose name has to work in a namespace it does not own.
