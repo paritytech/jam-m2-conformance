@@ -8613,13 +8613,21 @@ at genesis, entry 1 and the cached value are both `ee15` while entry 2 is
 
 ### What this costs, and the open end
 
-For the whole of epoch 0 on a chain started from genesis, a guarantor
-choosing peers through the cached epoch info uses a different shuffle from
-the one the chain validates guarantees against. Under tiny that is twelve
-slots; under full parameters an epoch is an hour. The bound worth stating
-is that it is epoch 0 *from genesis*: a node that joins by syncing seeds
-its cache from the synced head, which is past the boundary, so this is a
-new-network and dev-network defect rather than a standing one.
+For the whole of epoch 0 on a chain started from genesis,
+`EpochInfo::core_assignments` and `Storage::core_assignments_for` return
+different core-to-validator tables for the same slot. That, and not more,
+is what was measured. The obvious next sentence -- that a guarantor reading
+the cache therefore talks to the wrong validators -- is an inference from
+which caller reads which, and no caller was traced to an observable effect
+here, so the report drafted for upstream asserts the disagreement and stops
+there. Worth the discipline: the three readings above that measurement
+killed were all of them plausible next sentences too.
+
+Under tiny the window is twelve slots; under full parameters an epoch is an
+hour. The bound worth stating is that it is epoch 0 *from genesis*: a node
+that joins by syncing seeds its cache from the synced head, which is past
+the boundary, so this is a new-network and dev-network condition rather
+than a standing one.
 
 ### Where the seeding goes wrong
 
