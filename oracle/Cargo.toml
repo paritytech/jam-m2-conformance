@@ -13,7 +13,26 @@ description = "Out-of-process polkajam reference oracle for the JAM M2 conforman
 [workspace]
 
 [dependencies]
-jam-m2-oracle-proto = { path = "../crates/jam-m2-oracle-proto" }
+# From the registry, not from `../crates/`, as of 2026-12-17.
+#
+# This is the arrangement the crate was published for. The oracle is meant
+# to leave this repository -- into polkajam's tree, or into somebody else's
+# -- and a relative path into a sibling directory is exactly the tie that
+# makes leaving a rewrite rather than a move. Taking it from crates.io is
+# the one arrangement where neither repository owns the copy, and the way
+# to know it works is to be the first consumer of it.
+#
+# `=`, like the `jam-codec` pin below and for the same reason (`findings.md`
+# §7): this tree and the harness tree speak to each other over this crate,
+# and a resolver free to pick different versions on the two sides of one
+# socket is the silent failure that pin exists to prevent.
+#
+# The cost is real and worth stating: editing `crates/jam-m2-oracle-proto`
+# no longer changes what the oracle compiles against. A protocol change is
+# now publish-then-bump rather than edit-and-build. `scripts/prepare-nut.sh`
+# checks that the local source and the published crate still agree, so the
+# gap between them cannot open quietly.
+jam-m2-oracle-proto = "=0.1.0"
 jam-node = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "59f84d643652ecc1432fa86bc71e63aa37f548a7", features = ["hazmat"] }
 jam-types = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "59f84d643652ecc1432fa86bc71e63aa37f548a7" }
 jam-std-common = { git = "ssh://git@github.com/paritytech/polkajam.git", rev = "59f84d643652ecc1432fa86bc71e63aa37f548a7" }

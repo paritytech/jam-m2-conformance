@@ -254,6 +254,44 @@ echo
 echo "building the oracle at $PINNED"
 cargo build --release --manifest-path oracle/Cargo.toml --bin m2-oracle
 
+# The oracle takes `jam-m2-oracle-proto` from crates.io; the harness compiles
+# the copy in `crates/`. That is the arrangement the crate was published for,
+# and it opens a gap the two sides of the socket cannot see.
+#
+# Editing the local crate changes what the harness speaks and leaves the
+# oracle on the published version. The handshake catches a *shape* change --
+# that is what `ShapeProbe` and `CodecProbe` are for -- but not a change in
+# what a message means, and not a new variant the other side will simply
+# never send. This is `findings.md` §6 in our own code: the version is not
+# the guarantee, the bytes are, so compare the bytes.
+#
+# A version mismatch is the ordinary case after a protocol change, and the
+# answer is to publish and bump the pin together.
+PROTO_VER=$(sed -n 's/^jam-m2-oracle-proto = "=\([0-9.]*\)"$/\1/p' oracle/Cargo.toml | head -1)
+if [ -z "$PROTO_VER" ]; then
+    echo "could not read the jam-m2-oracle-proto version from oracle/Cargo.toml." >&2
+    echo "It should read: jam-m2-oracle-proto = \"=<version>\"" >&2
+    exit 1
+fi
+PROTO_SRC=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -maxdepth 2 -type d \
+    -name "jam-m2-oracle-proto-${PROTO_VER}" 2>/dev/null | head -1)
+if [ -z "$PROTO_SRC" ]; then
+    echo "the oracle pins jam-m2-oracle-proto ${PROTO_VER}, but no copy of it is" >&2
+    echo "in the registry cache -- so the build above did not use the registry." >&2
+    exit 1
+fi
+if ! diff -q "$PROTO_SRC/src/lib.rs" crates/jam-m2-oracle-proto/src/lib.rs >/dev/null; then
+    echo "jam-m2-oracle-proto ${PROTO_VER} on crates.io is not the crate in" >&2
+    echo "crates/jam-m2-oracle-proto. The oracle and the harness would speak" >&2
+    echo "different protocols over the same socket." >&2
+    echo >&2
+    diff "$PROTO_SRC/src/lib.rs" crates/jam-m2-oracle-proto/src/lib.rs | head -20 >&2
+    echo >&2
+    echo "Publish the local crate and move oracle/Cargo.toml's pin to match." >&2
+    exit 1
+fi
+echo "jam-m2-oracle-proto ${PROTO_VER} from crates.io matches crates/"
+
 mkdir -p "$BIN"
 cp -f "$DEST/target/release/polkajam" "$BIN/polkajam"
 cp -f oracle/target/release/m2-oracle "$BIN/m2-oracle"

@@ -8818,3 +8818,45 @@ implementations' behaviour nowhere it matters, and would have sent a second
 implementer straight into publishing false findings. No wire change, no
 version bump: what moved is what the file claims about itself, which is the
 same shape as §79.
+
+## 85. The oracle takes the protocol from crates.io, and the bytes are checked
+
+**Status:** `jam-m2-oracle-proto` 0.1.0 published 2026-12-17.
+`oracle/Cargo.toml` pins `=0.1.0` from the registry instead of
+`../crates/jam-m2-oracle-proto`.
+
+This is what the crate was published for. The oracle is meant to leave this
+repository, into polkajam's tree or somebody else's, and a relative path
+into a sibling directory is the tie that makes leaving a rewrite rather than
+a move. Taking it from the registry is the one arrangement where neither
+repository owns the copy, and being its first consumer is how we find out
+whether that works. It does: the oracle builds and its 21 tests pass against
+the published crate.
+
+The pin is `=`, like `jam-codec`'s and for the same reason (§7). The two
+trees speak to each other over this crate, and a resolver free to pick
+different versions on the two sides of one socket is the failure that pin
+exists to prevent.
+
+### What it costs, and the guard that pays for it
+
+Editing `crates/jam-m2-oracle-proto` no longer changes what the oracle
+compiles against. A protocol change is now publish-then-bump rather than
+edit-and-build, and in between, the harness speaks the local crate while the
+oracle speaks the published one.
+
+The handshake does not close that gap. `ShapeProbe` and `CodecProbe` catch a
+*shape* change, which is what they are for; they do not catch a change in
+what a message means, and they cannot catch a variant one side will simply
+never send. This is §6 in our own code -- the version is not the guarantee,
+the bytes are -- so `scripts/prepare-nut.sh` now diffs the registry copy the
+oracle built against the source in `crates/` and refuses if they differ.
+Checked by provoking it: it passes today, fires on a local edit, and fires
+on a version nobody published.
+
+The three harness crates that use the protocol keep their path dependency.
+They are workspace members beside the source, and pointing them at the
+registry would mean an edit to the protocol had no effect on the harness
+until a publish, which is friction bought for nothing: they ship together
+anyway. The asymmetry is the point -- the tree that is leaving takes the
+registry copy, the tree that stays does not.

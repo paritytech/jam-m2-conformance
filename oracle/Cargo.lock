@@ -1562,6 +1562,8 @@ dependencies = [
 [[package]]
 name = "jam-m2-oracle-proto"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d4d768b9c9025b44327d24f0790abb3aea6a38f8bb3c9a329f67dd83e53fc2e"
 dependencies = [
  "jam-codec",
  "thiserror 2.0.21",
