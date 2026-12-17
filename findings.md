@@ -8621,13 +8621,46 @@ is that it is epoch 0 *from genesis*: a node that joins by syncing seeds
 its cache from the synced head, which is past the boundary, so this is a
 new-network and dev-network defect rather than a standing one.
 
-Not reported upstream, because what is established is the observable and
-not the line. `load_current_epoch_info` reads entry 2 and the startup path
-calls it on the genesis block (`chain/mod.rs:590`), so the seeding ought to
-be right and demonstrably is not; the reconciliation is somewhere this
-reading did not reach. A report that cannot survive "where?" is worth less
-than the hour it takes to find out, and the repro is cheap enough to hand
-over whole.
+### How close the seeding got
+
+Close enough to name a suspect and to say exactly where the trail ends.
+
+The sharpest fact is not that `current_epoch` holds the wrong entropy. It
+is that at construction **`current_epoch` and `next_epoch` are the same
+value** -- both `ee15`, both six validators -- when the two functions that
+seed them read different entries of a buffer whose entries differ
+(`entropy[2]` is `bb30`, `entropy[1]` is `ee15`). Two caches that are
+supposed to be built from two different entries cannot come out equal by
+reading them correctly. Something assigned one from the other.
+
+Exactly one place in `chain/mod.rs` assigns the current epoch from the next
+one: the promotion at `:1081`, inside `finalize_block`,
+
+    current_epoch_info = std::mem::replace(&mut next_epoch_info, new_next_epoch);
+
+which is right for a real epoch transition -- the epoch you had cached as
+next becomes current -- and which startup performs on the genesis block,
+calling `load_epoch_info` at `:590` and `finalize_block` at `:591` one line
+apart. Promotion there would explain every number: current takes the old
+next (`ee15`, entry 1), and next takes the genesis epoch mark's entropy,
+which `state_db.rs:894` documents as matching entry 1 of the posterior
+state and which this measurement confirms is also `ee15`. Both caches end
+up holding entry 1, which is what they do hold.
+
+What stops this being a diagnosis rather than a suspicion is the
+precondition. The promotion only fires when the finalized block carries
+`next_epoch_info`, and `state_db.rs:893` builds that only when the epoch
+mark *and* `next_epoch_validators` *and* `next_epoch_validator_addrs` are
+all present -- while the genesis insert at `chain/mod.rs:580` passes the
+last two as `None`. So by reading, the promotion cannot fire at genesis;
+by measurement, something did what only the promotion does. Either genesis
+reaches `insert_block` by a path this reading did not find, or a fourth
+writer of `current_epoch` exists.
+
+That gap is a maintainer's five minutes and was not going to be this
+reading's. The report is worth filing on the observable plus the suspect,
+with the precondition named as the thing that does not fit -- a report that
+says where it stops being sure is worth more than one that guesses past it.
 
 For the protocol decision §79 left open: if this is a defect and it is
 fixed, the two views agree everywhere and `AssignmentView` stops needing

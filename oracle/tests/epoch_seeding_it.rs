@@ -119,6 +119,24 @@ fn run(policy: Policy, slots: u32) -> usize {
             tag(&g[3].0),
             tag(&current_entropy(&h)),
         );
+        let (idx, cur, nxt) = h.chain().current_and_next_epochs();
+        println!(
+            "    cached index={idx}, current={}, next={}  (vals cur={} next={})",
+            tag(&cur.core_assignment_entropy.0),
+            tag(&nxt.core_assignment_entropy.0),
+            cur.val_count(),
+            nxt.val_count(),
+        );
+        let (gh, _) = h.chain().best_block();
+        if let Ok(Some(hdr)) = h.chain().header(&gh) {
+            println!(
+                "    genesis header epoch_mark: {}",
+                match &hdr.epoch_mark {
+                    Some(m) => format!("Some(entropy={})", tag(&m.entropy.0)),
+                    None => "None".to_string(),
+                }
+            );
+        }
     }
     println!("  slot  ep  fin  cached_ep  eta1 eta2 eta3  cached  views");
     let mut disagreed = 0;
