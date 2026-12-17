@@ -8155,7 +8155,19 @@ the file claims about itself.
 in this entry are the names at the time of the audit: `Open.spec_path` now
 carries the spec's bytes and `PeerInfo.polkajam_revision` is
 `PeerInfo.engine_revision`. `DevSpec` still exists and is still polkajam's,
-but no run asks it. `AssignmentView::Epoch` is unchanged and still open.
+but no run asks it.
+
+**The fourth is decided, 2026-12-17: `AssignmentView` is kept (§83).** Not
+because the audit's objection stood -- it did not; the two views are one
+rule, and the premise that polkajam computes the assignment two ways was
+wrong. They differ only through the genesis epoch, and only because the
+engine seeds its cached epoch info a position early. The enum stays while
+that is true of the engine, because the harness grades the node that
+exists: in epoch 0 the node acts on the cached value, and a row that aims
+with the epoch view is matching it. The decision is dated rather than
+permanent, and `oracle/tests/socket_it.rs` fails the day epoch 0 starts
+agreeing, which is the day the enum can go. With that, every blocker this
+audit raised is closed.
 
 ### The question
 

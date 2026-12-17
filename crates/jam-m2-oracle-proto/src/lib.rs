@@ -181,23 +181,36 @@ pub struct WireTicket {
     pub proxy: u16,
 }
 
-/// Which view of the core assignment a request wants.
+/// Which route to the core assignment a request wants.
 ///
-/// polkajam computes it two ways and they disagree for a slot in the chain
-/// head's own epoch: the storage reads an entropy entry chosen by its own
-/// slot, while a guarantor choosing who to share with reads its epoch's
-/// precomputed one. The harness needs both -- one to match what the node
-/// does, one to match the on-chain rule -- so the request says which.
+/// Not two rules. Both views end in the same shuffle over the same slot,
+/// and the entropy they shuffle with is chosen by matched rules -- a slot
+/// in the head's epoch takes entropy entry 2 either way, the next epoch's
+/// takes entry 1 either way. [`AssignmentView::Storage`] reads it from the
+/// state; [`AssignmentView::Epoch`] reads the engine's cached epoch info,
+/// which is what a node consults off the block-production path.
 ///
-/// **The most polkajam-shaped thing in this file** (`findings.md` §79).
-/// The graypaper has one rule, and [`AssignmentView::Storage`] is it.
-/// [`AssignmentView::Epoch`] exists because polkajam caches the assignment
-/// in an `EpochInfo` built from an epoch mark, and a polkajam guarantor
-/// choosing peers reads the cache rather than the state. An implementation
-/// that cached differently, or not at all, would need a different second
-/// view or none -- so a second oracle cannot answer this message by reading
-/// the spec, and a row that aims a submission with the epoch view is
-/// grading against polkajam's behaviour rather than against JAM's.
+/// §79 recorded this as the most polkajam-shaped thing in the file, on the
+/// reading that polkajam computed the assignment two different ways. It
+/// does not, and measuring it is what established that (`findings.md`
+/// §83). The two answers differ on exactly one range of slots: the genesis
+/// epoch, where the cached epoch info is seeded a position early and holds
+/// entry 1 where the state holds entry 2. Everywhere after epoch 0 they
+/// agree, including where the cache trails the head by a whole epoch.
+///
+/// **Kept deliberately, for as long as that is true of the engine.** The
+/// harness grades the node that exists rather than the one the spec
+/// describes, and in epoch 0 the node really does act on the cached value.
+/// A row that aims a submission with [`AssignmentView::Epoch`] is matching
+/// the node there, which is the point. The cost is one enum and a request
+/// field; the alternative is rows that disagree with the node for the
+/// first epoch of every run and are right about it.
+///
+/// This is therefore a dated decision rather than a permanent shape. When
+/// the genesis seeding is fixed upstream the two views agree everywhere,
+/// this enum has nothing left to distinguish, and the request can lose it.
+/// `oracle/tests/socket_it.rs` asserts that epoch 0 still disagrees, so
+/// that day announces itself rather than passing unnoticed.
 #[derive(Clone, Copy, Debug, Encode, Decode, PartialEq, Eq)]
 pub enum AssignmentView {
     /// `storage.core_assignments_for(slot)`, which the on-chain rule uses.
