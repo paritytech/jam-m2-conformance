@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/jamnp-s",
     "crates/jam-m2-oracle-proto",
+    "crates/m2-oracle-conformance",
     "crates/m2-reference",
     "crates/m2-emu",
     "crates/m2-scenario",

@@ -804,12 +804,27 @@ pub enum Message {
     StateRoot([u8; 32]) = 2,
     /// Key-value state, the response to `GetState`.
     State(Vec<(Vec<u8>, Vec<u8>)>) = 5,
-    /// The oracle's verdict that something it was given was invalid.
-    Error(String) = 255,
-    /// The oracle itself failed: a panic, or a harness error.
+    /// The engine's verdict on something the node under test produced: a
+    /// block it refused, a signature that did not verify, a report it would
+    /// not accept.
     ///
-    /// Separate from `Error` so a report can say "the oracle fell over"
-    /// rather than attributing it to the node under test.
+    /// **This is evidence about the node**, and that is the whole of the
+    /// distinction from [`Message::OracleFault`]. A caller turns an `Error`
+    /// into a row's verdict, so anything that is *not* the node's doing must
+    /// not arrive as one. "Invalid input" is too wide a reading: a session
+    /// identifier that was never opened and bytes that are not a spec are
+    /// both invalid, and both are the caller's bug, and a lane that read
+    /// either as an `Error` would publish a finding against a node that did
+    /// nothing. Those are faults (`findings.md` 84).
+    Error(String) = 255,
+    /// Everything else that went wrong: the oracle fell over, or the caller
+    /// asked for something incoherent.
+    ///
+    /// A panic, an engine error, an unopened session, a spec that will not
+    /// parse, a response sent where a request belongs. These have nothing
+    /// in common except the thing that matters -- **none of them is the
+    /// node's doing** -- and a caller is expected to stop rather than grade
+    /// anything on them.
     OracleFault(String) = 254,
 }
 
