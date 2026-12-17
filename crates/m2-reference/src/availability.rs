@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use m2_oracle_proto::Message;
+use jam_m2_oracle_proto::Message;
 
 use crate::chain::{ChainError, RefChain};
 use crate::oracle::Oracle;

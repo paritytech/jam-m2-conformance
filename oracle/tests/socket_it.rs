@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use m2_oracle_proto::{
+use jam_m2_oracle_proto::{
     frame, read_frame, AssignmentView, Message, PeerInfo, WireItem, PROTOCOL_VERSION,
 };
 
@@ -82,8 +82,8 @@ fn a_session_runs_over_the_socket() {
             protocol_version: PROTOCOL_VERSION,
             engine_revision: String::new(),
             name: "test".into(),
-            codec: m2_oracle_proto::codec_probe(),
-            shape: m2_oracle_proto::shape_probe(),
+            codec: jam_m2_oracle_proto::codec_probe(),
+            shape: jam_m2_oracle_proto::shape_probe(),
         }),
     );
     match reply {
@@ -94,7 +94,7 @@ fn a_session_runs_over_the_socket() {
             // binary's own codec, answering from its own tree, which is the
             // thing the client compares against (`findings.md` §7).
             assert_eq!(
-                info.codec.disagreement(&m2_oracle_proto::codec_probe()),
+                info.codec.disagreement(&jam_m2_oracle_proto::codec_probe()),
                 None
             );
         }

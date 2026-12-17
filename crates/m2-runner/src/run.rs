@@ -1821,7 +1821,7 @@ async fn announce_preimage(
     let requested = wait_for(SOLICIT_WAIT_SLOTS, || {
         shared
             .ref_chain
-            .preimage_requested(m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID, &blob)
+            .preimage_requested(jam_m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID, &blob)
             .ok()
             .filter(|requested| *requested)
     })
@@ -1889,7 +1889,7 @@ async fn announce_preimage(
     // the node follows up, and the control for both rows below it.
     m2_emu::preimage_io::announce_and_serve(
         connection.clone(),
-        m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID,
+        jam_m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID,
         blob,
         m2_emu::preimage_io::Solicited::OnChain,
         m2_emu::preimage_io::ServeAs::Announced,
@@ -1931,7 +1931,7 @@ async fn announce_preimage(
     };
     m2_emu::preimage_io::announce_and_serve(
         connection.clone(),
-        m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID,
+        jam_m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID,
         unsolicited,
         m2_emu::preimage_io::Solicited::Never,
         m2_emu::preimage_io::ServeAs::Announced,
@@ -3574,7 +3574,7 @@ mod tests {
 
         let chain = anchored_chain(46000)?;
         let bodies = vec![vec![1u8, 2, 3], vec![4u8, 5]];
-        let item = m2_oracle_proto::WireItem {
+        let item = jam_m2_oracle_proto::WireItem {
             xts: bodies.clone(),
             ..m2_reference::reports::trivial_work_item()
         };
@@ -3692,7 +3692,7 @@ mod tests {
     ) -> Result<(), m2_reference::chain::ChainError> {
         let chain = anchored_chain(45000)?;
         let blob = m2_reference::reports::n6_preimage();
-        let service = m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID;
+        let service = jam_m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID;
         assert!(
             !chain.preimage_requested(service, &blob)?,
             "nothing has solicited the blob at genesis"

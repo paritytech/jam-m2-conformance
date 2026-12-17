@@ -1,11 +1,11 @@
 //! Safrole ticket oracle: context extraction, emulated ring-VRF ticket
 //! generation, verification, proxy assignment, and CE 131/132 scheduling.
 
+use jam_m2_oracle_proto::Message;
 use jam_std_common::{
     bandersnatch::{self, ring_vrf},
     Entropy, TicketEnvelope,
 };
-use m2_oracle_proto::Message;
 
 use crate::chain::{ChainError, RefChain};
 
@@ -272,7 +272,7 @@ impl RefChain {
 /// ticket with its proxy and the lanes read that stamp, so the two have to
 /// be the same function -- and when they were not, the only symptom was a
 /// simulated node that appeared to forward nothing.
-pub use m2_oracle_proto::proxy_index;
+pub use jam_m2_oracle_proto::proxy_index;
 
 /// First slot at which the emulator delivers tickets to the NUT.
 ///

@@ -1,10 +1,18 @@
 //! Wire protocol between the conformance harness and its polkajam oracle.
 //!
-//! The harness compiles polkajam's node crate in-process to use as a
-//! reference oracle, behind the `hazmat` feature whose own documentation
-//! says its interfaces "may change at any time". This crate is the first
-//! step out of that: the message set an out-of-process oracle answers, so
-//! the workspace can depend on polkajam's published crates alone.
+//! The harness grades a JAM node against the graypaper and JAMNP-S by
+//! comparing it with a reference engine. That engine is polkajam, reached
+//! through the `hazmat` feature whose own documentation says its interfaces
+//! "may change at any time", and it runs in a separate process: this crate
+//! is the message set that process answers, so the harness itself depends
+//! on polkajam's published crates alone.
+//!
+//! It is meant to be published, so that the oracle need not live in this
+//! repository. An oracle written by somebody else, or polkajam carrying the
+//! binary in its own tree, takes this one crate from the registry -- which
+//! is the single arrangement where neither repository owns the copy. Its
+//! dependencies are `jam-codec` and `thiserror` and nothing else,
+//! deliberately, and a test fails if that stops being true.
 //!
 //! # Framing
 //!

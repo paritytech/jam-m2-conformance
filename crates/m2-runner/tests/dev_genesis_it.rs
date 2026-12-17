@@ -13,7 +13,7 @@
 //! compare the bytes. It needs an oracle, like every other `_it` test here,
 //! and it is the one test that must be run after a re-pin.
 
-use m2_oracle_proto::{Message, DEV_BASE_PORT};
+use jam_m2_oracle_proto::{Message, DEV_BASE_PORT};
 use m2_reference::oracle::Oracle;
 
 /// Where the fixture lives, relative to this crate.
@@ -35,7 +35,7 @@ fn the_checked_in_dev_genesis_matches_the_oracle() {
     // Encoded rather than compared field by field: the file is written as
     // the encoding of this message, so the encoding is what has to match,
     // and a difference anywhere in it is a difference that matters.
-    let fresh = m2_oracle_proto::codec::Encode::encode(&fresh);
+    let fresh = jam_m2_oracle_proto::codec::Encode::encode(&fresh);
 
     if held != fresh {
         panic!(

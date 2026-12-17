@@ -1,5 +1,5 @@
 [package]
-name = "m2-oracle-proto"
+name = "jam-m2-oracle-proto"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,22 @@ description = "Wire protocol between the M2 conformance harness and its out-of-p
 keywords = ["jam", "conformance", "protocol"]
 categories = ["network-programming", "encoding"]
 
+# `jam-` prefixed, unlike every other crate in this workspace, because this
+# is the only one whose name has to work in a namespace it does not own.
+# crates.io is global and permanent: `m2-oracle-proto` says nothing about
+# which M2, which oracle or whose protocol to somebody who arrives at it
+# from a search rather than from this repository, and a name taken there
+# cannot be given back. The prefix is also what the rest of the ecosystem
+# does -- `jam-codec`, `jam-types`, `jam-std-common` are all crates we
+# already depend on -- so it is the convention and not an invention.
+#
+# The cost is that the source says `jam_m2_oracle_proto::` where it used to
+# say `m2_oracle_proto::`. A `package = ` alias in each dependent manifest
+# would have bought the short form back, at the price of our code reading
+# differently from the code of anybody who takes this crate from the
+# registry -- which, for a crate that exists to be taken, is the wrong
+# trade.
+#
 # This crate is meant to leave the workspace. Two things want it from
 # outside: an oracle written by somebody else, and polkajam itself if the
 # `m2-oracle` binary ever lands in its tree -- in which case the only crate

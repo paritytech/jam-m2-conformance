@@ -6,10 +6,10 @@
 
 use std::collections::HashMap;
 
+use jam_m2_oracle_proto::SessionId;
 use jam_node::hazmat::{AuthoringHarness, AuthoringHarnessConfig, SecretKeysets};
 use jam_std_common::SecretKeyset;
 use jam_types::FixedVec;
-use m2_oracle_proto::SessionId;
 
 /// Keyset index for a validator this session does *not* hold.
 ///

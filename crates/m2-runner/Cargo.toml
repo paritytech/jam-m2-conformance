@@ -23,6 +23,6 @@ codec = { workspace = true }
 ed25519-consensus = { workspace = true }
 m2-scenario = { path = "../../crates/m2-scenario" }
 m2-emu = { path = "../../crates/m2-emu" }
-m2-oracle-proto = { path = "../../crates/m2-oracle-proto" }
+jam-m2-oracle-proto = { path = "../../crates/jam-m2-oracle-proto" }
 m2-reference = { path = "../../crates/m2-reference" }
 jamnp-s = { path = "../../crates/jamnp-s" }

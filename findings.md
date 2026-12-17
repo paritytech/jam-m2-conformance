@@ -7998,7 +7998,11 @@ whenever the pin moves, alongside the published-crate diff that
 ## 78. Publishing the protocol instead of copying it, and the guard on the guard that was reporting the wrong culprit
 
 **Status:** metadata, pins and guards landed 2026-12-16. Nothing is on
-crates.io yet -- that is one command and one naming decision, below.
+crates.io yet -- that is one command, below.
+
+**The naming decision is settled, 2026-12-16 (§81).** The crate is
+`jam-m2-oracle-proto`. Entries before that one name it `m2-oracle-proto`,
+which is what it was called when they were written.
 
 ### Why publishing and not vendoring
 
@@ -8407,3 +8411,69 @@ Three down is not "a second oracle is now possible" -- the oracle conformance
 suite does not exist yet, and without it "behaves like ours" has no answer
 but comparing behaviour in production. It is that the protocol no longer
 *requires* polkajam at the three places where it did so for no reason.
+
+## 81. The protocol crate took the name it will have forever
+
+**Status:** done 2026-12-16. A rename and nothing else: no behaviour, no
+wire change, no `PROTOCOL_VERSION` move. Still not published.
+
+§78 left `cargo publish` blocked on one question it declined to answer:
+whether `m2-oracle-proto` is a name worth having on crates.io. It is not.
+
+The registry is one flat global namespace and the names in it are
+permanent -- a published name cannot be taken back, only abandoned, and an
+abandoned one stays reserved. `m2-oracle-proto` names nothing a stranger
+could place: not which M2, not which oracle, not whose protocol. Somebody
+arriving from a search rather than from this repository would have to open
+it to find out what it is for, and the ecosystem this crate belongs to
+already answers that in a prefix. Every crates.io crate this harness takes
+from the JAM ecosystem is prefixed -- `jam-codec`, `jam-types`,
+`jam-std-common`, `jam-bootstrap-service-common` -- so the convention
+existed and we were simply not following it in the one place where we were
+the ones publishing.
+
+`jam-m2-oracle-proto` was free when the rename was made. Checking that was
+the only part of this with a wrong answer available.
+
+### The thing that was actually decided
+
+Not the name. Whether our source should read the way a stranger's does.
+
+A `package = "jam-m2-oracle-proto"` line in each of the three dependent
+manifests would have kept every `use m2_oracle_proto::` where it was: cargo
+supports exactly this, it is three lines, and the diff would have been
+about twenty files smaller. It was rejected.
+
+The crate exists to be taken by a tree that is not this one. Code in that
+tree will say `jam_m2_oracle_proto::`, because that is what they will have
+typed into their manifest. Had we aliased, our own code would have been the
+one place in the world reading differently from the published name -- and
+the examples somebody copies out of this repository would not have compiled
+in theirs. An alias is worth having when a long name is imposed on you.
+This one we chose, and a name you chose and then hide is a name you should
+not have chosen.
+
+### What it cost, measured
+
+65 `use` sites and qualified paths across the two trees, 27 mentions in the
+docs, five manifest entries, and the directory, which moved with `git mv` so
+the history follows. Both trees build, both test suites pass, and
+`cargo package` produces `jam-m2-oracle-proto-0.1.0.crate`.
+
+Two things a mechanical rename does not catch, both found by grepping for
+the old name afterwards rather than by any test. A crate has two spellings
+-- `jam-m2-oracle-proto` in manifests and prose, `jam_m2_oracle_proto` in
+`use` lines -- and a sed for one does not touch the other. Four hyphenated
+mentions were left behind *inside Rust files*, where only the underscore
+sed had run: a module doc and two of the handshake's refusal messages,
+which would have told a reader to go and look at a crate that no longer
+exists. The ASCII architecture diagram in `DESIGN.md` also lost its
+alignment, because the name is four characters longer than the box drawn
+around it.
+
+Mentions in `findings.md` were left alone on purpose. Entries up to §80
+were written when the crate was called `m2-oracle-proto`, and that is what
+they say; §78 carries a pointer here. The same discipline as §79's field
+names: a finding records what was true when it was found, and a search that
+turns up the old name should land on the entry that explains it rather than
+on nothing.

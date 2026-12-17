@@ -7,7 +7,7 @@
 //! tell them apart would blame the node under test for a harness crash.
 
 use codec::{Decode, Encode};
-use m2_oracle_proto::{AssignmentView, Message, PeerInfo, PROTOCOL_VERSION};
+use jam_m2_oracle_proto::{AssignmentView, Message, PeerInfo, PROTOCOL_VERSION};
 
 use crate::session::Sessions;
 
@@ -49,12 +49,12 @@ fn dispatch(sessions: &mut Sessions, request: Message) -> Message {
             protocol_version: PROTOCOL_VERSION,
             engine_revision: POLKAJAM_REVISION.to_string(),
             name: "m2-oracle".to_string(),
-            codec: m2_oracle_proto::codec_probe(),
+            codec: jam_m2_oracle_proto::codec_probe(),
             // Likewise run here rather than taken from the request: after
             // the move into polkajam this file and the harness's compile
             // against separate copies of the protocol, and an exemplar
             // echoed back would agree with itself by construction.
-            shape: m2_oracle_proto::shape_probe(),
+            shape: jam_m2_oracle_proto::shape_probe(),
         }),
 
         Message::Open {
@@ -251,7 +251,7 @@ fn dispatch(sessions: &mut Sessions, request: Message) -> Message {
                         .map(|value| (key.to_vec(), value))
                 })
                 .collect();
-            Message::StateIs(Some(m2_oracle_proto::WireState {
+            Message::StateIs(Some(jam_m2_oracle_proto::WireState {
                 root: root.0,
                 keyvals,
             }))
@@ -1002,7 +1002,7 @@ fn sign_for(
     entropy: [u8; 32],
     author: u16,
     attempts: &[u8],
-) -> Result<Vec<m2_oracle_proto::WireTicket>, String> {
+) -> Result<Vec<jam_m2_oracle_proto::WireTicket>, String> {
     use jam_node::hazmat::KeystoreSigner as _;
     use jam_std_common::{
         bandersnatch::{self, ring_vrf},
@@ -1027,12 +1027,12 @@ fn sign_for(
             .bandersnatch_ring_sign(&pk, &message, &[], &prover)
             .map_err(|e| format!("ring sign author {author}: {e}"))?;
         let id = signature.vrf_output().0;
-        tickets.push(m2_oracle_proto::WireTicket {
+        tickets.push(jam_m2_oracle_proto::WireTicket {
             id,
             author,
             attempt,
             proof: signature.0.to_vec(),
-            proxy: m2_oracle_proto::proxy_index(&id, keys.len()) as u16,
+            proxy: jam_m2_oracle_proto::proxy_index(&id, keys.len()) as u16,
         });
     }
     Ok(tickets)
@@ -1093,7 +1093,7 @@ fn advance_finality(session: &mut crate::session::Session) {
     }
 }
 
-fn build_item(item: &m2_oracle_proto::WireItem) -> Result<jam_node::hazmat::BuildItem, String> {
+fn build_item(item: &jam_m2_oracle_proto::WireItem) -> Result<jam_node::hazmat::BuildItem, String> {
     // `ImportSpec` has a hand-written codec -- the root is a two-case
     // enum, not a plain hash -- so the specs cross the wire encoded and
     // are decoded here rather than mirrored field by field.
@@ -1123,7 +1123,7 @@ fn build_item(item: &m2_oracle_proto::WireItem) -> Result<jam_node::hazmat::Buil
 
 fn with(
     sessions: &mut Sessions,
-    id: m2_oracle_proto::SessionId,
+    id: jam_m2_oracle_proto::SessionId,
     f: impl FnOnce(&mut crate::session::Session) -> Message,
 ) -> Message {
     match sessions.get_mut(id) {
@@ -1190,7 +1190,7 @@ mod tests {
     #[test]
     fn the_protocols_bootstrap_service_id_is_the_nodes() {
         assert_eq!(
-            m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID,
+            jam_m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID,
             jam_node::DEV_BOOTSTRAP_SERVICE_ID
         );
     }
@@ -1234,8 +1234,8 @@ mod tests {
                 protocol_version: PROTOCOL_VERSION,
                 engine_revision: String::new(),
                 name: "client".into(),
-                codec: m2_oracle_proto::codec_probe(),
-                shape: m2_oracle_proto::shape_probe(),
+                codec: jam_m2_oracle_proto::codec_probe(),
+                shape: jam_m2_oracle_proto::shape_probe(),
             }),
         );
         match reply {
@@ -1253,7 +1253,7 @@ mod tests {
                 // asserts is that the oracle answers with a real probe
                 // rather than an empty one (`findings.md` §7).
                 assert_eq!(
-                    info.codec.disagreement(&m2_oracle_proto::codec_probe()),
+                    info.codec.disagreement(&jam_m2_oracle_proto::codec_probe()),
                     None
                 );
                 assert!(!info.codec.decodes.is_empty() && !info.codec.encodings.is_empty());
@@ -1262,7 +1262,7 @@ mod tests {
                 // files this is the only thing standing between a silent
                 // field reorder and a wrong verdict.
                 assert_eq!(
-                    info.shape.disagreement(&m2_oracle_proto::shape_probe()),
+                    info.shape.disagreement(&jam_m2_oracle_proto::shape_probe()),
                     None
                 );
                 assert!(!info.shape.exemplars.is_empty());

@@ -27,7 +27,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 
-use m2_oracle_proto::{frame, read_frame, CodecProbe, Message, PeerInfo, PROTOCOL_VERSION};
+use jam_m2_oracle_proto::{frame, read_frame, CodecProbe, Message, PeerInfo, PROTOCOL_VERSION};
 use m2_reference::oracle::Oracle;
 
 /// Serve exactly one handshake on `socket`, answering with `info`.
@@ -81,11 +81,11 @@ fn socket_path(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("m2-handshake-{}-{name}.sock", std::process::id()))
 }
 
-/// 0.1.1's answer to [`m2_oracle_proto::PROBE_CANARIES`], measured against
+/// 0.1.1's answer to [`jam_m2_oracle_proto::PROBE_CANARIES`], measured against
 /// the published crate: it takes all three non-canonical inputs.
 fn lax_codec_probe() -> CodecProbe {
     CodecProbe {
-        encodings: m2_oracle_proto::codec_probe().encodings,
+        encodings: jam_m2_oracle_proto::codec_probe().encodings,
         decodes: vec![true, true, true, true, false],
     }
 }
@@ -101,7 +101,7 @@ fn an_oracle_whose_codec_is_laxer_is_refused_with_the_input_it_took() {
             engine_revision: "d92cadd30".into(),
             name: "stand-in".into(),
             codec: lax_codec_probe(),
-            shape: m2_oracle_proto::shape_probe(),
+            shape: jam_m2_oracle_proto::shape_probe(),
         },
     );
 
@@ -135,8 +135,8 @@ fn an_oracle_whose_codec_agrees_is_accepted() {
             protocol_version: PROTOCOL_VERSION,
             engine_revision: "d92cadd30".into(),
             name: "stand-in".into(),
-            codec: m2_oracle_proto::codec_probe(),
-            shape: m2_oracle_proto::shape_probe(),
+            codec: jam_m2_oracle_proto::codec_probe(),
+            shape: jam_m2_oracle_proto::shape_probe(),
         },
     );
 
@@ -194,8 +194,8 @@ fn an_oracle_speaking_another_protocol_is_refused() {
             protocol_version: PROTOCOL_VERSION + 1,
             engine_revision: "d92cadd30".into(),
             name: "stand-in".into(),
-            codec: m2_oracle_proto::codec_probe(),
-            shape: m2_oracle_proto::shape_probe(),
+            codec: jam_m2_oracle_proto::codec_probe(),
+            shape: jam_m2_oracle_proto::shape_probe(),
         },
     );
 
@@ -216,8 +216,8 @@ fn an_oracle_speaking_another_protocol_is_refused() {
 /// bumping [`PROTOCOL_VERSION`]. The exact drift does not matter -- what
 /// matters is that it is a shape change the version does not declare, which
 /// is the case the version check cannot see.
-fn drifted_shape_probe() -> m2_oracle_proto::ShapeProbe {
-    let mut probe = m2_oracle_proto::shape_probe();
+fn drifted_shape_probe() -> jam_m2_oracle_proto::ShapeProbe {
+    let mut probe = jam_m2_oracle_proto::shape_probe();
     for (name, bytes) in probe.exemplars.iter_mut() {
         if name == "WireItem" {
             bytes.push(0x00);
@@ -236,7 +236,7 @@ fn an_oracle_whose_wire_shapes_drifted_is_refused_with_the_type_that_moved() {
             protocol_version: PROTOCOL_VERSION,
             engine_revision: "d92cadd30".into(),
             name: "stand-in".into(),
-            codec: m2_oracle_proto::codec_probe(),
+            codec: jam_m2_oracle_proto::codec_probe(),
             shape: drifted_shape_probe(),
         },
     );
@@ -272,8 +272,8 @@ fn an_oracle_whose_wire_shapes_agree_is_accepted() {
             protocol_version: PROTOCOL_VERSION,
             engine_revision: "d92cadd30".into(),
             name: "stand-in".into(),
-            codec: m2_oracle_proto::codec_probe(),
-            shape: m2_oracle_proto::shape_probe(),
+            codec: jam_m2_oracle_proto::codec_probe(),
+            shape: jam_m2_oracle_proto::shape_probe(),
         },
     );
 
@@ -285,7 +285,7 @@ fn an_oracle_whose_wire_shapes_agree_is_accepted() {
     let _ = std::fs::remove_file(&socket);
 }
 
-/// A second copy of the protocol whose [`m2_oracle_proto::PROBE_VALUES`]
+/// A second copy of the protocol whose [`jam_m2_oracle_proto::PROBE_VALUES`]
 /// drifted -- the case `findings.md` §63 flagged as the one that reports
 /// itself under the wrong name.
 ///
@@ -294,16 +294,16 @@ fn an_oracle_whose_wire_shapes_agree_is_accepted() {
 /// probe is nothing but the answers to these constants, and that is the
 /// whole difficulty -- the symptom is indistinguishable from a codec that
 /// encodes `16_383` wrongly, and the two have completely different fixes.
-fn drifted_probe_values() -> (CodecProbe, m2_oracle_proto::ShapeProbe) {
-    use m2_oracle_proto::codec::{Compact, Encode};
+fn drifted_probe_values() -> (CodecProbe, jam_m2_oracle_proto::ShapeProbe) {
+    use jam_m2_oracle_proto::codec::{Compact, Encode};
 
     const INDEX: usize = 4;
     const DRIFTED: u64 = 16_382;
 
-    let mut codec = m2_oracle_proto::codec_probe();
+    let mut codec = jam_m2_oracle_proto::codec_probe();
     codec.encodings[INDEX] = Compact(DRIFTED).encode();
 
-    let mut shape = m2_oracle_proto::shape_probe();
+    let mut shape = jam_m2_oracle_proto::shape_probe();
     for (name, bytes) in shape.exemplars.iter_mut() {
         if name == "PROBE_VALUES" {
             bytes[INDEX * 8..(INDEX + 1) * 8].copy_from_slice(&DRIFTED.to_le_bytes());

@@ -6,13 +6,13 @@
 //! does the work; what this module adds is a surface that does not leak it,
 //! so a lane cannot reach past the oracle into the engine.
 
+use jam_m2_oracle_proto::{AssignmentView, Message};
 use jam_types::{CoreIndex, Decode};
-use m2_oracle_proto::{AssignmentView, Message};
 
 /// Re-exported: the work item every helper here builds and every caller
 /// passes back in. `m2-emu` composes its own items and does not otherwise
 /// depend on the oracle's wire crate.
-pub use m2_oracle_proto::WireItem;
+pub use jam_m2_oracle_proto::WireItem;
 
 use crate::chain::{ChainError, RefChain};
 
@@ -130,7 +130,7 @@ pub fn trivial_work_item() -> WireItem {
 /// reads as the submission being rejected, not as a duplicate.
 pub fn work_item_with_payload(payload: Vec<u8>) -> WireItem {
     WireItem {
-        service: m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID,
+        service: jam_m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID,
         payload,
         ref_gas: jam_types::max_refine_gas(),
         acc_gas: jam_types::max_accumulate_gas(),
@@ -342,7 +342,7 @@ fn instruction_item(
         salt: jam_bootstrap_service_common::PayloadSalt(salt),
     });
     WireItem {
-        service: m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID,
+        service: jam_m2_oracle_proto::DEV_BOOTSTRAP_SERVICE_ID,
         payload,
         ref_gas: jam_types::max_refine_gas(),
         acc_gas: jam_types::max_accumulate_gas(),

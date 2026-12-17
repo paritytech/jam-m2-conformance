@@ -20,7 +20,7 @@ use std::process::Child;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use m2_oracle_proto::{frame, read_frame, Message, PeerInfo, SessionId, PROTOCOL_VERSION};
+use jam_m2_oracle_proto::{frame, read_frame, Message, PeerInfo, SessionId, PROTOCOL_VERSION};
 
 use crate::chain::ChainError;
 
@@ -160,8 +160,8 @@ impl Oracle {
             request_nanos: AtomicU64::new(0),
         });
 
-        let ours = m2_oracle_proto::codec_probe();
-        let our_shape = m2_oracle_proto::shape_probe();
+        let ours = jam_m2_oracle_proto::codec_probe();
+        let our_shape = jam_m2_oracle_proto::shape_probe();
         let reply = oracle
             .request(Message::PeerInfo(PeerInfo {
                 protocol_version: PROTOCOL_VERSION,
@@ -207,7 +207,7 @@ impl Oracle {
             return Err(ChainError::Oracle(format!(
                 "the oracle's protocol and this build's do not agree on what to probe -- \
                  {how}. The constants the handshake's checks are measured against have \
-                 moved in one copy of `m2-oracle-proto` and not the other, so nothing \
+                 moved in one copy of `jam-m2-oracle-proto` and not the other, so nothing \
                  below this line would mean anything. This is a difference between the \
                  two copies of the protocol, not a difference between their codecs: \
                  bring them back into step and bump `PROTOCOL_VERSION`."
@@ -243,7 +243,7 @@ impl Oracle {
         if let Some(how) = our_shape.disagreement(&info.shape) {
             return Err(ChainError::Oracle(format!(
                 "the oracle's protocol and this build's do not agree -- {how}. The two \
-                 builds of `m2-oracle-proto` have diverged without `PROTOCOL_VERSION` \
+                 builds of `jam-m2-oracle-proto` have diverged without `PROTOCOL_VERSION` \
                  moving: bring them back into step and bump it, so the next mismatch \
                  reports itself as a version rather than as a shape."
             )));
@@ -318,7 +318,7 @@ impl Oracle {
                         other => Ok(other),
                     };
                 }
-                Err(m2_oracle_proto::FrameError::Short) => {}
+                Err(jam_m2_oracle_proto::FrameError::Short) => {}
                 Err(e) => {
                     return Err(ChainError::Oracle(format!(
                         "the oracle's reply did not decode: {e}"

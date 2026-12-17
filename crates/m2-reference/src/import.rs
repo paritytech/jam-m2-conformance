@@ -2,8 +2,8 @@
 //! chain with fresh execution and reports the outcome (post-state root or
 //! the rejected-import error message).
 
+use jam_m2_oracle_proto::Message;
 use jam_std_common::Block;
-use m2_oracle_proto::Message;
 
 use crate::chain::{ChainError, RefChain};
 
