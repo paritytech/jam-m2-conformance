@@ -8155,7 +8155,19 @@ the file claims about itself.
 in this entry are the names at the time of the audit: `Open.spec_path` now
 carries the spec's bytes and `PeerInfo.polkajam_revision` is
 `PeerInfo.engine_revision`. `DevSpec` still exists and is still polkajam's,
-but no run asks it. `AssignmentView::Epoch` is unchanged and still open.
+but no run asks it.
+
+**The fourth is decided, 2026-12-17: `AssignmentView` is kept (§83).** Not
+because the audit's objection stood -- it did not; the two views are one
+rule, and the premise that polkajam computes the assignment two ways was
+wrong. They differ only through the genesis epoch, and only because the
+engine seeds its cached epoch info a position early. The enum stays while
+that is true of the engine, because the harness grades the node that
+exists: in epoch 0 the node acts on the cached value, and a row that aims
+with the epoch view is matching it. The decision is dated rather than
+permanent, and `oracle/tests/socket_it.rs` fails the day epoch 0 starts
+agreeing, which is the day the enum can go. With that, every blocker this
+audit raised is closed.
 
 ### The question
 
@@ -8737,3 +8749,72 @@ two variants. The last audit blocker would close by deletion rather than by
 being lived with. `socket_it.rs` asserts in both directions -- no
 disagreement after epoch 0, and at least one inside it -- so the day epoch
 0 starts agreeing, a test says so and names the consequence.
+
+## 84. The conformance suite's first run disagreed with the oracle, and the suite was wrong
+
+**Status:** suite written 2026-12-17, 20 checks, the oracle passes all of
+them. The protocol's own wording is what changed.
+
+`crates/m2-oracle-conformance` says what an oracle speaking this protocol
+has to do, as checks that run against any binary. It exists now rather than
+later for one reason: there is still only one oracle. A suite written after
+a second arrives is a suite written by looking at what two implementations
+happen to do, and the places they happen to agree are exactly the places
+nobody will think to write down.
+
+The design constraint is the dependency list, which is `jam-m2-oracle-proto`
+and nothing else. The suite *cannot* link the engine, so it cannot ask
+polkajam what the right answer is, so every check it makes is one another
+implementation could also pass. A test asserts the manifest stays that way,
+because the mistake it prevents is reasonable, invisible in review, and
+fatal: reach for the engine once to settle a hard case and the suite
+quietly becomes a test of polkajam.
+
+### What it checks, and what it refuses to
+
+Framing, the handshake's three questions, session lifetime, the line
+between a caller's bug and the oracle falling over, that a reply is a
+function of its request (§80's lesson, generalised into a check), and that
+answers describing one thing agree with each other -- an assignment naming
+validators the session has, no validator holding two cores at one slot,
+engaged cores the assignment knows, a fresh session's head at the genesis
+its open reported.
+
+It deliberately does not check whether any answer is *right*. Knowing a
+core assignment is correct means computing it another way, which means an
+engine. The suite asks whether answers are well-formed, self-consistent and
+stable, and leaves the arithmetic to the harness, which has a node to
+compare against.
+
+### The first run
+
+Seventeen of twenty passed. The three failures were one disagreement in
+three places: the suite required `Error` for a session that was never
+opened, a spec that would not parse, and a request on a closed session; the
+oracle answered `OracleFault` to all three.
+
+The suite was wrong, and the oracle had already written down why. Its test
+`a_missing_session_is_a_fault_not_an_error` says a request the oracle has
+no session for is "its own fault to report, not the node's", and the
+harness end agrees in code: `OracleFault` becomes a hard `ChainError` while
+an `Error` is returned as an ordinary reply, "the engine refusing
+something, which is an answer". A lane turns that answer into a row's
+verdict. So an `Error` for a bad session identifier would publish a finding
+against a node that did nothing.
+
+The defect was in the protocol's wording, which is where an implementer
+would look and where neither of those two explanations lives. `Error` was
+documented as "the oracle's verdict that something it was given was
+invalid" -- and a session id that was never opened *is* something it was
+given and *is* invalid, so the suite's reading was the natural one. The
+operational rule is narrower and is now written in the enum: `Error` is the
+engine's verdict on something **the node under test produced**, and is
+evidence about the node; `OracleFault` is everything else that went wrong,
+including the caller's own bugs, and is evidence about nothing.
+
+That is the whole return on writing the suite early. The first independent
+reading of the protocol found a sentence that reads correctly, matches both
+implementations' behaviour nowhere it matters, and would have sent a second
+implementer straight into publishing false findings. No wire change, no
+version bump: what moved is what the file claims about itself, which is the
+same shape as §79.
