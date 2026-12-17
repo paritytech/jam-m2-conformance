@@ -8716,10 +8716,20 @@ would have thought to look at. That is the argument for tracing callers
 rather than reasoning about which caller "obviously" matters: §79 spent its
 worry on the guarantor and was looking at the wrong half of the system.
 
-What is established stops at the wrong value reaching a caller that
-computes a guarantor set from it. Whether recovery actually runs for an
-epoch-0 package depends on retention and timing, which was not checked, and
-the upstream draft says so.
+Retention was the last thing that could have made this moot, and it does
+not. Availability info is kept for
+`availability_data_expiration() + availability_timeout()`, and the first
+term is `28 * 24 * 60 * 60 / slot_period_sec()` -- 403,200 slots, a
+wall-clock constant rather than a tiny override. Measured: 403,205 slots,
+which is 33,600 epochs under tiny and 672 under full. `chain.epoch(0)`
+starts answering from the stored record after two epochs. The window in
+which an epoch-0 package can be asked about and answered wrongly is the
+whole retention period bar its first two epochs.
+
+What is still not established is that a recovery is actually triggered for
+such a package in a running network. The value is wrong, the caller reads
+it, and nothing expires it in time; whether anything asks is the one link
+left, and the upstream draft says so.
 
 For the protocol decision §79 left open: if this is a defect and it is
 fixed, the two views agree everywhere and `AssignmentView` stops needing
