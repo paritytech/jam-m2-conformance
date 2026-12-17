@@ -9,11 +9,10 @@
 # node by if the two are the same engine. The oracle states the revision it
 # was built from in its handshake, and the runner checks it.
 #
-# The revision is read from oracle/Cargo.toml rather than repeated here --
-# a second copy is a second thing to forget to update. The oracle's manifest
-# is the source rather than the workspace root's because it is the one that
-# survives: the workspace is on its way to having no polkajam dependency at
-# all, and the oracle will still have one.
+# The revision is read from polkajam.pin rather than repeated here -- a
+# second copy is a second thing to forget to update. See the block above
+# PINNED below for why the pin ended up in a file of its own rather than in
+# any manifest.
 #
 # Everything lives in third_party/ which is gitignored: nothing from polkajam
 # is committed to this repository.
@@ -280,6 +279,30 @@ if ! cmp -s "$FIXTURE" "$FRESH"; then
     echo "$FIXTURE no longer matches the dev genesis at ${PINNED}." >&2
     echo "regenerate it and commit the result:" >&2
     echo "  $BIN/m2-oracle --dev-genesis $FIXTURE" >&2
+    exit 1
+fi
+
+# README.md states the pin in prose, in the one paragraph that claims
+# `polkajam.pin` is the only thing that states it. That sentence was wrong
+# for exactly as long as nobody reread it (findings.md 82). Prose is not an
+# input to any build, so nothing else will ever notice it drifting; this is
+# the cheapest place to notice, because a re-pin is the only event that can
+# make it wrong.
+#
+# If the paragraph is reworded so the revision no longer appears in it, this
+# fails and the answer is to fix the pattern -- which is the right outcome,
+# because a claim about where the pin lives should not be able to quietly
+# stop being checked.
+SHORT=${PINNED:0:9}
+if ! grep -q "The pin is on upstream main" README.md; then
+    echo "README.md no longer has the paragraph that states the pin." >&2
+    echo "it was the one beginning 'The pin is on upstream main'; either" >&2
+    echo "restore it or drop this check (findings.md 82)." >&2
+    exit 1
+fi
+if ! grep -A3 "The pin is on upstream main" README.md | grep -q "$SHORT"; then
+    echo "README.md states a different revision than the pinned ${SHORT}." >&2
+    grep -A3 "The pin is on upstream main" README.md | grep -oE '`[0-9a-f]{9}`' >&2
     exit 1
 fi
 
