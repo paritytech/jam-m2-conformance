@@ -1,4 +1,4 @@
-//! Wire protocol between the conformance harness and its polkajam oracle.
+//! Wire protocol between the conformance harness and its reference oracle.
 //!
 //! The harness grades a JAM node against the graypaper and JAMNP-S by
 //! comparing it with a reference engine. That engine is polkajam, reached
