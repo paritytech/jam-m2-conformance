@@ -8621,46 +8621,44 @@ is that it is epoch 0 *from genesis*: a node that joins by syncing seeds
 its cache from the synced head, which is past the boundary, so this is a
 new-network and dev-network defect rather than a standing one.
 
-### How close the seeding got
+### Where the seeding goes wrong
 
-Close enough to name a suspect and to say exactly where the trail ends.
+Closed, and the authoring harness is not implicated: the same result comes
+out of `JamChain::new` called exactly as `node/mod.rs:299` calls it, with
+`test_spec` rather than the dev spec. Calling the two seeding functions
+directly in that probe settles which half is at fault --
 
-The sharpest fact is not that `current_epoch` holds the wrong entropy. It
-is that at construction **`current_epoch` and `next_epoch` are the same
-value** -- both `ee15`, both six validators -- when the two functions that
-seed them read different entries of a buffer whose entries differ
-(`entropy[2]` is `bb30`, `entropy[1]` is `ee15`). Two caches that are
-supposed to be built from two different entries cannot come out equal by
-reading them correctly. Something assigned one from the other.
+    eta1=ee15  eta2=bb30  eta3=e88b
+    cached   current=ee15  next=ee15
+    seeding  current=bb30  next=ee15   <- load_*_epoch_info, called directly
 
-Exactly one place in `chain/mod.rs` assigns the current epoch from the next
-one: the promotion at `:1081`, inside `finalize_block`,
+-- so the seeding is right and something overwrites it afterwards. The
+cached current is exactly what `load_next_epoch_info` returned, which is
+the promotion's signature.
 
-    current_epoch_info = std::mem::replace(&mut next_epoch_info, new_next_epoch);
+The promotion does fire at genesis, and the precondition that appeared to
+forbid it is repaired two lines before it. `insert_block` sees an epoch
+mark with the validator fields unset -- which its own comment says happens
+"only for the genesis block or the warp sync import" -- and fills them in
+from the Safrole waiting validators (`chain/mod.rs:1387-1405`). With all
+three present, `state_db.rs:893` gives the commit a `next_epoch_info`
+carrying the mark's entropy, which `chainspec.rs:401` set to entry 1. Then
+`load_epoch_info` seeds correctly at `:590` and `finalize_block` promotes
+at `:591`, one line later: current takes the old next, next takes the
+mark. Both land on entry 1.
 
-which is right for a real epoch transition -- the epoch you had cached as
-next becomes current -- and which startup performs on the genesis block,
-calling `load_epoch_info` at `:590` and `finalize_block` at `:591` one line
-apart. Promotion there would explain every number: current takes the old
-next (`ee15`, entry 1), and next takes the genesis epoch mark's entropy,
-which `state_db.rs:894` documents as matching entry 1 of the posterior
-state and which this measurement confirms is also `ee15`. Both caches end
-up holding entry 1, which is what they do hold.
+Genesis is not a transition. It starts epoch 0 rather than moving into it,
+so there is no previous epoch to promote out of, and the step runs once too
+often.
 
-What stops this being a diagnosis rather than a suspicion is the
-precondition. The promotion only fires when the finalized block carries
-`next_epoch_info`, and `state_db.rs:893` builds that only when the epoch
-mark *and* `next_epoch_validators` *and* `next_epoch_validator_addrs` are
-all present -- while the genesis insert at `chain/mod.rs:580` passes the
-last two as `None`. So by reading, the promotion cannot fire at genesis;
-by measurement, something did what only the promotion does. Either genesis
-reaches `insert_block` by a path this reading did not find, or a fourth
-writer of `current_epoch` exists.
-
-That gap is a maintainer's five minutes and was not going to be this
-reading's. The report is worth filing on the observable plus the suspect,
-with the precondition named as the thing that does not fit -- a report that
-says where it stops being sure is worth more than one that guesses past it.
+Worth recording how the earlier reading went wrong, because it was not
+carelessness but a stopping rule. It traced the genesis insert to
+`chain/mod.rs:580`, saw `next_epoch_validators: None` passed literally, and
+concluded the promotion could not fire. It never asked what `insert_block`
+*does* with `None` -- and the answer was fifteen lines into the function
+it had already decided was not interesting. Reading stops at the first
+thing that looks like an answer; measurement does not, which is why the
+probe that called both seeding functions side by side is what cracked it.
 
 For the protocol decision §79 left open: if this is a defect and it is
 fixed, the two views agree everywhere and `AssignmentView` stops needing
