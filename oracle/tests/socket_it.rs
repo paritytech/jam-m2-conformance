@@ -1183,3 +1183,159 @@ fn segments_code_into_one_row_per_validator() {
         other => panic!("expected ShardChecked, got {other:?}"),
     }
 }
+
+/// Measure where the two assignment views disagree, and why.
+///
+/// `findings.md` 79 called `AssignmentView::Epoch` the most polkajam-shaped
+/// thing in the protocol, on the reading that polkajam computes the
+/// assignment two different ways. It does not. Both views end in the same
+/// `CoreAssignments::new(entropy, slot, val_count)` with the same slot, so
+/// the rotation is identical, and the entropy indices are matched one for
+/// one: a slot in the head's epoch takes entry 2 either way, the next
+/// epoch's takes entry 1 either way. What differs is the head each is keyed
+/// to -- `Storage` reads `storage(None)`, the *best* block, while the cache
+/// behind `Epoch` is only ever written in the finalization path and so names
+/// the last *finalized* block's epoch.
+///
+/// That predicted disagreement wherever finality lags across a boundary.
+/// The measurement says otherwise, which is why it is a test and not an
+/// argument: over three epochs the two part company on eleven slots and all
+/// eleven are in epoch 0, where the cached epoch holds entropy entry 1 while
+/// the storage rule selects entry 2. Past the genesis epoch they agree on
+/// every slot sampled -- including slots where the cache is an epoch behind
+/// the head, and the boundary slots where the cached entropy matches neither
+/// live buffer entry and the shuffle comes out the same anyway.
+///
+/// So the standing caveat is narrower than 79 claimed, and also not yet
+/// evidence of an upstream defect: epoch 0 is exactly the region a bare
+/// `AuthoringHarness` distorts, because it has no finality worker and
+/// `advance_finality` is this repository's substitute for one (1). Telling
+/// a genesis-seeding bug from a harness artifact needs the same measurement
+/// against a node that runs its own finality, which is a polkajam-side
+/// experiment.
+///
+/// Run with `--nocapture` to see the per-slot table.
+#[test]
+fn the_two_assignment_views_part_company_only_in_the_genesis_epoch() {
+    let _ = jam_types::ProtocolParameters::tiny().apply();
+    let oracle = start("views");
+    let mut stream = UnixStream::connect(&oracle.path).expect("connect");
+
+    let (session, genesis_slot) = match ask(
+        &mut stream,
+        Message::Open {
+            now_slot: wall_clock_slot(),
+            spec: Vec::new(),
+            holds: (0..6).collect(),
+        },
+    ) {
+        Message::Opened {
+            session,
+            genesis_slot,
+            ..
+        } => (session, genesis_slot),
+        other => panic!("expected Opened, got {other:?}"),
+    };
+
+    let epoch = jam_types::epoch_period();
+    let cores = jam_types::core_count() as usize;
+
+    let mut rows = 0usize;
+    let mut agreed = 0usize;
+    let mut disagreed_in_genesis_epoch = 0usize;
+    let mut disagreed_later = 0usize;
+    let mut epoch_view_empty = 0usize;
+
+    println!("\n  slot  head_ep  cached  cache_is  storage==epoch");
+    for slot in genesis_slot + 1..genesis_slot + 1 + epoch * 3 {
+        // Advance the chain one slot at a time so finality trails the head
+        // the way it does in a run.
+        author_over(&mut stream, session, slot..slot + 1);
+
+        let view_of = |stream: &mut UnixStream, view| match ask(
+            stream,
+            Message::CoreAssignment {
+                session,
+                slot,
+                view,
+            },
+        ) {
+            Message::Assignment(table) => table,
+            other => panic!("assignment at {slot}: {other:?}"),
+        };
+        let storage = view_of(&mut stream, AssignmentView::Storage);
+        let epoch_view = view_of(&mut stream, AssignmentView::Epoch);
+        assert_eq!(storage.len(), cores);
+        assert_eq!(epoch_view.len(), cores);
+
+        let (cached_index, head_epoch, cached_entropy, entropy_1, entropy_2) =
+            match ask(&mut stream, Message::EpochProbe(session)) {
+                Message::EpochProbed {
+                    cached_index,
+                    head_epoch,
+                    cached_entropy,
+                    entropy_1,
+                    entropy_2,
+                } => (
+                    cached_index,
+                    head_epoch,
+                    cached_entropy,
+                    entropy_1,
+                    entropy_2,
+                ),
+                other => panic!("probe at {slot}: {other:?}"),
+            };
+
+        let same = storage == epoch_view;
+        let empty = epoch_view.iter().all(|c| c.is_none());
+        let cache_is = if cached_entropy == entropy_2 {
+            "entry2"
+        } else if cached_entropy == entropy_1 {
+            "entry1"
+        } else {
+            "neither"
+        };
+        println!(
+            "  {slot}  {head_epoch}  {cached_index}  {cache_is}  {}{}",
+            if same { "yes" } else { "NO" },
+            if empty { "  (epoch view empty)" } else { "" },
+        );
+
+        rows += 1;
+        if empty {
+            epoch_view_empty += 1;
+        }
+        if same {
+            agreed += 1;
+        } else if head_epoch == genesis_slot / epoch {
+            disagreed_in_genesis_epoch += 1;
+        } else {
+            disagreed_later += 1;
+        }
+    }
+
+    println!(
+        "\n  {rows} slots: {agreed} agree, {disagreed_in_genesis_epoch} differ inside the \
+         genesis epoch, {disagreed_later} differ after it, {epoch_view_empty} with no epoch \
+         answer\n"
+    );
+
+    // What the measurement found, and what this now guards: the two views
+    // part company only inside the genesis epoch. Past it they agree on
+    // every slot sampled, including the slots where the cache is an epoch
+    // behind the head, and the boundary slots where the cached entropy
+    // matches neither live buffer entry. The disagreement is not a standing
+    // property of the two views; it is a property of epoch 0.
+    assert_eq!(
+        disagreed_later, 0,
+        "the views disagreed outside the genesis epoch, which is new: the \
+         disagreement was confined to epoch 0 when this was measured"
+    );
+    assert!(
+        disagreed_in_genesis_epoch > 0,
+        "no disagreement at all in the genesis epoch -- if that was fixed \
+         upstream, this test has served its purpose and `AssignmentView` may \
+         not need two variants"
+    );
+    assert!(rows > 0, "the measurement ran");
+}

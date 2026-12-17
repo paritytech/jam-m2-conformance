@@ -8557,3 +8557,81 @@ changes without anything noticing. What it has instead is proximity: it now
 sits fifteen lines above the code that reads `polkajam.pin`, saying what
 that code says. Two statements that disagree are harder to leave alone when
 a reader meets them together.
+
+## 83. The two assignment views are one rule, and the genesis epoch is where the cache is wrong
+
+**Status:** measured 2026-12-17 at polkajam `59f84d643`. Not reported
+upstream; see the open end.
+
+§79 called `AssignmentView::Epoch` the most polkajam-shaped thing in the
+protocol, on the reading that polkajam computes the core assignment two
+different ways and the harness has to model both. That reading is wrong,
+and three successive guesses about what replaces it were also wrong, which
+is the part worth recording.
+
+**It is one rule.** Both views end in the same
+`CoreAssignments::new(entropy, slot, val_count)` with the same slot, so the
+rotation is identical, and the entropy indices are matched one for one: a
+slot in the head's epoch takes entry 2 on both paths, the next epoch's
+takes entry 1 on both, the previous epoch's takes entry 3 on both
+(`chain/mod.rs:630`, `:636`, `:644` against `storage/misc_stuff.rs:175`).
+Nothing here is a second rule for the harness to model.
+
+**The first guess: different heads.** `Storage` is read through
+`storage(None)`, which resolves to the best block
+(`authoring/harness.rs:497`), while the cache behind `Epoch` is only ever
+written in the finalization path and so names the last finalized block's
+epoch. That predicts disagreement wherever finality lags across an epoch
+boundary. Measured over three epochs, it is false: the views agree on every
+slot where the cache is an epoch behind, including the boundary slots where
+the cached entropy matches neither live buffer entry and the shuffle comes
+out the same regardless.
+
+**What the measurement found instead.** The disagreement is confined to
+epoch 0 -- eleven of thirty-six slots, all of them before the first epoch
+boundary. There the cached current-epoch entropy equals the live buffer's
+entry 1 while the storage rule reads entry 2. At the boundary the buffer
+rotates entry 1 into entry 2, and the cache becomes correct by accident
+rather than by being refreshed.
+
+**The second guess: the oracle's stand-in.** Epoch 0 is exactly where this
+repository fakes something the node supplies -- an `AuthoringHarness` has
+no finality worker, so `advance_finality` substitutes for
+`finality::dummy_run` (§1). A seeding fault visible only in epoch 0 is
+therefore prima facie suspect as our artefact. `oracle/tests/epoch_seeding_it.rs`
+drives the engine's chain directly under three policies -- none at all,
+polkajam's own `dummy_run` rule, and the oracle's -- and all three diverge
+through epoch 0: twelve, eleven and eleven slots. Who drives finality is
+not the cause.
+
+**The third guess: a rotation at the first block.** If the genesis state
+held entry 2 equal to the cached value and the first block rotated the
+buffer underneath it, the cache would be correctly seeded and promptly
+stale. Printing the buffer before any block is authored refutes that too:
+at genesis, entry 1 and the cached value are both `ee15` while entry 2 is
+`bb30`. The cache is seeded one position off, not rotated out from under.
+
+### What this costs, and the open end
+
+For the whole of epoch 0 on a chain started from genesis, a guarantor
+choosing peers through the cached epoch info uses a different shuffle from
+the one the chain validates guarantees against. Under tiny that is twelve
+slots; under full parameters an epoch is an hour. The bound worth stating
+is that it is epoch 0 *from genesis*: a node that joins by syncing seeds
+its cache from the synced head, which is past the boundary, so this is a
+new-network and dev-network defect rather than a standing one.
+
+Not reported upstream, because what is established is the observable and
+not the line. `load_current_epoch_info` reads entry 2 and the startup path
+calls it on the genesis block (`chain/mod.rs:590`), so the seeding ought to
+be right and demonstrably is not; the reconciliation is somewhere this
+reading did not reach. A report that cannot survive "where?" is worth less
+than the hour it takes to find out, and the repro is cheap enough to hand
+over whole.
+
+For the protocol decision §79 left open: if this is a defect and it is
+fixed, the two views agree everywhere and `AssignmentView` stops needing
+two variants. The last audit blocker would close by deletion rather than by
+being lived with. `socket_it.rs` asserts in both directions -- no
+disagreement after epoch 0, and at least one inside it -- so the day epoch
+0 starts agreeing, a test says so and names the consequence.
