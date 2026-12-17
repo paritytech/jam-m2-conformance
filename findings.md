@@ -8668,6 +8668,28 @@ it had already decided was not interesting. Reading stops at the first
 thing that looks like an answer; measurement does not, which is why the
 probe that called both seeding functions side by side is what cracked it.
 
+### The stored record is wrong too, and that one does not heal
+
+The promotion has a second half. Before rotating, it writes the
+pre-promotion `next_epoch_info` under the finalized block's own epoch
+index. At a real transition that is right -- entering epoch N, the cached
+next is epoch N's info. At genesis the index is 0 while the cached next
+describes epoch 1, so epoch 1's info is filed under epoch 0.
+
+Read straight from the DB after construction, past the in-memory
+short-circuit in `JamChain::epoch`, the record for epoch 0 holds entry 1
+and the record for epoch 1 is absent. Walking into epoch 2 and asking
+`epoch(0)` returns entry 1 still, because a stored record does not rotate
+the way the live buffer does.
+
+That inverts which symptom matters. The one this entry started from -- the
+cached current epoch disagreeing with the storage rule -- is transient, and
+heals by accident when entry 1 becomes entry 2 at the first boundary. The
+stored one is permanent: for the life of the chain, asking what the
+assignment was in epoch 0 answers with epoch 1's. The smaller-looking
+finding was the durable one, which is an argument for checking the thing
+flagged as "probably fine, worth a look" rather than filing around it.
+
 For the protocol decision §79 left open: if this is a defect and it is
 fixed, the two views agree everywhere and `AssignmentView` stops needing
 two variants. The last audit blocker would close by deletion rather than by
