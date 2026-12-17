@@ -8690,6 +8690,37 @@ assignment was in epoch 0 answers with epoch 1's. The smaller-looking
 finding was the durable one, which is an argument for checking the thing
 flagged as "probably fine, worth a look" rather than filing around it.
 
+### Which callers the stored record reaches
+
+The guarantor paths turn out to be the protected ones. `validated_guarantee`
+and `validator` both reach epoch info through `active_epoch`, which rejects
+any index outside `(c - 1, c, c + 1]` and rejects `c - 1` as well unless
+`c > 1`. Epoch 0 is never served to them from the DB. They are exposed to
+the transient in-memory error during epoch 0 and to nothing after it.
+
+The caller that reads the stored record *and* uses the entropy is
+availability recovery (`availability/recovery/mod.rs:748`). It derives the
+epoch from the package's own `guarantee_slot` -- so an epoch-0 package
+means `chain.epoch(0)` -- and feeds the result to `core_assignments` to
+decide which validators to ask for shards. No bound on how old the package
+is; the comment on the function says plainly that it answers from the db.
+
+Two other callers are reached but do not care: `resolve_block_availability`
+takes only `val_count()` from the lookup, and the preimage gossip helper is
+driven from `net_next_epoch - 2`.
+
+So the shape is the opposite of the intuition this entry started with. The
+path that looked most exposed -- a guarantor choosing peers -- is the one
+the index guard protects, and the exposure is in a recovery path nobody
+would have thought to look at. That is the argument for tracing callers
+rather than reasoning about which caller "obviously" matters: §79 spent its
+worry on the guarantor and was looking at the wrong half of the system.
+
+What is established stops at the wrong value reaching a caller that
+computes a guarantor set from it. Whether recovery actually runs for an
+epoch-0 package depends on retention and timing, which was not checked, and
+the upstream draft says so.
+
 For the protocol decision §79 left open: if this is a defect and it is
 fixed, the two views agree everywhere and `AssignmentView` stops needing
 two variants. The last audit blocker would close by deletion rather than by
