@@ -8577,178 +8577,126 @@ upstream; see the open end.
 
 §79 called `AssignmentView::Epoch` the most polkajam-shaped thing in the
 protocol, on the reading that polkajam computes the core assignment two
-different ways and the harness has to model both. That reading is wrong,
-and three successive guesses about what replaces it were also wrong, which
-is the part worth recording.
-
-**It is one rule.** Both views end in the same
-`CoreAssignments::new(entropy, slot, val_count)` with the same slot, so the
-rotation is identical, and the entropy indices are matched one for one: a
-slot in the head's epoch takes entry 2 on both paths, the next epoch's
-takes entry 1 on both, the previous epoch's takes entry 3 on both
+different ways and the harness has to model both. That reading is wrong.
+**It is one rule:** both views end in the same
+`CoreAssignments::new(entropy, slot, val_count)` with the same slot, and the
+entropy indices match one for one -- the head's epoch takes entry 2 on both
+paths, the next epoch's entry 1, the previous epoch's entry 3
 (`chain/mod.rs:630`, `:636`, `:644` against `storage/misc_stuff.rs:175`).
-Nothing here is a second rule for the harness to model.
 
-**The first guess: different heads.** `Storage` is read through
-`storage(None)`, which resolves to the best block
-(`authoring/harness.rs:497`), while the cache behind `Epoch` is only ever
-written in the finalization path and so names the last finalized block's
-epoch. That predicts disagreement wherever finality lags across an epoch
-boundary. Measured over three epochs, it is false: the views agree on every
-slot where the cache is an epoch behind, including the boundary slots where
-the cached entropy matches neither live buffer entry and the shuffle comes
-out the same regardless.
+**What is wrong is narrower, and real.** For the whole of epoch 0 on a chain
+started from genesis, `EpochInfo::core_assignments` and
+`Storage::core_assignments_for` return different core-to-validator tables
+for the same slot: eleven of thirty-six slots measured, all of them before
+the first epoch boundary. The cached current-epoch entropy equals the live
+buffer's entry 1 while the storage rule reads entry 2. At the boundary the
+buffer rotates entry 1 into entry 2 and the cache becomes correct by
+accident rather than by being refreshed.
 
-**What the measurement found instead.** The disagreement is confined to
-epoch 0 -- eleven of thirty-six slots, all of them before the first epoch
-boundary. There the cached current-epoch entropy equals the live buffer's
-entry 1 while the storage rule reads entry 2. At the boundary the buffer
-rotates entry 1 into entry 2, and the cache becomes correct by accident
-rather than by being refreshed.
-
-**The second guess: the oracle's stand-in.** Epoch 0 is exactly where this
-repository fakes something the node supplies -- an `AuthoringHarness` has
-no finality worker, so `advance_finality` substitutes for
-`finality::dummy_run` (§1). A seeding fault visible only in epoch 0 is
-therefore prima facie suspect as our artefact. `oracle/tests/epoch_seeding_it.rs`
-drives the engine's chain directly under three policies -- none at all,
-polkajam's own `dummy_run` rule, and the oracle's -- and all three diverge
-through epoch 0: twelve, eleven and eleven slots. Who drives finality is
-not the cause.
-
-**The third guess: a rotation at the first block.** If the genesis state
-held entry 2 equal to the cached value and the first block rotated the
-buffer underneath it, the cache would be correctly seeded and promptly
-stale. Printing the buffer before any block is authored refutes that too:
-at genesis, entry 1 and the cached value are both `ee15` while entry 2 is
-`bb30`. The cache is seeded one position off, not rotated out from under.
-
-### What this costs, and the open end
-
-For the whole of epoch 0 on a chain started from genesis,
-`EpochInfo::core_assignments` and `Storage::core_assignments_for` return
-different core-to-validator tables for the same slot. That, and not more,
-is what was measured. The obvious next sentence -- that a guarantor reading
-the cache therefore talks to the wrong validators -- is an inference from
-which caller reads which, and no caller was traced to an observable effect
-here, so the report drafted for upstream asserts the disagreement and stops
-there. Worth the discipline: the three readings above that measurement
-killed were all of them plausible next sentences too.
-
-Under tiny the window is twelve slots; under full parameters an epoch is an
-hour. The bound worth stating is that it is epoch 0 *from genesis*: a node
-that joins by syncing seeds its cache from the synced head, which is past
-the boundary, so this is a new-network and dev-network condition rather
-than a standing one.
+Three readings of that were measured and killed before the right one: that
+finality lag across a boundary explains it, the cache being written only in
+the finalization path while `Storage` resolves to the best block
+(`authoring/harness.rs:497`) -- false, the views agree on every slot where
+the cache is an epoch behind; that it is our own artefact, epoch 0 being
+where this repository substitutes for the node's finality worker (§1) --
+false, `oracle/tests/epoch_seeding_it.rs` drives the engine under no
+finality policy, under polkajam's own `dummy_run` and under the oracle's,
+and all three diverge through epoch 0 by twelve, eleven and eleven slots;
+and that the first block
+rotates the buffer under a correctly seeded cache -- false, at genesis and
+before any block, entry 1 and the cached value are both `ee15` while entry 2
+is `bb30`. The cache is seeded one position off, not rotated out from under.
 
 ### Where the seeding goes wrong
 
-Closed, and the authoring harness is not implicated: the same result comes
-out of `JamChain::new` called exactly as `node/mod.rs:299` calls it, with
+The authoring harness is not implicated: the same result comes out of
+`JamChain::new` called exactly as `node/mod.rs:299` calls it, with
 `test_spec` rather than the dev spec. Calling the two seeding functions
-directly in that probe settles which half is at fault --
+directly settles which half is at fault --
 
     eta1=ee15  eta2=bb30  eta3=e88b
     cached   current=ee15  next=ee15
     seeding  current=bb30  next=ee15   <- load_*_epoch_info, called directly
 
--- so the seeding is right and something overwrites it afterwards. The
-cached current is exactly what `load_next_epoch_info` returned, which is
-the promotion's signature.
-
-The promotion does fire at genesis, and the precondition that appeared to
-forbid it is repaired two lines before it. `insert_block` sees an epoch
-mark with the validator fields unset -- which its own comment says happens
-"only for the genesis block or the warp sync import" -- and fills them in
-from the Safrole waiting validators (`chain/mod.rs:1387-1405`). With all
-three present, `state_db.rs:893` gives the commit a `next_epoch_info`
-carrying the mark's entropy, which `chainspec.rs:401` set to entry 1. Then
-`load_epoch_info` seeds correctly at `:590` and `finalize_block` promotes
-at `:591`, one line later: current takes the old next, next takes the
-mark. Both land on entry 1.
+-- so the seeding is right and the promotion overwrites it. `insert_block`
+fills in a genesis epoch mark's unset validator fields from the Safrole
+waiting validators (`chain/mod.rs:1387-1405`), which gives the commit a
+`next_epoch_info` carrying the mark's entropy, entry 1 (`state_db.rs:893`,
+`chainspec.rs:401`). `load_epoch_info` then seeds correctly at `:590` and
+`finalize_block` promotes at `:591`, one line later. Both land on entry 1.
 
 Genesis is not a transition. It starts epoch 0 rather than moving into it,
 so there is no previous epoch to promote out of, and the step runs once too
-often.
-
-Worth recording how the earlier reading went wrong, because it was not
-carelessness but a stopping rule. It traced the genesis insert to
-`chain/mod.rs:580`, saw `next_epoch_validators: None` passed literally, and
-concluded the promotion could not fire. It never asked what `insert_block`
-*does* with `None` -- and the answer was fifteen lines into the function
-it had already decided was not interesting. Reading stops at the first
-thing that looks like an answer; measurement does not, which is why the
-probe that called both seeding functions side by side is what cracked it.
+often. The earlier reading missed that by stopping at
+`next_epoch_validators: None`, passed literally at `chain/mod.rs:580`, and
+never asking what `insert_block` does with `None` -- which is why the probe
+that called both seeding functions side by side is what cracked it.
 
 ### The stored record is wrong too, and that one does not heal
 
-The promotion has a second half. Before rotating, it writes the
-pre-promotion `next_epoch_info` under the finalized block's own epoch
-index. At a real transition that is right -- entering epoch N, the cached
-next is epoch N's info. At genesis the index is 0 while the cached next
-describes epoch 1, so epoch 1's info is filed under epoch 0.
+Before rotating, the promotion writes the pre-promotion `next_epoch_info`
+under the finalized block's own epoch index. At a real transition that is
+right: entering epoch N, the cached next is epoch N's info. At genesis the
+index is 0 while the cached next describes epoch 1, so epoch 1's info is
+filed under epoch 0. Read straight from the DB, past the in-memory
+short-circuit in `JamChain::epoch`, the record for epoch 0 holds entry 1 and
+the record for epoch 1 is absent; walking into epoch 2 does not change it,
+because a stored record does not rotate the way the live buffer does.
 
-Read straight from the DB after construction, past the in-memory
-short-circuit in `JamChain::epoch`, the record for epoch 0 holds entry 1
-and the record for epoch 1 is absent. Walking into epoch 2 and asking
-`epoch(0)` returns entry 1 still, because a stored record does not rotate
-the way the live buffer does.
-
-That inverts which symptom matters. The one this entry started from -- the
-cached current epoch disagreeing with the storage rule -- is transient, and
-heals by accident when entry 1 becomes entry 2 at the first boundary. The
-stored one is permanent: for the life of the chain, asking what the
-assignment was in epoch 0 answers with epoch 1's. The smaller-looking
-finding was the durable one, which is an argument for checking the thing
-flagged as "probably fine, worth a look" rather than filing around it.
+That inverts which symptom matters. The in-memory disagreement this entry
+started from is transient and heals at the first boundary. The stored one is
+permanent: for the life of the chain, asking what the assignment was in
+epoch 0 answers with epoch 1's.
 
 ### Which callers the stored record reaches
 
-The guarantor paths turn out to be the protected ones. `validated_guarantee`
-and `validator` both reach epoch info through `active_epoch`, which rejects
-any index outside `(c - 1, c, c + 1]` and rejects `c - 1` as well unless
-`c > 1`. Epoch 0 is never served to them from the DB. They are exposed to
-the transient in-memory error during epoch 0 and to nothing after it.
+The guarantor paths are the protected ones. `validated_guarantee` and
+`validator` both reach epoch info through `active_epoch`, which rejects any
+index outside `(c - 1, c, c + 1]` -- so epoch 0 is never served to them from
+the DB, and they are exposed to the transient error during epoch 0 and to
+nothing after it.
 
 The caller that reads the stored record *and* uses the entropy is
 availability recovery (`availability/recovery/mod.rs:748`). It derives the
-epoch from the package's own `guarantee_slot` -- so an epoch-0 package
-means `chain.epoch(0)` -- and feeds the result to `core_assignments` to
-decide which validators to ask for shards. No bound on how old the package
-is; the comment on the function says plainly that it answers from the db.
+epoch from the package's own `guarantee_slot`, so an epoch-0 package means
+`chain.epoch(0)`, and feeds the result to `core_assignments` to decide which
+validators to ask for shards. No bound on how old the package is. Two other
+callers are reached and do not care: `resolve_block_availability` takes only
+`val_count()`, and the preimage gossip helper is driven from
+`net_next_epoch - 2`.
 
-Two other callers are reached but do not care: `resolve_block_availability`
-takes only `val_count()` from the lookup, and the preimage gossip helper is
-driven from `net_next_epoch - 2`.
+So §79 spent its worry on the guarantor, which the index guard protects,
+and the exposure is in a recovery path nobody would have thought to look at.
 
-So the shape is the opposite of the intuition this entry started with. The
-path that looked most exposed -- a guarantor choosing peers -- is the one
-the index guard protects, and the exposure is in a recovery path nobody
-would have thought to look at. That is the argument for tracing callers
-rather than reasoning about which caller "obviously" matters: §79 spent its
-worry on the guarantor and was looking at the wrong half of the system.
-
-Retention was the last thing that could have made this moot, and it does
-not. Availability info is kept for
+Retention does not make it moot. Availability info is kept for
 `availability_data_expiration() + availability_timeout()`, and the first
 term is `28 * 24 * 60 * 60 / slot_period_sec()` -- 403,200 slots, a
 wall-clock constant rather than a tiny override. Measured: 403,205 slots,
 which is 33,600 epochs under tiny and 672 under full. `chain.epoch(0)`
-starts answering from the stored record after two epochs. The window in
+starts answering from the stored record after two epochs, so the window in
 which an epoch-0 package can be asked about and answered wrongly is the
 whole retention period bar its first two epochs.
+
+### The open end
 
 What is still not established is that a recovery is actually triggered for
 such a package in a running network. The value is wrong, the caller reads
 it, and nothing expires it in time; whether anything asks is the one link
-left, and the upstream draft says so.
+left, and the upstream draft asserts the disagreement and stops there. The
+three plausible next sentences killed above are the argument for that
+discipline.
+
+The bound worth stating is epoch 0 *from genesis* -- twelve slots under
+tiny, an hour under full parameters. A node that joins by syncing seeds its
+cache from the synced head, which is past the boundary, so this is a
+new-network and dev-network condition rather than a standing one.
 
 For the protocol decision §79 left open: if this is a defect and it is
-fixed, the two views agree everywhere and `AssignmentView` stops needing
-two variants. The last audit blocker would close by deletion rather than by
-being lived with. `socket_it.rs` asserts in both directions -- no
-disagreement after epoch 0, and at least one inside it -- so the day epoch
-0 starts agreeing, a test says so and names the consequence.
+fixed, the two views agree everywhere and `AssignmentView` stops needing two
+variants, and the last audit blocker closes by deletion rather than by being
+lived with. `socket_it.rs` asserts in both directions -- no disagreement
+after epoch 0, and at least one inside it -- so the day epoch 0 starts
+agreeing, a test says so and names the consequence.
 
 ## 84. The conformance suite's first run disagreed with the oracle, and the suite was wrong
 
