@@ -8860,3 +8860,135 @@ registry would mean an edit to the protocol had no effect on the harness
 until a publish, which is friction bought for nothing: they ship together
 anyway. The asymmetry is the point -- the tree that is leaving takes the
 registry copy, the tree that stays does not.
+
+## 86. The oracle left for polkajam, and the panic it was catching turned out to be the right way to fail
+
+**Status:** polkajam PR #1452, open as of 2026-12-21, eight commits on
+`jv-m2-oracle` over polkajam `59f84d643`. The oracle is
+`crates/polkajam-m2-oracle` there, a workspace member. `oracle/` still stands
+in this tree and still builds; nothing here has switched over yet.
+
+§85 published the protocol so that the oracle could leave. This is the
+leaving. It went in as a workspace member rather than as the excluded
+directory with its own `Cargo.lock` that it had been, and the crate took the
+name `polkajam-m2-oracle` -- the name whoever unpacks a release tarball will
+see.
+
+### The exclusion existed for panics, and aborting was the better answer
+
+The crate was excluded from polkajam's workspace for one reason. The root
+profiles set `panic = "abort"` for both `dev` and `release`, and the oracle
+caught panics per request and turned them into an `OracleFault`, because
+`hazmat` says they are possible: "Logic may easily panic and interfaces may
+change at any time", `crates/node/src/lib.rs:28`, the only place in that tree
+that says so.
+
+Both ways of keeping the catching were tried in a throwaway workspace rather
+than argued about. A `panic` key in a `[profile.*.package.*]` override is a
+hard manifest error, so the oracle cannot opt out one package at a time. A
+custom profile inheriting `dev` can set `panic = "unwind"`, so that route
+does exist.
+
+What the experiment turned up is the reason to write any of this down: under
+`panic = "abort"`, a unit test calling `catch_unwind` still passes, because
+libtest forces unwinding for its own harness. The binary spawned by an
+integration test aborts instead -- `SIGABRT`, wait status 6. A half-finished
+migration therefore leaves a green test asserting a property the shipped
+binary does not have.
+
+The catching was deleted instead, along with the test that asserted it.
+Aborting is the more correct behaviour and not merely the cheaper one: a
+caught `hazmat` panic means answering from state that unwound part-way
+through a mutation, and a wrong reference answer is indistinguishable, in a
+report, from a node that misbehaved. Dying hands the client a closed
+connection, which this harness already reads as
+`ChainError::Oracle("the oracle closed the connection")` and fails the
+scenario with -- a loud failure in the one place it cannot be mistaken for a
+verdict about the node.
+
+The cost looks like nothing. No oracle panic appears in any graded run: zero
+across 134 session reports and all four transcripts, and the only panic in
+the oracle's source was an assertion in its own unit test. That evidence is
+weaker than it sounds, because sessions persist the node's logs rather than
+the oracle's. What makes it hold is structural -- `ChainError::Oracle` fails
+a scenario rather than producing a clean report, so a panicking oracle could
+not have passed unnoticed.
+
+### A build may not say which build it is
+
+The crate first identified itself with a `build.rs` that read git `HEAD` into
+`ORACLE_POLKAJAM_REV`. Review objected on two grounds: build scripts poking
+at git, and a mechanism specific to one binary where a uniform one would do.
+Both were fair and both were taken. The build script is gone, and the tag now
+arrives as `POLKAJAM_DIST_TAG`, set by `scripts/build-dist.sh` on the one
+cargo invocation that builds every dist binary and read with `option_env!`,
+falling back to the crate version -- a plain environment variable any other
+binary can read the same way.
+
+The third part of the review was that the graypaper and protocol versions
+ought to be all the oracle reports. That one does not survive contact with
+polkajam's own history. Between `1e11eedfc` ("GP 0.8.1") and `59f84d643`, the
+revision this tree pins today, there are 11 commits, every one of them
+reporting `GP_VERSION = "0.8.1"`, and at least four change what the engine
+answers: #1447 (the CE 146 work-package size limit), #1441 (rejecting an
+assurance bitfield with a bit set past the last core), #1446 (the SR lookup
+dictionary for directly sent bundles) and #1440 (ark-vrf 0.7.0). A report
+saying only "graded against gp0.8.1" names a dozen different engines.
+
+So the string got both halves, `<tag>+gp<graypaper>`, and `--version` prints
+the tag, the graypaper version and the protocol number as three lines on
+stdout -- readable before a run rather than out of a handshake in the middle
+of one. The published protocol documents `engine_revision` as free-form
+(`jam-m2-oracle-proto` 0.1.0, `src/lib.rs:840-849`), so none of this needs a
+protocol bump.
+
+None of it pins the build either, and the record should say so plainly: a
+nightly tag covers a day of commits, and a string a process prints about
+itself is the weakest evidence in the room. What pins a run is the sha256 of
+the binary the harness was handed, recorded beside the result. That is this
+tree's job, and it needs nothing from polkajam.
+
+### What the move gave up
+
+§85 recorded the protocol pin as `=0.1.0`, "like `jam-codec`'s and for the
+same reason (§7)". The polkajam copy is `0.1.0`, caret, after review. The
+record should carry the disagreement rather than quietly keep both.
+
+What `=` bought was that the two sides could not be *built* against different
+protocol crates. What is left is weaker in exactly one direction and adequate
+in practice: the lock file pins 0.1.0, so every build from the repository
+agrees, and a mismatch that does slip through is caught at
+`crates/m2-reference/src/oracle.rs:193`, where the handshake compares
+`protocol_version` and refuses. The failure moved from unconstructible to a
+run that will not start. The gap left is an additive 0.1.x release that does
+not change `PROTOCOL_VERSION`: both sides would handshake, and one of them
+could encode something the other has never seen.
+
+`scripts/prepare-nut.sh`'s guard -- diffing the registry copy the oracle
+built against the source in `crates/` -- goes away with the same move, since
+it only works while we are the ones building the oracle. Its replacement is
+the digest above, plus the protocol number the handshake already reports,
+both written into the report.
+
+### Distribution, and what is left here
+
+`scripts/build-dist.sh` builds the oracle with the other binaries and packs
+it into the same tarball, so polkajam's nightly (03:00, tag `nightly-<date>`,
+four targets) carries it to `paritytech/polkajam-releases` with no change to
+the publishing job at all. CI runs its tests from one row of the `test`
+matrix, `--package polkajam-m2-oracle`, replacing the standalone job the
+excluded crate needed: `--workspace --lib` does not reach them, because they
+are a binary's.
+
+One detail works only in that tree. `cargo-jam-build` keys on `DEBUG`, baking
+the PVM blobs in with `include_bytes!` when `debug = false` and building them
+at runtime otherwise (`crates/cargo-jam-build/src/build_script.rs:7-24`). The
+dist profile takes the first path, which needs `jam-bootstrap-service`
+present as a package. It is, in polkajam's tree, and it never was in this
+one. Checked rather than assumed: the oracle builds under
+`--profile=production`.
+
+Left here, once the PR merges and one nightly has run: fetch the published
+binary instead of building `oracle/`, pin it by digest instead of by the
+`--revision` string, record the tag and the digest in every report, and
+delete `oracle/`.
