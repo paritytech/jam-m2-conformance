@@ -1,0 +1,220 @@
+# Grade a node image against a published oracle.
+#
+# The local path is unchanged: `scripts/prepare-nut.sh` still builds both
+# binaries from the pinned revision, and that is what a developer runs. This
+# workflow is the other way of getting an oracle -- take the one polkajam's
+# nightly already published -- and it exists for two reasons.
+#
+# It needs no credentials. `paritytech/polkajam-releases` is public and the
+# harness takes its three polkajam crates from crates.io, so a fork can run
+# this without a secret of any kind.
+#
+# And it runs on x86_64, which is what the development host is not. An amd64
+# node image that cannot be started on an arm64 machine runs here.
+#
+# Manual only. A run takes minutes, grades somebody else's image, and the
+# verdict is read rather than gated on.
+name: M2 conformance
+
+on:
+  workflow_dispatch:
+    inputs:
+      oracle_tag:
+        description: >-
+          polkajam distribution to take the oracle from. Empty means the
+          `oracle_tag` recorded in polkajam.pin, which is the reproducible
+          choice; naming one here skips the digest check.
+        required: false
+        type: string
+      lanes:
+        description: Lanes to grade, in the order RUNNING.md introduces them.
+        required: false
+        default: n0,n1,n2
+        type: string
+      observe_secs:
+        description: Seconds to watch the node for before grading.
+        required: false
+        default: "300"
+        type: string
+      seed:
+        description: Run seed. The same seed is the same run.
+        required: false
+        default: "1"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  grade:
+    name: ${{ matrix.nut.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      # One image's result says nothing about the other's, and a third
+      # party's image being down must not hide the reference run.
+      fail-fast: false
+      matrix:
+        nut:
+          # Built here from the distribution's own `polkajam`, so the node
+          # under test and the oracle grading it are one build. Proves the
+          # pipeline: a failure in this row is the harness, not a node.
+          - name: reference-polkajam
+            build_from_dist: true
+            image: m2-reference-polkajam:ci
+          # The node this workflow exists to reach.
+          - name: jam-forge-m2
+            build_from_dist: false
+            image: ghcr.io/philoniare/jam-forge-m2
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The tag is a pin, not a moving target: `latest` would let polkajam's
+      # trunk change a verdict without this repository changing.
+      - name: Resolve the oracle tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.oracle_tag }}
+        run: |
+          set -euo pipefail
+          input="$INPUT_TAG"
+          pinned=$(sed -n 's/^oracle_tag = \(.*\)$/\1/p' polkajam.pin | head -1)
+          if [ -n "$input" ]; then
+            echo "tag=$input" >> "$GITHUB_OUTPUT"
+            echo "digest=" >> "$GITHUB_OUTPUT"
+            echo "::warning::oracle tag given by hand; the digest in polkajam.pin is not checked"
+          elif [ -n "$pinned" ]; then
+            echo "tag=$pinned" >> "$GITHUB_OUTPUT"
+            sed -n 's/^oracle_sha256_linux_x86_64 = \(.*\)$/digest=\1/p' polkajam.pin |
+              head -1 >> "$GITHUB_OUTPUT"
+          else
+            echo "polkajam.pin records no oracle_tag, and none was given." >&2
+            echo "Add one, or name a tag when dispatching this workflow." >&2
+            exit 1
+          fi
+
+      # Its own empty directory, and nothing in it is executed until the
+      # conformance suite below has had a look at it.
+      - name: Fetch the distribution
+        id: dist
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          WANT: ${{ steps.tag.outputs.digest }}
+        run: |
+          set -euo pipefail
+          name="polkajam-${TAG}-linux-x86_64"
+          rm -rf third_party/dist
+          mkdir -p third_party/dist
+          curl --proto '=https' --tlsv1.2 -sSfL --retry 3 -o "third_party/dist/${name}.tgz" \
+            "https://github.com/paritytech/polkajam-releases/releases/download/${TAG}/${name}.tgz"
+          got=$(sha256sum "third_party/dist/${name}.tgz" | cut -d' ' -f1)
+          echo "sha256 $got"
+          if [ -n "$WANT" ] && [ "$got" != "$WANT" ]; then
+            echo "polkajam.pin wants sha256 $WANT for ${name}.tgz, got $got." >&2
+            echo "Either the release was replaced or the pin is stale; do not grade" >&2
+            echo "against a build nobody has vouched for." >&2
+            exit 1
+          fi
+          tar -xzf "third_party/dist/${name}.tgz" -C third_party/dist
+          echo "dir=$PWD/third_party/dist/${name}" >> "$GITHUB_OUTPUT"
+          echo "sha256=$got" >> "$GITHUB_OUTPUT"
+
+      - name: Build the harness
+        run: cargo build --workspace --locked
+
+      # The gate the oracle README promises: a published build is checked
+      # against the protocol alone before any of its answers are trusted.
+      # Catches the one failure a fetched oracle can have that a locally
+      # built one cannot -- a nightly that moved the protocol on.
+      - name: Grade the oracle against the protocol
+        env:
+          DIST_DIR: ${{ steps.dist.outputs.dir }}
+        run: |
+          set -euo pipefail
+          "$DIST_DIR/polkajam-m2-oracle" --version
+          cargo run --quiet -p m2-oracle-conformance -- "$DIST_DIR/polkajam-m2-oracle"
+
+      # The Containerfile copies a binary in rather than building one, so the
+      # context needs it. Taking it from the same tarball as the oracle makes
+      # the node under test and the reference one build, which is a stronger
+      # guarantee than the local path can give.
+      - name: Build the reference image
+        if: matrix.nut.build_from_dist
+        env:
+          DIST_DIR: ${{ steps.dist.outputs.dir }}
+          IMAGE: ${{ matrix.nut.image }}
+        run: |
+          set -euo pipefail
+          cp "$DIST_DIR/polkajam" images/reference-polkajam/polkajam
+          docker build -t "$IMAGE" images/reference-polkajam
+
+      # Exit 1 is a node that failed rows, which is this workflow's output
+      # rather than its failure. Exit 2 and above is the harness itself not
+      # working, and that does fail the job.
+      - name: Grade the node
+        id: grade
+        env:
+          M2_ORACLE_BIN: ${{ steps.dist.outputs.dir }}/polkajam-m2-oracle
+          JAM_M2_IMAGE: ${{ matrix.nut.image }}
+          NUT: ${{ matrix.nut.name }}
+          SEED: ${{ inputs.seed }}
+          OBSERVE_SECS: ${{ inputs.observe_secs }}
+          LANES: ${{ inputs.lanes }}
+        run: |
+          set -uo pipefail
+          cargo run --quiet -p m2-runner -- \
+            --preset docker \
+            --session-dir "sessions/ci-$NUT" \
+            --seed "$SEED" \
+            --validator-index 5 \
+            --base-port 40000 \
+            --startup-timeout 60 \
+            --observe-secs "$OBSERVE_SECS" \
+            --lanes "$LANES"
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" -ge 2 ]; then
+            echo "the harness could not complete a run (exit $code)" >&2
+            exit "$code"
+          fi
+
+      # Without this the job is green whatever the node did, and nobody looks
+      # at an artifact to find out.
+      - name: Summarise
+        if: always()
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          SHA256: ${{ steps.dist.outputs.sha256 }}
+          CODE: ${{ steps.grade.outputs.code }}
+          NUT: ${{ matrix.nut.name }}
+          IMAGE: ${{ matrix.nut.image }}
+          SEED: ${{ inputs.seed }}
+          OBSERVE_SECS: ${{ inputs.observe_secs }}
+          LANES: ${{ inputs.lanes }}
+        run: |
+          set -uo pipefail
+          {
+            echo "## $NUT"
+            echo
+            echo "- image: \`$IMAGE\`"
+            echo "- oracle: \`$TAG\` (sha256 \`$SHA256\`)"
+            echo "- lanes: \`$LANES\`, seed \`$SEED\`, ${OBSERVE_SECS}s"
+            echo "- runner exit: \`${CODE:-none}\`"
+            echo
+            report="sessions/ci-$NUT/report/report.md"
+            if [ -f "$report" ]; then
+              cat "$report"
+            else
+              echo "No report was written: the run did not reach grading."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the session
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: session-${{ matrix.nut.name }}
+          path: sessions/ci-${{ matrix.nut.name }}
+          if-no-files-found: warn
