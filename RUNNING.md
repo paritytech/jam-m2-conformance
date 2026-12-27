@@ -21,7 +21,7 @@ cargo build --workspace
 ```
 
 `prepare-nut.sh` builds two binaries from **one** polkajam revision, pinned in
-the workspace `Cargo.toml`:
+`polkajam.pin`:
 
 - `m2-oracle` — the reference engine. The harness needs it whatever node you are
   grading: it is what builds the chain the node is tested against, and what
@@ -66,20 +66,32 @@ neither graded nor exercised, so an early run stays short and its failures stay
 readable.
 
 **What run 2 fails today**, so you can tell polkajam's open defects from your
-checkout being wrong. As of 2026-12-04 at the pinned revision, four hard
-failures appear in every run: `ce129_boundary_parent_before_child`,
-`n2_unknown_epoch_reset_observed`, `n3_ce146_oversized_refused` and
-`n5_announcement_is_current_format`. Each is a known node-side divergence with
-a section of `findings.md` behind it; the last is the CE 144 wire format
-(§32), which the node will stop failing when the tranche redesign lands.
+checkout being wrong. As of 2026-12-27 at pin `59f84d643`, three rows account
+for four hard failures (`sessions/remeasure-1227`, 686 checks, 563 hard
+passes). Each is a known node-side divergence with a section of `findings.md`
+behind it:
 
-A fifth, `n4_ce141_invalid_assurance_cost_a_block`, appears in some runs and
-not others — it grades a slot the node owned and lost to a false assurance,
+| row | why it fails |
+|---|---|
+| `ce129_boundary_parent_before_child` | CE 129 serves its boundary nodes in hash-set order, so a node can precede its parent. Fixed upstream in polkajam#1459 (§87) |
+| `n5_accepted_the_negative_judgment` x2 | CE 145's format divergence. Fixed on polkajam's `feat/tranche-redesign`, not on main (§53) |
+| `n5_announcement_is_current_format` | the CE 144 wire format (§32), which the node will stop failing when the tranche redesign lands |
+
+Two rows this list used to carry have since been fixed in the node, and a run
+that passes them has not skipped them. `n2_unknown_epoch_reset_observed`
+failed 88 runs and has passed the 10 since, first in `sessions/audit72-1` on
+2026-12-14 (§72). `n3_ce146_oversized_refused` failed 72 and has passed the 6
+since, first in `sessions/pin1447-1` on 2026-12-15, which is polkajam#1447
+landing (§74). Both switched over once and stayed switched, which is what a
+fix looks like and what an intermittent row does not.
+
+One more row, `n4_ce141_invalid_assurance_cost_a_block`, appears in some runs
+and not others — it grades a slot the node owned and lost to a false assurance,
 and whether a run contains one depends on where the node's authoring turns
 fall. Three runs on the same pin and seed have now split on it: present,
-absent, present (§50). An intermittent row is not a flaky harness; it is a
-row whose subject a run may or may not produce, and the absence is reported
-as an absence.
+absent, present (§50), and it was absent again from `sessions/remeasure-1227`.
+An intermittent row is not a flaky harness; it is a row whose subject a run
+may or may not produce, and the absence is reported as an absence.
 
 ---
 
