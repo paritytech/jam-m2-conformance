@@ -83,10 +83,15 @@ jobs:
           - name: reference-polkajam
             build_from_dist: true
             image: m2-reference-polkajam:ci
+            # polkajam's PVM recompiler asks for a userfaultfd, which
+            # docker's default seccomp profile refuses. Named per row: an
+            # image we did not build does not get its sandbox taken off.
+            container_args: --security-opt seccomp=unconfined
           # The node this workflow exists to reach.
           - name: jam-forge-m2
             build_from_dist: false
             image: ghcr.io/philoniare/jam-forge-m2
+            container_args: ""
 
     steps:
       - name: Checkout
@@ -169,7 +174,8 @@ jobs:
       # with EPERM and the runner reports only that nothing listened.
       #
       # x86_64 is where this bites: on aarch64 polkavm falls back to the
-      # interpreter and never asks for a userfaultfd.
+      # interpreter and never asks for a userfaultfd. Both this and the
+      # engine's seccomp profile refuse independently, so both are lifted.
       - name: Allow unprivileged userfaultfd
         run: sudo sysctl -w vm.unprivileged_userfaultfd=1
 
@@ -206,6 +212,7 @@ jobs:
         env:
           M2_ORACLE_BIN: ${{ steps.dist.outputs.dir }}/polkajam-m2-oracle
           JAM_M2_IMAGE: ${{ matrix.nut.image }}
+          JAM_M2_CONTAINER_ARGS: ${{ matrix.nut.container_args }}
           NUT: ${{ matrix.nut.name }}
           SEED: ${{ inputs.seed }}
           OBSERVE_SECS: ${{ inputs.observe_secs }}
