@@ -8940,3 +8940,42 @@ Left here, once the PR merges and one nightly has run: fetch the published
 binary instead of building `oracle/`, pin it by digest instead of by the
 `--revision` string, record the tag and the digest in every report, and
 delete `oracle/`.
+
+## 87. The CE 129 boundary order was a hash-set artifact, and the caveat on detecting it is closed
+
+**Status:** polkajam PR #1459, open as of 2026-12-27, one commit on
+`jv-ce129-boundary-order` over polkajam `d841d7636`. The row keeps failing
+here until that merges and a nightly carries it.
+
+`ce129_boundary_parent_before_child` has failed in 99 of 99 runs, the oldest
+standing row in the suite and the one carrying the longest caveat. The cause
+is one container.
+
+`Trie::prove_range` collects both boundary walks into a `HashSet<ProofNode>`
+(`crates/trie/src/trie.rs:19`), and `StateDb::range_proof` drains that set to
+the wire with no sort (`crates/node/src/chain/state_db.rs:1192`). What a peer
+receives is hash-table iteration order, which is why the failing index pairs
+move from run to run while the failure itself never does.
+
+Nothing in polkajam's own tree notices. Its `verify_range_proof` rebuilds the
+nodes into a `HashMap` keyed by node hash and never looks at sequence, so the
+rule is only observable from outside, by a grader reading the order on the
+wire. A node can serve every range proof correctly by its own lights and
+still break the protocol on every one.
+
+`prove_key` already walks root to leaf, so parent-before-child was always the
+order the nodes were produced in and only the container lost it. The fix holds
+them in an `IndexSet`, which keeps insertion order and the uniqueness the set
+already gave; neither call site changes. It carries a test that fails when the
+fix is reverted, which is the part the node's own suite could not have had.
+
+### The caveat is closed
+
+M2-status.md recorded that the check assumed a reference is blake2b-256 with
+the top bit of the first byte cleared, and that if polkajam used another
+convention the match was a coincidence. It does not, and it was not. polkajam
+hashes the 64-byte node with blake2b-256 (`crates/trie/src/trie.rs:54`,
+`:201`), reads `data[0] & 0b10000000` as the branch/leaf discriminator
+(`:205-212`), and clears that bit when storing a left child's hash, keeping
+the real one in `tag` (`:240-241`). The convention the check assumed is the
+convention the node uses.

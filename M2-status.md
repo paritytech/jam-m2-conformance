@@ -1105,7 +1105,7 @@ rows — 406 hard passes, 40 soft passes, 3 hard findings.**
 
 | Lane | Protocols | Rows | Result |
 |---|---|---|---|
-| N0 connectivity and sync | UP 0, CE 128, CE 129 | 43 | 1 hard failure: `ce129_boundary_parent_before_child`, a node defect standing since the first runs |
+| N0 connectivity and sync | UP 0, CE 128, CE 129 | 43 | 1 hard failure: `ce129_boundary_parent_before_child`, a node defect standing since the first runs, diagnosed and fixed upstream in §87 |
 | N1 authoring | asserted over UP 0 and CE 128 | 67 | clean; parent, seal and prior/posterior state roots graded per block |
 | N2 Safrole tickets | CE 131, CE 132 | 133 | 1 hard failure: `n2_unknown_epoch_reset_observed` — the ticket is refused, the stream is not reset |
 | N3 guaranteeing | CE 133, CE 146, CE 134, CE 135 | 74 | **no hard failures as of 2026-12-15.** `n3_ce146_oversized_refused` — `findings.md` §4, §71 — was the lane's one standing failure: the node applied the work-package cap on CE 133 and not on CE 146. polkajam confirmed it a node bug 2026-11-25, fixed it as [#1447](https://github.com/paritytech/polkajam/pull/1447), and the row went FAIL to HARD PASS when the pin moved to `c14dc9449` (`sessions/pin1447-1`, §74). The first row in this project to close because the node was fixed rather than the harness |
@@ -1317,10 +1317,10 @@ place a node before the node that references it. The check needs no knowledge of
 branch node carries its children's hashes, so if some 32-byte half of node *i* is the reference
 to node *j*, then *j* is that node's child and must come after it.
 
-One caveat on confidence: the check assumes a reference is blake2b-256 with the top bit of the
-first byte cleared, that bit being the branch/leaf discriminator. If polkajam uses a different
-convention the match is a coincidence. Cross-check against the node's trie code before raising
-this upstream.
+The convention is confirmed against the node's trie code, and the cause is one container:
+`Trie::prove_range` collects both boundary walks into a `HashSet` and `StateDb::range_proof`
+drains it to the wire unsorted, so what a peer receives is hash-table iteration order. Fixed
+upstream in polkajam#1459; the row keeps failing here until that merges (findings.md §87).
 
 #### `n2_unknown_epoch_reset_observed` — node defect
 
