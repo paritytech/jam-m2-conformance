@@ -1,17 +1,5 @@
 # Grade a node image against a published oracle.
 #
-# The local path is unchanged: `scripts/prepare-nut.sh` still builds both
-# binaries from the pinned revision, and that is what a developer runs. This
-# workflow is the other way of getting an oracle -- take the one polkajam's
-# nightly already published -- and it exists for two reasons.
-#
-# It needs no credentials. `paritytech/polkajam-releases` is public and the
-# harness takes its three polkajam crates from crates.io, so a fork can run
-# this without a secret of any kind.
-#
-# And it runs on x86_64, which is what the development host is not. An amd64
-# node image that cannot be started on an arm64 machine runs here.
-#
 # Manual only. A run takes minutes, grades somebody else's image, and the
 # verdict is read rather than gated on.
 name: M2 conformance
