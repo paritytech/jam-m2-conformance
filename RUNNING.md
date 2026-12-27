@@ -121,6 +121,7 @@ around it -- that is the row we cannot yet check ourselves.
 |---|---|
 | `JAM_M2_CONTAINER_ENGINE` | `docker` by default; set `podman` to drive podman instead |
 | `JAM_M2_IMAGE` | the image to run |
+| `JAM_M2_CONTAINER_ARGS` | extra flags for the engine's `run`, before the image |
 
 ### A local binary instead
 

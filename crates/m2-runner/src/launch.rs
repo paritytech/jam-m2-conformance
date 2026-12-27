@@ -121,6 +121,18 @@ pub fn container_engine() -> String {
     std::env::var("JAM_M2_CONTAINER_ENGINE").unwrap_or_else(|_| "docker".to_string())
 }
 
+/// Extra flags for the engine's `run`, from `JAM_M2_CONTAINER_ARGS`.
+///
+/// Empty by default, and deliberately opaque: what a node needs from its host
+/// is the operator's to say, not this preset's to guess. polkajam is the
+/// worked example -- its PVM recompiler asks the kernel for a `userfaultfd`,
+/// which docker's default seccomp profile refuses, so grading it under docker
+/// wants `--security-opt seccomp=unconfined`. Choosing the interpreter
+/// instead would have been the harness quietly slowing the node it is timing.
+pub fn container_args() -> String {
+    std::env::var("JAM_M2_CONTAINER_ARGS").unwrap_or_default()
+}
+
 /// The container name a docker-preset run gives its NUT.
 ///
 /// Deterministic and per-session rather than random, because teardown has to
@@ -156,6 +168,12 @@ pub fn docker_container_name(session_dir: &Path) -> String {
 /// past the end of the run and fail the next one with `AddrInUse`. [`kill`]
 /// names the container and removes it.
 pub fn preset_docker(cfg: &LaunchConfig, container: &str) -> String {
+    preset_docker_with(cfg, container, &container_args())
+}
+
+/// [`preset_docker`] with the extra flags passed rather than read, so the
+/// shape can be asserted without reaching for the environment.
+fn preset_docker_with(cfg: &LaunchConfig, container: &str, extra: &str) -> String {
     // `spec-m2.json`, not polkajam's native `spec.json`. The environment
     // contract (§5.3) is the one thing a third-party node is told to parse,
     // and handing it the oracle's internal format asked it to read a file it
@@ -179,8 +197,15 @@ pub fn preset_docker(cfg: &LaunchConfig, container: &str) -> String {
         .unwrap_or(&cfg.data_path)
         .display();
     let engine = container_engine();
+    // Trailing space only when there is something to separate, so the empty
+    // case is byte-for-byte the command this preset has always produced.
+    let extra = if extra.is_empty() {
+        String::new()
+    } else {
+        format!("{extra} ")
+    };
     format!(
-        "{engine} run --rm --name {container} --network host \
+        "{engine} run --rm --name {container} --network host {extra}\
          -v {mount}:{mount} \
          -e JAM_M2=1 \
          -e JAM_M2_SPEC={spec} \
@@ -362,8 +387,9 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        docker_container_name, log_filter_or_default, preset_docker, preset_polkajam, spawn,
-        split_host_port, substitute, LaunchConfig, LaunchError, NUT_LOG_DEFAULT,
+        docker_container_name, log_filter_or_default, preset_docker, preset_docker_with,
+        preset_polkajam, spawn, split_host_port, substitute, LaunchConfig, LaunchError,
+        NUT_LOG_DEFAULT,
     };
 
     fn test_config() -> LaunchConfig {
@@ -587,6 +613,22 @@ mod tests {
             ("::ffff:127.0.0.1", "40000")
         );
         assert_eq!(split_host_port("127.0.0.1:40000"), ("127.0.0.1", "40000"));
+    }
+
+    /// Extra flags land between `--network host` and the first `-v`, and an
+    /// empty value leaves the command exactly as it was: a stray double
+    /// space would be split into an empty argument by `spawn`.
+    #[test]
+    fn preset_docker_carries_extra_engine_flags() {
+        let cfg = test_config();
+        let with = preset_docker_with(&cfg, "m2-nut-test", "--security-opt seccomp=unconfined");
+        assert!(
+            with.contains("--network host --security-opt seccomp=unconfined -v "),
+            "extra flags belong to the engine, before the image: {with}"
+        );
+        let without = preset_docker_with(&cfg, "m2-nut-test", "");
+        assert!(without.contains("--network host -v "));
+        assert!(!without.contains("  "), "no empty argument: {without}");
     }
 
     #[test]
