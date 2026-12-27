@@ -19,6 +19,13 @@ on:
         required: false
         default: n0,n1,n2
         type: string
+      startup_timeout:
+        description: >-
+          Seconds to wait for the node to listen. 60 suits a native binary;
+          a node that starts a runtime of its own needs more.
+        required: false
+        default: "60"
+        type: string
       observe_secs:
         description: Seconds to watch the node for before grading.
         required: false
@@ -136,8 +143,14 @@ jobs:
         run: |
           set -euo pipefail
           cp "$DIST_DIR/polkajam" images/reference-polkajam/polkajam
-          docker build -t "$IMAGE" images/reference-polkajam
+          # Named: docker reads `Dockerfile`, not `Containerfile`.
+          docker build -t "$IMAGE" \
+            -f images/reference-polkajam/Containerfile \
+            images/reference-polkajam
 
+      # The session directory is absolute because the docker preset
+      # bind-mounts it, and a relative path is refused before the node starts.
+      #
       # Exit 1 is a node that failed rows, which is this workflow's output
       # rather than its failure. Exit 2 and above is the harness itself not
       # working, and that does fail the job.
@@ -149,16 +162,17 @@ jobs:
           NUT: ${{ matrix.nut.name }}
           SEED: ${{ inputs.seed }}
           OBSERVE_SECS: ${{ inputs.observe_secs }}
+          STARTUP_TIMEOUT: ${{ inputs.startup_timeout }}
           LANES: ${{ inputs.lanes }}
         run: |
           set -uo pipefail
           cargo run --quiet -p m2-runner -- \
             --preset docker \
-            --session-dir "sessions/ci-$NUT" \
+            --session-dir "$PWD/sessions/ci-$NUT" \
             --seed "$SEED" \
             --validator-index 5 \
             --base-port 40000 \
-            --startup-timeout 60 \
+            --startup-timeout "$STARTUP_TIMEOUT" \
             --observe-secs "$OBSERVE_SECS" \
             --lanes "$LANES"
           code=$?
