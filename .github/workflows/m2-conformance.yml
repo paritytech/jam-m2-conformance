@@ -41,9 +41,35 @@ permissions:
   contents: read
 
 jobs:
+  # The harness is the same on every row, so it is built once here and the
+  # binaries are handed to the matrix. Nothing in them is per-image.
+  build:
+    name: Build the harness
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The two binaries the grading rows run, and nothing else in the
+      # workspace. `dev-genesis.bin` is `include_bytes!`d, so neither needs
+      # a file from the checkout at run time.
+      - name: Build
+        run: cargo build --locked -p m2-runner -p m2-oracle-conformance
+
+      - name: Upload the binaries
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: harness-bins
+          path: |
+            target/debug/m2-runner
+            target/debug/m2-oracle-conformance
+          if-no-files-found: error
+
   grade:
     name: ${{ matrix.nut.name }}
     runs-on: ubuntu-latest
+    needs: build
     timeout-minutes: 45
     strategy:
       # One image's result says nothing about the other's, and a third
@@ -116,8 +142,14 @@ jobs:
           echo "dir=$PWD/third_party/dist/${name}" >> "$GITHUB_OUTPUT"
           echo "sha256=$got" >> "$GITHUB_OUTPUT"
 
-      - name: Build the harness
-        run: cargo build --workspace --locked
+      # An artifact is a zip, which does not carry the executable bit.
+      - name: Take the harness binaries
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: harness-bins
+          path: bin
+      - name: Make them executable
+        run: chmod +x bin/m2-runner bin/m2-oracle-conformance
 
       # The gate the oracle README promises: a published build is checked
       # against the protocol alone before any of its answers are trusted.
@@ -129,7 +161,17 @@ jobs:
         run: |
           set -euo pipefail
           "$DIST_DIR/polkajam-m2-oracle" --version
-          cargo run --quiet -p m2-oracle-conformance -- "$DIST_DIR/polkajam-m2-oracle"
+          ./bin/m2-oracle-conformance "$DIST_DIR/polkajam-m2-oracle"
+
+      # polkajam's PVM recompiler sandbox needs userfaultfd, which Ubuntu
+      # withholds from unprivileged processes. The container inherits the
+      # host's setting, so without this the node dies at `Reading state...`
+      # with EPERM and the runner reports only that nothing listened.
+      #
+      # x86_64 is where this bites: on aarch64 polkavm falls back to the
+      # interpreter and never asks for a userfaultfd.
+      - name: Allow unprivileged userfaultfd
+        run: sudo sysctl -w vm.unprivileged_userfaultfd=1
 
       # The Containerfile copies a binary in rather than building one, so the
       # context needs it. Taking it from the same tarball as the oracle makes
@@ -147,6 +189,11 @@ jobs:
           docker build -t "$IMAGE" \
             -f images/reference-polkajam/Containerfile \
             images/reference-polkajam
+          # A build can succeed without the image reaching the daemon's
+          # store, and `docker run` then reports it as a failed pull, which
+          # reads as a missing registry rather than a missing build.
+          docker image inspect "$IMAGE" > /dev/null
+          docker images "${IMAGE%%:*}"
 
       # The session directory is absolute because the docker preset
       # bind-mounts it, and a relative path is refused before the node starts.
@@ -166,7 +213,7 @@ jobs:
           LANES: ${{ inputs.lanes }}
         run: |
           set -uo pipefail
-          cargo run --quiet -p m2-runner -- \
+          ./bin/m2-runner \
             --preset docker \
             --session-dir "$PWD/sessions/ci-$NUT" \
             --seed "$SEED" \
@@ -180,6 +227,24 @@ jobs:
           if [ "$code" -ge 2 ]; then
             echo "the harness could not complete a run (exit $code)" >&2
             exit "$code"
+          fi
+
+      # The runner reports only that nothing listened. Every failure so far
+      # has been one line in here and absent from everything else printed.
+      - name: Show the node's log
+        if: always()
+        env:
+          NUT: ${{ matrix.nut.name }}
+        run: |
+          set -uo pipefail
+          log="sessions/ci-$NUT/logs/nut.stderr.log"
+          if [ -s "$log" ]; then
+            echo "::group::$log"
+            tail -n 100 "$log"
+            echo "::endgroup::"
+          else
+            echo "$log is missing or empty: the container wrote nothing."
+            echo "The engine refused the run before the node started."
           fi
 
       # Without this the job is green whatever the node did, and nobody looks
@@ -210,6 +275,13 @@ jobs:
               cat "$report"
             else
               echo "No report was written: the run did not reach grading."
+              log="sessions/ci-$NUT/logs/nut.stderr.log"
+              if [ -s "$log" ]; then
+                echo
+                echo '```'
+                tail -n 40 "$log"
+                echo '```'
+              fi
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
