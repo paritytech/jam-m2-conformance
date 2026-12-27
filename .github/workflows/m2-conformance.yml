@@ -219,7 +219,12 @@ jobs:
           STARTUP_TIMEOUT: ${{ inputs.startup_timeout }}
           LANES: ${{ inputs.lanes }}
         run: |
+          # `set +e` explicitly: a step's shell is `bash -e {0}`, so errexit
+          # arrives from the invocation and `set -uo pipefail` leaves it on.
+          # Without this the runner's exit 1 kills the step and the code
+          # below never runs, which is the opposite of what it says.
           set -uo pipefail
+          set +e
           ./bin/m2-runner \
             --preset docker \
             --session-dir "$PWD/sessions/ci-$NUT" \
@@ -228,8 +233,13 @@ jobs:
             --base-port 40000 \
             --startup-timeout "$STARTUP_TIMEOUT" \
             --observe-secs "$OBSERVE_SECS" \
-            --lanes "$LANES"
-          code=$?
+            --lanes "$LANES" 2>&1 | tee runner.log
+          code=${PIPESTATUS[0]}
+          # The runner's own stderr, which is where an internal error says
+          # why. Copied in after the run rather than written there during
+          # it, so it cannot race the layout the runner creates.
+          mkdir -p "sessions/ci-$NUT/logs"
+          cp runner.log "sessions/ci-$NUT/logs/runner.log"
           echo "code=$code" >> "$GITHUB_OUTPUT"
           if [ "$code" -ge 2 ]; then
             echo "the harness could not complete a run (exit $code)" >&2
@@ -253,6 +263,9 @@ jobs:
             echo "$log is missing or empty: the container wrote nothing."
             echo "The engine refused the run before the node started."
           fi
+          # An internal error is the harness failing, and it is said here
+          # and nowhere the node's log reaches.
+          grep -h "^m2-runner:" runner.log 2>/dev/null || true
 
       # Without this the job is green whatever the node did, and nobody looks
       # at an artifact to find out.
