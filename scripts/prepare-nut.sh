@@ -23,7 +23,9 @@ REPO=${POLKAJAM_REPO:-ssh://git@github.com/paritytech/polkajam.git}
 DEST=third_party/polkajam
 BIN=third_party/bin
 
-# The pin is declared by polkajam.pin, and by nothing else.
+# The pin is declared by polkajam.pin. oracle/Cargo.toml restates it, once
+# per polkajam dependency, and the check below holds the two together; that
+# restatement goes when `oracle/` does.
 #
 # It lived in oracle/Cargo.toml while `jam-node`'s `rev =` was the only
 # dependency forced to name a revision, then briefly in the workspace
@@ -35,6 +37,23 @@ BIN=third_party/bin
 PINNED=$(sed -n 's/^revision = \([0-9a-f]\{40\}\)$/\1/p' polkajam.pin | head -1)
 if [ -z "$PINNED" ]; then
     echo "could not read the polkajam revision from polkajam.pin" >&2
+    exit 1
+fi
+
+# oracle/Cargo.toml is what cargo actually builds the local oracle from, so a
+# pin move that misses it yields an oracle from the old engine. The
+# `--revision` check at the end of this script does catch that, but only
+# after a full jam-node build. Catch it here, where it costs a second.
+ORACLE_REVS=$(grep -o 'polkajam\.git", rev = "[0-9a-f]\{40\}"' oracle/Cargo.toml |
+    grep -o '[0-9a-f]\{40\}' | sort -u || true)
+if [ -z "$ORACLE_REVS" ]; then
+    echo "oracle/Cargo.toml names no polkajam revision at all." >&2
+    exit 1
+fi
+if [ "$ORACLE_REVS" != "$PINNED" ]; then
+    echo "polkajam.pin pins ${PINNED}, but oracle/Cargo.toml names:" >&2
+    echo "${ORACLE_REVS}" >&2
+    echo "Re-pin both together." >&2
     exit 1
 fi
 
