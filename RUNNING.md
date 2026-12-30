@@ -66,8 +66,8 @@ neither graded nor exercised, so an early run stays short and its failures stay
 readable.
 
 **What run 2 fails today**, so you can tell polkajam's open defects from your
-checkout being wrong. As of 2026-12-27 at pin `59f84d643`, three rows account
-for four hard failures (`sessions/remeasure-1227`, 686 checks, 563 hard
+checkout being wrong. As of 2026-12-28 at pin `952ee844b`, three rows account
+for four hard failures (`sessions/repin-952ee844b-2`, 635 checks, 505 hard
 passes). Each is a known node-side divergence with a section of `findings.md`
 behind it:
 
@@ -76,6 +76,13 @@ behind it:
 | `ce129_boundary_parent_before_child` | CE 129 serves its boundary nodes in hash-set order, so a node can precede its parent. Fixed upstream in polkajam#1459 (§87) |
 | `n5_accepted_the_negative_judgment` x2 | CE 145's format divergence. Fixed on polkajam's `feat/tranche-redesign`, not on main (§53) |
 | `n5_announcement_is_current_format` | the CE 144 wire format (§32), which the node will stop failing when the tranche redesign lands |
+
+Expect a run to show one or two rows beyond these. The N2 proxy and
+self-proxy rows, N4's shard-serve rows and N5's CE 147 serve row all fail
+intermittently, and which of them a run catches depends on what that run
+produced: two runs at this pin on the same seed gave six extra rows and then
+one. Check a surprising row against its history in `sessions/` before
+treating it as new.
 
 Two rows this list used to carry have since been fixed in the node, and a run
 that passes them has not skipped them. `n2_unknown_epoch_reset_observed`
@@ -89,7 +96,7 @@ One more row, `n4_ce141_invalid_assurance_cost_a_block`, appears in some runs
 and not others — it grades a slot the node owned and lost to a false assurance,
 and whether a run contains one depends on where the node's authoring turns
 fall. Three runs on the same pin and seed have now split on it: present,
-absent, present (§50), and it was absent again from `sessions/remeasure-1227`.
+absent, present (§50), and it has been absent from the three runs since.
 An intermittent row is not a flaky harness; it is a row whose subject a run
 may or may not produce, and the absence is reported as an absence.
 

@@ -7,11 +7,47 @@
 # back to published versions, nothing in any manifest named a revision any
 # more, and the pin had nowhere left to live (findings.md §60, §61).
 #
+# `oracle/Cargo.toml` is the exception that is still here: it restates the
+# revision once per polkajam dependency, and it is what cargo builds the
+# local oracle from. `scripts/prepare-nut.sh` refuses a pin the two disagree
+# about. That restatement goes when `oracle/` does.
+#
 # Everything downstream agrees with this value or fails:
 #   - `scripts/prepare-nut.sh` checks out polkajam here
 #   - the oracle binary's `--revision` must print it
 #   - the published crates below are diffed against this revision's source
-revision = 59f84d643652ecc1432fa86bc71e63aa37f548a7
+#   - `oracle_tag` below resolves to it in polkajam's own repository
+#
+# Moved here from 59f84d643 on 2026-12-27. That revision predated the oracle
+# crate -- this is the commit that added it, polkajam#1452 -- so no published
+# distribution built from it carries an oracle at all, and `oracle_tag` could
+# not have named a build that matched the pin. The gap is two commits: #1452,
+# and #1437, which tracks bad and discarded blocks and touches block import
+# and fork tracking. None of the three deviations below moved across it.
+revision = 952ee844baca3268399f7ee6020794c25e5569d7
+
+# The published distribution the oracle binary is taken from, and the digests
+# of the tarballs it ships in. A `nightly-<date>` tag is whatever trunk held
+# at 03:00 UTC that day, so a tag names a revision: this one names the
+# revision above, and is the first nightly that does.
+#
+# Both the tag and a digest are recorded because they answer different
+# questions. The tag says which build; the digest says which bytes, and a tag
+# is a name its publisher can move while a digest is not.
+# `.github/workflows/m2-conformance.yml` fetches by tag and refuses the
+# tarball when the digest does not match. Dispatching that workflow with a tag
+# given by hand skips the digest check, and it warns that it has. It runs on
+# x86_64 and reads only that digest; the aarch64 one is here for a local run
+# on an arm host, where the x86_64 tarball will not execute at all.
+#
+# The correspondence between this tag and the revision above cannot be checked
+# by asking the binary. The published oracle has no `--revision`: `--version`
+# reports the dist tag its build stamped in. So it is checked by resolving the
+# tag in polkajam's own repository, which is where `nightly-2026-12-24` was
+# read off the commit named above.
+oracle_tag = nightly-2026-12-24
+oracle_sha256_linux_x86_64 = 4ecf281c0693d6e4091b2cc8d63272704040ad08eee3dd83dbcfba2de9278f96
+oracle_sha256_linux_aarch64 = 38c3931adea850ebd90b0fbe5003157033039f73ffd39cac75b88b8d6184383d
 
 # The crates.io version the workspace depends on, and which must correspond
 # to the revision above.

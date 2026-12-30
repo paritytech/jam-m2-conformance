@@ -501,7 +501,7 @@ dependencies = [
 [[package]]
 name = "cargo-jam-build"
 version = "0.2.0"
-source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=59f84d643652ecc1432fa86bc71e63aa37f548a7#59f84d643652ecc1432fa86bc71e63aa37f548a7"
+source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=952ee844baca3268399f7ee6020794c25e5569d7#952ee844baca3268399f7ee6020794c25e5569d7"
 dependencies = [
  "anyhow",
  "blake2b_simd",
@@ -1520,7 +1520,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "jam-bootstrap-service-common"
 version = "0.2.0"
-source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=59f84d643652ecc1432fa86bc71e63aa37f548a7#59f84d643652ecc1432fa86bc71e63aa37f548a7"
+source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=952ee844baca3268399f7ee6020794c25e5569d7#952ee844baca3268399f7ee6020794c25e5569d7"
 dependencies = [
  "bounded-collections",
  "jam-codec",
@@ -1572,7 +1572,7 @@ dependencies = [
 [[package]]
 name = "jam-node"
 version = "0.2.0"
-source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=59f84d643652ecc1432fa86bc71e63aa37f548a7#59f84d643652ecc1432fa86bc71e63aa37f548a7"
+source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=952ee844baca3268399f7ee6020794c25e5569d7#952ee844baca3268399f7ee6020794c25e5569d7"
 dependencies = [
  "async-trait",
  "bimap",
@@ -1629,12 +1629,12 @@ dependencies = [
 [[package]]
 name = "jam-null-authorizer-bin"
 version = "0.2.0"
-source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=59f84d643652ecc1432fa86bc71e63aa37f548a7#59f84d643652ecc1432fa86bc71e63aa37f548a7"
+source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=952ee844baca3268399f7ee6020794c25e5569d7#952ee844baca3268399f7ee6020794c25e5569d7"
 
 [[package]]
 name = "jam-program-blob-common"
 version = "0.2.0"
-source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=59f84d643652ecc1432fa86bc71e63aa37f548a7#59f84d643652ecc1432fa86bc71e63aa37f548a7"
+source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=952ee844baca3268399f7ee6020794c25e5569d7#952ee844baca3268399f7ee6020794c25e5569d7"
 dependencies = [
  "jam-codec",
  "polkavm",
@@ -1643,7 +1643,7 @@ dependencies = [
 [[package]]
 name = "jam-std-common"
 version = "0.2.0"
-source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=59f84d643652ecc1432fa86bc71e63aa37f548a7#59f84d643652ecc1432fa86bc71e63aa37f548a7"
+source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=952ee844baca3268399f7ee6020794c25e5569d7#952ee844baca3268399f7ee6020794c25e5569d7"
 dependencies = [
  "ark-vrf",
  "arrayvec",
@@ -1669,7 +1669,7 @@ dependencies = [
 [[package]]
 name = "jam-types"
 version = "0.2.0"
-source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=59f84d643652ecc1432fa86bc71e63aa37f548a7#59f84d643652ecc1432fa86bc71e63aa37f548a7"
+source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=952ee844baca3268399f7ee6020794c25e5569d7#952ee844baca3268399f7ee6020794c25e5569d7"
 dependencies = [
  "atomic-traits",
  "base64 0.22.1",
@@ -3505,7 +3505,7 @@ dependencies = [
 [[package]]
 name = "trie"
 version = "0.2.0"
-source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=59f84d643652ecc1432fa86bc71e63aa37f548a7#59f84d643652ecc1432fa86bc71e63aa37f548a7"
+source = "git+ssh://git@github.com/paritytech/polkajam.git?rev=952ee844baca3268399f7ee6020794c25e5569d7#952ee844baca3268399f7ee6020794c25e5569d7"
 dependencies = [
  "blake2b_simd",
  "parking_lot",
