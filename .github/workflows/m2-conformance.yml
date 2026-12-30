@@ -92,6 +92,10 @@ jobs:
             build_from_dist: false
             image: ghcr.io/philoniare/jam-forge-m2
             container_args: ""
+          - name: jampy
+            build_from_dist: false
+            image: ghcr.io/dakk/jampy-node:0.8.1
+            container_args: ""
 
     steps:
       - name: Checkout
