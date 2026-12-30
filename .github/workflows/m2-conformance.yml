@@ -316,3 +316,69 @@ jobs:
           name: session-${{ matrix.nut.name }}
           path: sessions/ci-${{ matrix.nut.name }}
           if-no-files-found: warn
+
+  # Every row's session, turned into one page. `always()` because a graded
+  # hard failure is a result to publish, not a reason to skip publishing.
+  publish:
+    name: Publish the results page
+    needs: grade
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Pages wants to mint its own token and write a deployment.
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # One directory per row, named `session-<nut>`, which the renderer
+      # reads the team name out of.
+      - name: Take every session
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: session-*
+          path: artifacts
+
+      - name: Render the page
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          sessions=(artifacts/session-*)
+          if [ ${#sessions[@]} -eq 0 ]; then
+            echo "No session artifacts, so there is nothing to render." >&2
+            echo "Every row either failed before grading or uploaded nothing." >&2
+            exit 1
+          fi
+          mkdir -p public
+          python3 -I scripts/report-web.py public/index.html "${sessions[@]}" \
+            --pin polkajam.pin \
+            --repo "$GITHUB_REPOSITORY" \
+            --run-id "$GITHUB_RUN_ID" \
+            --title "JAM M2 conformance"
+          echo "rendered ${#sessions[@]} team(s)" >> "$GITHUB_STEP_SUMMARY"
+
+      # Uploaded on its own as well as deployed, so the page is reachable
+      # from a run whose Pages deployment is off or not yet configured.
+      - name: Upload the page
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: results-page
+          path: public/index.html
+          if-no-files-found: error
+
+      - name: Configure Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Pack the page for Pages
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: public
+
+      - name: Deploy to Pages
+        id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
