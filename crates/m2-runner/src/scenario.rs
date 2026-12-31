@@ -911,6 +911,9 @@ pub(crate) fn fabricated_run_ctx(
             }),
             nut_preferred_peers: vec![n0::PEER_1],
             emu_preferred_peers: Vec::new(),
+            // The fabricated log has no reachability moment to measure a grace
+            // from, and no unexpected dial in it to measure.
+            nut_fallback_after_ms: None,
             // A conforming node refuses by resetting the stream, so it ends
             // no connections.
             connection_ends: Vec::new(),

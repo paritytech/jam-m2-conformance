@@ -167,7 +167,7 @@ async fn grade_dialing(fault: SimFault) -> Vec<(&'static str, Outcome)> {
     );
     let obs = emu.obs();
     let obs = obs.lock().expect("the observation log");
-    let rows = (n0::preferred_initiator(nut_preferred, emu_preferred).run)(&obs)
+    let rows = (n0::preferred_initiator(nut_preferred, emu_preferred, None).run)(&obs)
         .into_iter()
         .map(|r| (r.name, r.outcome))
         .collect();

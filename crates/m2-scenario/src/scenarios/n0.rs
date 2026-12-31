@@ -170,7 +170,21 @@ pub fn alpn(wrong_alpn_rejected: bool) -> Check {
 /// expired first, so its absence is what "within the grace" means here. Reading
 /// it from the log beats comparing timestamps: it is recorded at the decision
 /// point, by the code that made the decision.
-pub fn preferred_initiator(nut_preferred: Vec<u16>, emu_preferred: Vec<u16>) -> Check {
+///
+/// The NUT gets the same grace, which is the whole of `simple.md:70-80`: "after
+/// a reasonable timeout (e.g. 5 seconds), the other validator may choose to
+/// initiate the connection". A node that waits out the grace and then dials is
+/// following the rule, not breaking it, so only a dial the node made before the
+/// grace could have expired is a breach. `fallback_after_ms` is that moment on
+/// the observation clock, the node's own reachability plus the grace; `None`
+/// leaves every unexpected dial a breach, which is what a log with no timing to
+/// go on can honestly say. Reported as issue #113: the harness dialled late and
+/// failed a node for the fallback the spec hands it.
+pub fn preferred_initiator(
+    nut_preferred: Vec<u16>,
+    emu_preferred: Vec<u16>,
+    fallback_after_ms: Option<u64>,
+) -> Check {
     check("preferred_initiator", Severity::Hard, move |obs| {
         let initiated = obs.peers_with(ObsKind::Other(NUT_INITIATED));
         let missing: Vec<u16> = nut_preferred
@@ -178,29 +192,58 @@ pub fn preferred_initiator(nut_preferred: Vec<u16>, emu_preferred: Vec<u16>) -> 
             .copied()
             .filter(|p| !initiated.contains(p))
             .collect();
-        let unexpected: Vec<u16> = emu_preferred
+        let mut too_early: Vec<u16> = Vec::new();
+        let mut after_grace: Vec<u16> = Vec::new();
+        for peer in emu_preferred
             .iter()
             .copied()
             .filter(|p| initiated.contains(p))
-            .collect();
+        {
+            let at = obs
+                .first_from(peer, ObsKind::Other(NUT_INITIATED))
+                .map(|o| o.at_ms);
+            match (fallback_after_ms, at) {
+                (Some(after), Some(at)) if at >= after => after_grace.push(peer),
+                _ => too_early.push(peer),
+            }
+        }
         let fell_back = obs.peers_with(ObsKind::Other(FALLBACK_DIAL));
-        vec![
+        let waited = too_early.is_empty();
+        let took_fallback = !after_grace.is_empty();
+        let mut rows = vec![
             log::check(
                 "nut_initiates_where_preferred",
                 missing.is_empty(),
                 Severity::Hard,
             ),
-            log::check(
+            log::check_detail(
                 "nut_waits_where_not_preferred",
-                unexpected.is_empty(),
+                waited,
                 Severity::Hard,
+                move || {
+                    format!(
+                        "the node dialled {too_early:?}, which the emulator is the preferred \
+                         initiator for, before the grace could have expired"
+                    )
+                },
             ),
             log::check(
                 "nut_initiates_within_grace",
                 fell_back.is_empty(),
                 Severity::Soft,
             ),
-        ]
+        ];
+        if took_fallback {
+            // Allowed, and worth a row: the node waited out the grace and dialled
+            // anyway, which `simple.md:70-80` permits. It usually means the
+            // emulator was slower to dial than the grace it hands the node.
+            rows.push(log::check(
+                "nut_fallback_dial_after_grace",
+                true,
+                Severity::Soft,
+            ));
+        }
+        rows
     })
 }
 
@@ -787,6 +830,11 @@ pub struct N0Ctx {
     /// Emulated peers the emulator is the preferred initiator for: it dials
     /// these, and the NUT should wait.
     pub emu_preferred_peers: Vec<u16>,
+    /// Observation-clock time from which a NUT dial to a peer it is not the
+    /// preferred initiator for is the fallback `simple.md:70-80` allows: the
+    /// node's reachability plus the grace. `None` outside a real run, where
+    /// there is no reachability moment to measure from.
+    pub nut_fallback_after_ms: Option<u64>,
     /// Connections that ended while the window was open, and why.
     pub connection_ends: Vec<ConnectionEnded>,
 }
@@ -799,6 +847,7 @@ pub fn all(ctx: &N0Ctx) -> Vec<Check> {
         preferred_initiator(
             ctx.nut_preferred_peers.clone(),
             ctx.emu_preferred_peers.clone(),
+            ctx.nut_fallback_after_ms,
         ),
         endpoint_decoding(),
         builder_slots(ctx.builder.clone()),
@@ -915,7 +964,14 @@ mod tests {
 
     fn initiator_check() -> Check {
         let (nut, emu) = split();
-        preferred_initiator(nut, emu)
+        preferred_initiator(nut, emu, None)
+    }
+
+    /// The same split, with the node's grace expiring at `after` on the
+    /// observation clock.
+    fn initiator_check_after(after: u64) -> Check {
+        let (nut, emu) = split();
+        preferred_initiator(nut, emu, Some(after))
     }
 
     fn outcome_of<'a>(results: &'a [CheckResult], name: &str) -> &'a Outcome {
@@ -957,6 +1013,63 @@ mod tests {
         assert_eq!(
             outcome_of(&results, "nut_initiates_where_preferred"),
             &Outcome::Fail(Severity::Hard)
+        );
+    }
+
+    /// Issue #113, the reporter's run: the node's server came up, it waited its
+    /// five seconds for the preferred initiator, and dialled at six. The
+    /// harness did not get to its own dial until seven. The node took the
+    /// fallback `simple.md:70-80` hands it, so the row must not fail it.
+    #[test]
+    fn a_dial_after_the_grace_is_the_fallback_the_spec_allows() {
+        let mut obs = ObsLog::new();
+        for peer in [0u16, 1, 2] {
+            obs.push(1000, ev(peer, ObsKind::Other(NUT_INITIATED), 1000));
+        }
+        obs.push(6000, ev(3, ObsKind::Other(NUT_INITIATED), 6000));
+        let results = run(&initiator_check_after(5000), &obs);
+        assert_eq!(
+            outcome_of(&results, "nut_waits_where_not_preferred"),
+            &Outcome::Pass,
+            "a dial after the grace is the fallback the spec allows"
+        );
+        assert!(
+            results
+                .iter()
+                .any(|r| r.name == "nut_fallback_dial_after_grace"),
+            "and it is still reported, because it says the emulator dialled late"
+        );
+        // The same log without a grace to measure against: this is what the row
+        // did to that node before, and what the fix has to stop doing.
+        assert_eq!(
+            outcome_of(
+                &run(&initiator_check(), &obs),
+                "nut_waits_where_not_preferred"
+            ),
+            &Outcome::Fail(Severity::Hard),
+            "timing-blind, the identical log fails a conforming node"
+        );
+    }
+
+    /// The row keeps its teeth: before the grace could have expired, a dial
+    /// where the node should have waited is the breach it always was.
+    #[test]
+    fn a_dial_before_the_grace_still_fails() {
+        let mut obs = ObsLog::new();
+        for peer in [0u16, 1, 2] {
+            obs.push(1000, ev(peer, ObsKind::Other(NUT_INITIATED), 1000));
+        }
+        obs.push(4000, ev(3, ObsKind::Other(NUT_INITIATED), 4000));
+        let results = run(&initiator_check_after(5000), &obs);
+        assert_eq!(
+            outcome_of(&results, "nut_waits_where_not_preferred"),
+            &Outcome::Fail(Severity::Hard)
+        );
+        assert!(
+            !results
+                .iter()
+                .any(|r| r.name == "nut_fallback_dial_after_grace"),
+            "and nothing claims it took the fallback"
         );
     }
 
@@ -1305,6 +1418,7 @@ mod tests {
             builder: None,
             nut_preferred_peers: vec![PEER_1],
             emu_preferred_peers: Vec::new(),
+            nut_fallback_after_ms: None,
             connection_ends: Vec::new(),
         });
         assert_eq!(checks.len(), 10);

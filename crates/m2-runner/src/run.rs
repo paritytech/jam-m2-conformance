@@ -140,6 +140,9 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
     // the conforming values, since it fabricates a conforming node.
     let mut handshake_completed = true;
     let mut wrong_alpn_rejected = true;
+    // Set once the node answers on its port; stays `None` in a dry run, where
+    // nothing dials and there is no moment to measure a grace from.
+    let mut nut_fallback_after_ms: Option<u64> = None;
     let mut builder: Option<n0::BuilderProbeFacts> = Some(n0::BuilderProbeFacts {
         attempted: connectivity::BUILDER_CONNECTIONS,
         accepted: connectivity::BUILDER_CONNECTIONS,
@@ -196,6 +199,13 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
                 cli.startup_timeout
             )));
         }
+
+        // The node is reachable from here, so this is the earliest its own
+        // grace can have started running. A dial it makes to a peer it is not
+        // preferred for is only a breach before this plus the grace; after it,
+        // `simple.md:70-80` hands the node the fallback (issue #113).
+        nut_fallback_after_ms =
+            Some(jamnp_s::trace::mono_ts() + connectivity::INITIATOR_GRACE.as_millis() as u64);
 
         let emu_addrs: Vec<SocketAddr> = emu_indices
             .iter()
@@ -788,6 +798,7 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
                     builder,
                     nut_preferred_peers: peers_of(&plan.wait_then_connect, &emu_indices),
                     emu_preferred_peers: peers_of(&plan.initiate_now, &emu_indices),
+                    nut_fallback_after_ms,
                     connection_ends,
                 },
             )
