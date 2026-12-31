@@ -78,6 +78,10 @@ was waiting on (§54).
 install, how to launch your node, how to read the report, and what the harness
 still cannot do for you. What follows here is the short form.
 
+**New here, bringing your own client: [CLIENTS.md](CLIENTS.md)** — the image
+contract, a first run, and the four lines that add your node to the graded
+matrix.
+
 ```sh
 cargo build --workspace
 
