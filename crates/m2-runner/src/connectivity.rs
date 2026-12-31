@@ -354,16 +354,21 @@ mod ce133_tests {
     /// rejects it. Rejecting it the same way on both connections is the rule
     /// being kept, not broken, whatever code the reset carries.
     #[test]
-    fn the_same_reset_on_both_connections_conforms() {
+    fn a_reset_on_both_connections_conforms_whatever_the_code() {
         assert!(ce133_not_worse(
             &Ce133Outcome::Reset(1),
             &Ce133Outcome::Reset(1)
         ));
-        // Including the code the old check demanded, which the spec never
-        // defined.
+        // The codes need not even match. The spec has no table of them, so no
+        // code means anything here and none is singled out: a reset is a
+        // reset, which is all `simple.md:117-120` says it is.
         assert!(ce133_not_worse(
-            &Ce133Outcome::Reset(0x100),
-            &Ce133Outcome::Reset(0x100)
+            &Ce133Outcome::Reset(1),
+            &Ce133Outcome::Reset(99)
+        ));
+        assert!(ce133_not_worse(
+            &Ce133Outcome::Reset(99),
+            &Ce133Outcome::Reset(1)
         ));
     }
 

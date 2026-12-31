@@ -9307,7 +9307,11 @@ both with code 1 and passes. A node that serves CE 133 only on ordinary
 connections still fails, which is the defect the row is for.
 
 The body is still a stand-in, and the first message now carries the `u16` core
-index the spec asks for. Judging a node's handling of a *package* was never
+index the spec asks for. `0x100` is gone from the crates entirely, the tests
+included: a test that named it would keep teaching the number, and the point
+is that no code means anything here. The remaining mentions are in this file
+and in `M2-status.md`, where they record what a node once sent, not what the
+harness asks of one. Judging a node's handling of a *package* was never
 this lane's job and still is not: that is N3.
 
 ### What this gives up
