@@ -212,7 +212,7 @@ mod tests {
     /// test that does not apply them is grading against the full set's 43
     /// bytes while the run it describes uses one.
     fn tiny() -> u16 {
-        jam_types::ProtocolParameters::tiny()
+        jamnp_s::params::fuzz()
             .apply()
             .expect("the tiny parameters are valid");
         jam_types::core_count()

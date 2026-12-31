@@ -173,7 +173,7 @@ impl RefChain {
         // oracle applies its own copy as it opens the session -- so a client
         // left on the `full` default would plan a 1023-validator run against
         // a 6-validator chain.
-        jam_types::ProtocolParameters::tiny().apply().map_err(|e| {
+        jamnp_s::params::fuzz().apply().map_err(|e| {
             ChainError::Chain(format!("failed to apply tiny protocol parameters: {e}"))
         })?;
         let validator_count = jam_types::max_val_count() as usize;
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn nut_index_outside_the_keyset_is_rejected() {
-        jam_types::ProtocolParameters::tiny()
+        jamnp_s::params::fuzz()
             .apply()
             .expect("tiny parameters are valid");
         let count = jam_types::max_val_count() as usize;

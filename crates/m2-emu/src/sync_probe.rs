@@ -35,7 +35,8 @@ const CE129_MAX_SIZE: u32 = 16 * 1024;
 ///
 /// The grid is computed over the whole set, so the count has to be the
 /// set's and not the number of peers this harness emulates.
-const VALIDATOR_COUNT: u16 = 6;
+/// The `fuzz` validator set (3C), tracking `jamnp_s::params::fuzz`.
+const VALIDATOR_COUNT: u16 = jamnp_s::params::fuzz().max_val_count() as u16;
 
 /// Seconds to let the node sync before asking it to serve.
 ///

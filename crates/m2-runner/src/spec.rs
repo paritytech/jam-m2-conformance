@@ -105,13 +105,14 @@ pub fn tiny_spec(
     ports: &[u16],
     anchor_slot: jam_types::Slot,
 ) -> Result<TinySpec, SpecError> {
-    if validator_ips.len() != 6 || ports.len() != 6 {
+    let want = jamnp_s::params::fuzz().max_val_count() as usize;
+    if validator_ips.len() != want || ports.len() != want {
         return Err(SpecError::ValidatorCount {
             ips: validator_ips.len(),
             ports: ports.len(),
         });
     }
-    jam_types::ProtocolParameters::tiny()
+    jamnp_s::params::fuzz()
         .apply()
         .map_err(SpecError::Parameters)?;
 
@@ -365,8 +366,8 @@ mod tests {
     use super::{m2_spec, tiny_spec, write_m2_spec, write_polkajam_spec};
 
     /// IPv4-mapped loopback (`::ffff:127.0.0.1`) per validator, as in DESIGN.md §7.
-    fn loopback_ips() -> [[u8; 16]; 6] {
-        let mut ips = [[0u8; 16]; 6];
+    fn loopback_ips() -> [[u8; 16]; VALIDATORS] {
+        let mut ips = [[0u8; 16]; VALIDATORS];
         for ip in ips.iter_mut() {
             ip[10] = 0xff;
             ip[11] = 0xff;
@@ -376,8 +377,15 @@ mod tests {
         ips
     }
 
-    fn ports() -> [u16; 6] {
-        [40000, 40001, 40002, 40003, 40004, 40005]
+    /// The `fuzz` set size, so the helpers track the parameters.
+    const VALIDATORS: usize = jamnp_s::params::fuzz().max_val_count() as usize;
+
+    fn ports() -> [u16; VALIDATORS] {
+        let mut p = [0u16; VALIDATORS];
+        for (i, port) in p.iter_mut().enumerate() {
+            *port = 40000 + i as u16;
+        }
+        p
     }
 
     /// Unique per-test temp dir, removed by `cleanup`.
@@ -510,7 +518,7 @@ mod tests {
         // too late to help. The test passed only when another test in the same
         // process had already applied them, so it failed whenever it ran alone
         // or first — a race on process-wide state, not a flake.
-        jam_types::ProtocolParameters::tiny()
+        jamnp_s::params::fuzz()
             .apply()
             .expect("tiny parameters apply");
         let anchor = m2_reference::chain::current_epoch_start_slot();

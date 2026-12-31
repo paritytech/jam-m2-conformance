@@ -11,6 +11,7 @@ pub mod clock;
 pub mod codec;
 pub mod endpoint;
 pub mod framing;
+pub mod params;
 pub mod preferred;
 pub mod proto;
 pub mod trace;

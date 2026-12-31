@@ -57,7 +57,7 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
     // plan was delivered into that window and rejected with "finality
     // lagging". Everything downstream applies these too; this call is the one
     // that happens first.
-    jam_types::ProtocolParameters::tiny()
+    jamnp_s::params::fuzz()
         .apply()
         .map_err(|e| internal(format!("failed to apply tiny protocol parameters: {e}")))?;
 
@@ -856,8 +856,11 @@ pub(crate) async fn run_once(cli: Cli) -> Result<Evaluation, RunError> {
     })
 }
 
-/// The tiny validator set: six validators, one of which is the NUT.
-const VALIDATOR_COUNT: usize = 6;
+/// The `fuzz` validator set, one of which is the NUT.
+///
+/// Derived rather than written down: the set is `3C`, so it follows the core
+/// count in [`jamnp_s::params::fuzz`] and cannot drift from it.
+const VALIDATOR_COUNT: usize = jamnp_s::params::fuzz().max_val_count() as usize;
 
 /// Validator indices the harness emulates: every index except the NUT's.
 ///
@@ -2466,8 +2469,8 @@ fn launch_config(
 }
 
 /// The six validators' IPv4-mapped loopback addresses (`::ffff:127.0.0.1`).
-fn loopback_ips() -> [[u8; 16]; 6] {
-    let mut ips = [[0u8; 16]; 6];
+fn loopback_ips() -> [[u8; 16]; VALIDATOR_COUNT] {
+    let mut ips = [[0u8; 16]; VALIDATOR_COUNT];
     for ip in ips.iter_mut() {
         ip[10] = 0xff;
         ip[11] = 0xff;
@@ -3056,7 +3059,7 @@ mod tests {
     /// finalize before it will accept a single ticket.
     #[test]
     fn the_genesis_anchor_uses_the_tiny_epoch_period() {
-        jam_types::ProtocolParameters::tiny()
+        jamnp_s::params::fuzz()
             .apply()
             .expect("tiny parameters apply");
         let period = jam_types::epoch_period();
@@ -3125,7 +3128,7 @@ mod tests {
     /// it had no need to.
     #[test]
     fn forwardable_phases_match_the_judged_rule() {
-        jam_types::ProtocolParameters::tiny()
+        jamnp_s::params::fuzz()
             .apply()
             .expect("tiny parameters apply");
         let period = jam_types::epoch_period();
@@ -3149,7 +3152,7 @@ mod tests {
     /// validator while faulting the node for not choosing another.
     #[test]
     fn proxy_rule_matches_the_reference() {
-        jam_types::ProtocolParameters::tiny()
+        jamnp_s::params::fuzz()
             .apply()
             .expect("tiny parameters apply");
         let val_count = usize::from(jam_types::max_val_count());
@@ -3183,7 +3186,7 @@ mod tests {
     /// slot and a late first slot owes no forward at all.
     #[test]
     fn a_late_window_is_traded_only_when_a_ticket_is_proxied_to_the_nut() {
-        jam_types::ProtocolParameters::tiny()
+        jamnp_s::params::fuzz()
             .apply()
             .expect("tiny parameters apply");
         let period = jam_types::epoch_period();
@@ -3243,7 +3246,7 @@ mod tests {
         // slots until the test is killed. That is a flake in the suite, not in
         // the harness -- `run` applies these first -- but it has aborted a
         // whole test run twice.
-        jam_types::ProtocolParameters::tiny()
+        jamnp_s::params::fuzz()
             .apply()
             .expect("tiny parameters apply");
         let chain = anchored_chain_for(40000, 5)?;
@@ -3303,7 +3306,7 @@ mod tests {
         base_port: u16,
         nut_index: usize,
     ) -> Result<RefChain, m2_reference::chain::ChainError> {
-        jam_types::ProtocolParameters::tiny()
+        jamnp_s::params::fuzz()
             .apply()
             .expect("tiny parameters apply");
         let oracle = m2_reference::oracle::Oracle::for_tests();

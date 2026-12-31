@@ -1666,7 +1666,7 @@ mod tests {
     use m2_scenario::dsl::ObsLog;
 
     fn tiny() {
-        jam_types::ProtocolParameters::tiny()
+        jamnp_s::params::fuzz()
             .apply()
             .expect("the tiny parameters are valid");
     }

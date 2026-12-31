@@ -298,17 +298,21 @@ mod tests {
     /// decoding against whatever the process last set.
     #[test]
     fn assurance_roundtrip() {
-        jam_types::ProtocolParameters::tiny()
+        crate::params::fuzz()
             .apply()
-            .expect("the tiny parameters are valid");
-        assert_eq!(bitfield_len(), 1, "two cores fit in one byte");
+            .expect("the fuzz parameters are valid");
+        // One bit per core, so the width follows the core count rather than a
+        // literal: `fuzz`'s seventeen cores need three bytes where `tiny`'s
+        // two needed one.
+        let width = (jam_types::core_count() as usize).div_ceil(8);
+        assert_eq!(bitfield_len(), width, "one bit per core, rounded up");
         let a = Assurance {
             anchor: HeaderHash::from([0x22; 32]),
-            bitfield: vec![0xcc],
+            bitfield: vec![0xcc; width],
             signature: sig64(0x10),
         };
         let bytes = a.encode();
-        assert_eq!(bytes.len(), 32 + 1 + 64);
+        assert_eq!(bytes.len(), 32 + width + 64);
         let mut input: &[u8] = &bytes[..];
         let decoded = Assurance::decode(&mut input).unwrap();
         assert!(
@@ -324,9 +328,9 @@ mod tests {
     /// moment the core count changes.
     #[test]
     fn assurance_truncated_errs() {
-        jam_types::ProtocolParameters::tiny()
+        crate::params::fuzz()
             .apply()
-            .expect("the tiny parameters are valid");
+            .expect("the fuzz parameters are valid");
         let full = 32 + bitfield_len() + 64;
         // Header hash only.
         let mut input: &[u8] = &[0x11; 32];

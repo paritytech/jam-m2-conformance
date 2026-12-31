@@ -614,7 +614,7 @@ mod tests {
             }),
             Ce141Assurance(Assurance {
                 anchor: HeaderHash::from([0x11; 32]),
-                bitfield: vec![0xaa],
+                bitfield: vec![0xaa; assurance_width()],
                 signature: sig64(),
             }),
             Ce142Announce(PreimageAnnouncement {
@@ -691,8 +691,17 @@ mod tests {
         ]
     }
 
+    /// One bit per core, rounded up: an assurance bitfield's width is not on
+    /// the wire, so it follows whatever parameters are in force.
+    fn assurance_width() -> usize {
+        (jam_types::core_count() as usize).div_ceil(8)
+    }
+
     #[test]
     fn decode_encode_roundtrips_every_protocol() {
+        crate::params::fuzz()
+            .apply()
+            .expect("the fuzz parameters are valid");
         for msg in all_decodable_messages() {
             let (kind, payload) = encode_message(&msg).unwrap();
             let decoded = decode_message(kind, &payload).unwrap();
@@ -910,7 +919,7 @@ mod tests {
 
         let assurance = Assurance {
             anchor: HeaderHash::from([0x11; 32]),
-            bitfield: vec![0xaa],
+            bitfield: vec![0xaa; assurance_width()],
             signature: [0u8; 64],
         }
         .encode();
