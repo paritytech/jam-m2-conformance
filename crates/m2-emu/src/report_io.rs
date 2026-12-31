@@ -316,6 +316,7 @@ pub async fn spawn_package_sender(
             connection_end: None,
             fault: lane_fault(plan.fault),
             co_guarantors: plan.co_guarantors.clone(),
+            prior_rotation: lane_prior_rotation(&plan.prior_rotation),
             imports_from: plan
                 .imports_from
                 .map(|from| m2_scenario::scenarios::n3::ImportedFrom {
@@ -745,6 +746,20 @@ fn lane_fault(
         SubmissionFault::Unauthorized => Lane::Unauthorized,
         SubmissionFault::ExtrinsicSizeMismatch => Lane::ExtrinsicSizeMismatch,
     })
+}
+
+/// The lane's mirror of the plan's previous-rotation finding, as
+/// [`lane_fault`] does for the fault itself.
+fn lane_prior_rotation(
+    prior: &m2_reference::reports::PriorRotation,
+) -> m2_scenario::scenarios::n3::PriorRotation {
+    use m2_reference::reports::PriorRotation as Plan;
+    use m2_scenario::scenarios::n3::PriorRotation as Lane;
+    match prior {
+        Plan::Held(co_guarantors) => Lane::Held(co_guarantors.clone()),
+        Plan::NotHeld => Lane::NotHeld,
+        Plan::Unresolved => Lane::Unresolved,
+    }
 }
 
 /// Slots before its distribution at which the report is composed.

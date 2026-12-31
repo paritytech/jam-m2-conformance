@@ -9023,3 +9023,61 @@ that node happened never to violate. Nothing in the harness could have
 revealed that, because the harness agreeing with polkajam is what it looks
 like either way. It took a second implementation, which is the argument for
 grading more than one.
+
+## 89. The not-a-guarantor fault names the core the node just left, and a conforming node may still guarantee it
+
+**Status:** fixed on `jv-n3-prior-rotation`, reported as issue
+[#78](https://github.com/paritytech/jam-m2-conformance/issues/78). The second
+defect in this suite found by someone else's node, after §88.
+
+`n3_ce{133,146}_not_a_guarantor_ignored` posed a package addressed to
+`(core + 1) % core_count()` and required the node to stay silent
+(`crates/m2-runner/src/run.rs:1262`, commented "deliberately the core it does
+*not* hold").
+
+On tiny that core is not an arbitrary other core. Six validators, two cores,
+and the core index turns every rotation, so the only core the node does not
+hold now is the one it held one rotation ago. Measured against the oracle
+rather than read off the formula: **12 of 12** within-epoch rotation steps,
+across all six validators, change the core, and in all 12 `(core + 1) % C` is
+the previous rotation's core.
+
+That matters because the graypaper lets a guarantee come from the previous
+rotation's guarantors (`reporting_assurance.tex:285-301`): the signing
+validators must have been assigned to the core in a timeslot in this block's
+rotation **or the previous one**. So a node that takes the package, dates the
+guarantee back a rotation and shares it with that rotation's co-guarantors is
+exercising a right the graypaper gives it, and the row failed it, hard.
+
+The lane already knew the shape of this hazard and aimed it at the wrong
+target. `run.rs:1250` says a package aimed at the core the NUT held before is
+"the not-a-guarantor fault by accident", and uses that to pick the assignment
+at the fault's own slot. The fault core itself was never checked against the
+same objection.
+
+### Why the obvious fix is not available
+
+The report proposed posing the fault for a core held in neither rotation.
+With two cores there is no such core: the one the node does not hold is the
+one it just left. The exception is the first rotation of an epoch, where the
+shuffle is redrawn, and there the assignment a rotation back often does not
+resolve at all. A fix along those lines would leave the row unexercised in
+most runs.
+
+### What the row asks now
+
+Where the share went, not whether there was one.
+
+- Silence passes, as before, and needs no assignment to judge.
+- A share confined to the validators who held that core alongside the NUT in
+  the previous rotation passes.
+- A share reaching anyone else fails, which is the defect the row was written
+  for.
+- When the assignment a rotation back does not resolve, the row is
+  unexercised rather than failed. A row that cannot fail for the reason it
+  names is not grading that reason, and guessing here would fail conforming
+  nodes exactly as the old row did.
+
+The harness cannot resolve an assignment at grading time, so the finding is
+computed when the submission is planned and carried on it, the same
+arrangement `fault` already uses.

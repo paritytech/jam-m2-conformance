@@ -91,6 +91,10 @@ pub struct ScheduledSubmission {
     /// the sender can apply the wire-level faults and the lane can say which
     /// rule it posed.
     pub fault: Option<SubmissionFault>,
+    /// Whether the NUT guaranteed `core` in the rotation before `slot`,
+    /// carried through for the same reason as `fault`: the lane cannot
+    /// resolve an assignment at grading time. See [`PriorRotation`].
+    pub prior_rotation: PriorRotation,
     /// The validators that hold `core` at `slot` alongside the NUT.
     ///
     /// Computed here, off the engine's assignment, because it is the set the
@@ -400,6 +404,37 @@ pub struct SubmissionSchedule {
     /// second job would put a second reason in front of every row that
     /// reads it.
     pub solicits: bool,
+    /// Whether the NUT guaranteed `core` in the rotation before `slot`.
+    ///
+    /// Only the `NotAGuarantor` fault reads it, and only because the fault
+    /// cannot be posed cleanly on a two-core chain. See [`PriorRotation`].
+    pub prior_rotation: PriorRotation,
+}
+
+/// Whether the NUT guaranteed a core in the rotation before a given slot.
+///
+/// The `NotAGuarantor` fault addresses a package to a core the NUT does not
+/// hold now. On tiny that is always the core it held one rotation ago -- six
+/// validators, two cores, and the core index turns every rotation, so the
+/// only core it does not hold is the one it just left. Measured: 12 of 12
+/// within-epoch rotation steps, across all six validators.
+///
+/// The graypaper lets a guarantee come from the previous rotation's
+/// guarantors (`reporting_assurance.tex:285-301`), so a node that takes such
+/// a package, dates the guarantee back a rotation and shares it with that
+/// rotation's co-guarantors is conforming. Demanding silence failed it
+/// (`findings.md` §89, issue #78).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PriorRotation {
+    /// The NUT guaranteed the core in the previous rotation, alongside these
+    /// validators -- the only peers a share of this package may reach.
+    Held(Vec<u16>),
+    /// It did not, so the package really is none of its business and any
+    /// share is a share it had no business making.
+    NotHeld,
+    /// The assignment that far back does not resolve, so the harness cannot
+    /// tell which of the two it was. The row says nothing rather than guess.
+    Unresolved,
 }
 
 /// A deliberate defect in a CE 133 submission (DESIGN §11 N3).
@@ -799,6 +834,7 @@ impl RefChain {
                         segments: Vec::new(),
                         import_proofs: Vec::new(),
                         fault: schedule.fault,
+                        prior_rotation: schedule.prior_rotation.clone(),
                         co_guarantors: schedule.co_guarantors.clone(),
                         exports_root: [0u8; 32],
                         exports_count: 0,
@@ -825,6 +861,7 @@ impl RefChain {
                 segments: Vec::new(),
                 import_proofs: Vec::new(),
                 fault: schedule.fault,
+                prior_rotation: schedule.prior_rotation.clone(),
                 co_guarantors: schedule.co_guarantors.clone(),
                 exports_root: work.report.package_spec.exports_root.0,
                 exports_count: work.report.package_spec.exports_count,
