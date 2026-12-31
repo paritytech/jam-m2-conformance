@@ -8979,3 +8979,47 @@ hashes the 64-byte node with blake2b-256 (`crates/trie/src/trie.rs:54`,
 (`:205-212`), and clears that bit when storing a left child's hash, keeping
 the real one in `tag` (`:240-241`). The convention the check assumed is the
 convention the node uses.
+
+## 88. A block full of the node's own tickets and owed ones was graded incomplete, and a third party found it
+
+**Status:** fixed on `jv-n1-own-ticket-room`, reported as issue
+[#102](https://github.com/paritytech/jam-m2-conformance/issues/102) against
+harness `d0fe845`. The first defect in this suite found by someone else's
+node.
+
+`n1_extrinsic_includes_delivered` required `min(owed, max_tickets_per_block)`
+owed tickets in every block (`crates/m2-scenario/src/scenarios/n1.rs:310`).
+That arithmetic assumes every slot in the ticket extrinsic is available to
+tickets the emulator delivered. It is not. The node under test is one of the
+six validators and runs the lottery itself, so a ticket of its own fills a
+slot in the same `BoundedVec`, and a block filled to the cap with a mix of
+both carried everything it had room for and failed anyway.
+
+The reporter's case: 11 owed, a cap of three, and a block holding three
+tickets, two owed and one of the node's own. The lane asked for three of the
+owed set, counted two, and called the block incomplete.
+
+**The suite had already decided this and did not carry it across.** The
+sibling check in the same function, `n1_extrinsic_no_undelivered`, counts the
+node's own tickets as legitimately in hand (`n1.rs:269`), under a comment
+saying its own tickets belong in its own blocks. So one check accepted an own
+ticket as legal to carry while the other penalised the room it took. Two
+readings of the same fact sat eight lines apart.
+
+The room owed tickets can claim is now the cap less what the node spent on
+its own. Only its own buy room: a ticket delivered too late to be obligatory
+still does not excuse leaving an obligatory one behind, which is the case
+§56 is about and is unchanged. The failure message names the own tickets now,
+so the arithmetic is legible without the source.
+
+### What it says about the suite
+
+polkajam never hit this. One failure of the check in 101 sessions, and that
+one was the delivery-lead problem in §56, so the row read as solid for the
+whole project. A node that picks tickets differently hit it in 5 of 20 runs.
+
+The lane was written against one node's behaviour and encoded an assumption
+that node happened never to violate. Nothing in the harness could have
+revealed that, because the harness agreeing with polkajam is what it looks
+like either way. It took a second implementation, which is the argument for
+grading more than one.
