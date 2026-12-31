@@ -7,16 +7,19 @@
 # back to published versions, nothing in any manifest named a revision any
 # more, and the pin had nowhere left to live (findings.md §60, §61).
 #
-# `oracle/Cargo.toml` is the exception that is still here: it restates the
-# revision once per polkajam dependency, and it is what cargo builds the
-# local oracle from. `scripts/prepare-nut.sh` refuses a pin the two disagree
-# about. That restatement goes when `oracle/` does.
+# It is the only declaration now. `oracle/Cargo.toml` was the standing
+# exception, restating the revision once per polkajam dependency, until the
+# local oracle was retired for the published one (findings.md §90).
 #
 # Everything downstream agrees with this value or fails:
 #   - `scripts/prepare-nut.sh` checks out polkajam here
-#   - the oracle binary's `--revision` must print it
 #   - the published crates below are diffed against this revision's source
 #   - `oracle_tag` below resolves to it in polkajam's own repository
+#
+# What the oracle binary itself can confirm is narrower, and deliberately so:
+# it reports the tag it was stamped with, not a revision, because a dozen
+# commits share a tag (findings.md §86). The digests below are what say which
+# build arrived.
 #
 # Moved here from 59f84d643 on 2026-12-27. That revision predated the oracle
 # crate -- this is the commit that added it, polkajam#1452 -- so no published

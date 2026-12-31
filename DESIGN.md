@@ -41,7 +41,7 @@ measurement (M3/M4); testing more than one NUT per run.
 |---|---|---|
 | JAMNP-S spec | `jam-np/simple.md` at **0657635 (2026-11-16)**, untagged | Only file in the repo. ALPN protocol version `1`. Every `simple.md:NNN` in this repository refers to that revision. Re-pinned from a96dc6b (2026-09-02) to aa0e2b8 (2026-10-26) on 2026-11-20 (findings.md §28: what the four hunks changed and what each cost), and from aa0e2b8 to 0657635 on 2026-12-02 (findings.md §49: an errata pass, nine lines, no line moved, no citation renumbered). **Diff, do not re-read, when moving to a newer one** — and renumber the citations mechanically against the old text rather than by eye, because most of them move by a constant that is not the one you would guess. |
 | Graypaper | **v0.8.1** (`gavofyork/graypaper`, tag `v0.8.1` = `b7044ad`, 2026-11-16), matching the node's GP version. The local `graypaper/` checkout is `ab320d0`, two release commits behind that tag and still reading `VERSION = 0.8.0`, but identical in text. Between v0.8.0 and v0.8.1 `auditing.tex` changed one line — the later-tranche threshold reads two entropy bytes against `65536·F` where 0.8.0 read one against `256·F` — and that line is already in the checkout. | Off-chain duties: `text/work_packages_and_reports.tex:15` (Honest Behavior), `guaranteeing.tex`, `assurance.tex`, `auditing.tex`, `best_chain.tex`, `safrole.tex`. |
-| Reference engine | `polkajam/crates/node` (`hazmat` feature), reached over a socket from `oracle/` | Authoring engine, STF import, state diff. `polkajam-fuzz` is read for its trace framing and mutation vocabulary (§8), not depended on. |
+| Reference engine | `polkajam/crates/node` (`hazmat` feature), reached over a socket from polkajam's `polkajam-m2-oracle` binary | Authoring engine, STF import, state diff. `polkajam-fuzz` is read for its trace framing and mutation vocabulary (§8), not depended on. |
 | Tiny parameters | `w3f/jamtestvectors` README | V=6, C=2, E=12, Y=10, N=3, rotation R=4, **EC recovery 3 shards**. |
 
 Tiny derived numbers used throughout: grid width W=⌊√6⌋=2 (rows {0,1},{2,3},{4,5}; columns
@@ -87,7 +87,7 @@ content` messages (`:122-130`). Stream kinds: UP 0; CE 128, 129, 131, 132, 133, 
 | `jam-m2-oracle-proto` | The wire protocol between the harness and the reference engine: a 4-byte LE length prefix and a JAM-codec message. The fuzz protocol's tags keep their numbers so a fuzz client can speak to the same socket; M2's start above them. Also the home of anything both sides must compute identically -- `proxy_index`, the dev bootstrap service id -- because a second implementation of such a rule is a divergence nothing will catch. |
 | `m2-oracle-conformance` | What any oracle speaking `jam-m2-oracle-proto` has to do, as checks that run against any binary: `cargo run -p m2-oracle-conformance -- path/to/an-oracle`. Framing, the handshake's three questions, session lifetime, the line between a caller's bug and the oracle falling over, that a reply is a function of its request, and that answers describing one thing agree with each other. It depends on the protocol crate and nothing else, so it cannot ask the engine what the right answer is -- which is the point, and a test keeps it that way (`findings.md` §84). |
 | `m2-reference` | A **client** of the reference engine: one connection, one session per chain. Reference chain state for the 6-validator net; authors blocks for emulated slots; signs tickets/guarantees with the five emulated keysets; refines work packages; imports NUT blocks and diffs state. Every one of those is a request; this crate holds no engine and does not depend on `jam-node`. |
-| `m2-oracle` (`oracle/`) | **Outside the workspace.** The reference engine behind a unix socket: the only crate that depends on `jam-node` and its `hazmat` feature, whose own documentation says its interfaces may change at any time. Built by `scripts/prepare-nut.sh` from the same polkajam revision as the node under test -- which is the whole basis for trusting its answers -- and it states that revision in its handshake. |
+| `polkajam-m2-oracle` | **Not in this repository.** The reference engine behind a unix socket: the only thing that depends on `jam-node` and its `hazmat` feature, whose own documentation says its interfaces may change at any time. It lives in polkajam's tree and ships with each nightly; `scripts/prepare-nut.sh` fetches it by the tag and digest in `polkajam.pin`, the same revision the node under test is built from, which is the whole basis for trusting its answers (`findings.md` §86, §90). |
 | `m2-emu` | The five emulated validators plus an optional builder / non-validator peer. One `jamnp-s` endpoint each; reactive handlers (serve CE 128/129/137/138/139/140/147/148/136/143; accept UP 0, CE 131/132/134/135/141/142/144/145/133/146); every inbound and outbound message goes to the observation log. Behaviour is data-driven by the scenario: `m2-emu` executes **no core protocol logic** — every value (report results, segments, shards, proofs) and every decision (audit verdicts, assurance bits) is computed once by `m2-reference` and injected; `m2-emu` only keeps per-peer state, frames, and signs. |
 | `m2-scenario` | Scenario model and scheduler: steps keyed by `(slot_rel, offset_ms)`; actions (emulated side) and expectations (NUT side) with severity; lanes are scenario collections. |
 | `m2-runner` | CLI: generates spec and keys, launches the NUT (command template / preset), runs the scenario, writes report and traces, sets the exit code. Carries `dev-genesis.bin`, the dev chain spec every run's genesis is patched out of, so that building a spec needs no oracle (§8, `findings.md` §80). |
@@ -377,8 +377,8 @@ spec adapter exists).
 
 ## 8. Reference engine: how it is reached, and required polkajam changes
 
-The engine is `jam_node::hazmat::AuthoringHarness`, and it runs **out of process**. `oracle/` is
-a binary outside this workspace that owns it and answers requests on a unix socket;
+The engine is `jam_node::hazmat::AuthoringHarness`, and it runs **out of process**.
+`polkajam-m2-oracle`, polkajam's own binary, owns it and answers requests on a unix socket;
 `m2-reference` is a client with a session per chain. Importing a foreign block is still
 `Chain::import_block(.., ImportParams::new_exec(hash))` (`node/src/chain/mod.rs:765`), now behind
 an `ImportInto` request.
@@ -391,9 +391,9 @@ pin.
 
 **The same-codec rule.** The two are also separate cargo trees with separate lockfiles, and they
 have resolved `jam-codec` differently once already -- the harness ending up laxer than the node it
-grades, with no error anywhere (`findings.md` §7). Both now pin `=0.1.2`, declared in the
-workspace root and in `oracle/Cargo.toml`, so a divergence is a resolver error rather than a
-silent one. The handshake still carries a probe, because a pin is a statement about one build and
+grades, with no error anywhere (`findings.md` §7). Both now pin `=0.1.2`, declared in this
+workspace root and in the oracle's manifest in polkajam's tree, so a divergence is a resolver
+error rather than a silent one. The handshake still carries a probe, because a pin is a statement about one build and
 this is a question about two: each side encodes a fixed set of compact integers and decodes a
 fixed set of canaries *with its own codec*, and the client refuses an oracle whose answers differ.
 Behaviour rather than a version string, because two builds can carry one number and act

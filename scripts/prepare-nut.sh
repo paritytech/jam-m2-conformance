@@ -23,9 +23,9 @@ REPO=${POLKAJAM_REPO:-ssh://git@github.com/paritytech/polkajam.git}
 DEST=third_party/polkajam
 BIN=third_party/bin
 
-# The pin is declared by polkajam.pin. oracle/Cargo.toml restates it, once
-# per polkajam dependency, and the check below holds the two together; that
-# restatement goes when `oracle/` does.
+# The pin is declared by polkajam.pin, and now by nothing else. That was the
+# claim all along and `oracle/Cargo.toml` was the standing exception to it
+# until the oracle was retired (findings.md 90).
 #
 # It lived in oracle/Cargo.toml while `jam-node`'s `rev =` was the only
 # dependency forced to name a revision, then briefly in the workspace
@@ -40,20 +40,28 @@ if [ -z "$PINNED" ]; then
     exit 1
 fi
 
-# oracle/Cargo.toml is what cargo actually builds the local oracle from, so a
-# pin move that misses it yields an oracle from the old engine. The
-# `--revision` check at the end of this script does catch that, but only
-# after a full jam-node build. Catch it here, where it costs a second.
-ORACLE_REVS=$(grep -o 'polkajam\.git", rev = "[0-9a-f]\{40\}"' oracle/Cargo.toml |
-    grep -o '[0-9a-f]\{40\}' | sort -u || true)
-if [ -z "$ORACLE_REVS" ]; then
-    echo "oracle/Cargo.toml names no polkajam revision at all." >&2
+# The oracle is fetched, not built, so its pin is a tag and a digest rather
+# than a revision: a published build reports the tag it was stamped with and
+# cannot report which commit it is (findings.md 86, 90). The digest is what
+# establishes *which* build this is; the tag only says where to look.
+ORACLE_TAG=$(sed -n 's/^oracle_tag = \(.*\)$/\1/p' polkajam.pin | head -1)
+if [ -z "$ORACLE_TAG" ]; then
+    echo "polkajam.pin records no oracle_tag, so there is nothing to fetch." >&2
     exit 1
 fi
-if [ "$ORACLE_REVS" != "$PINNED" ]; then
-    echo "polkajam.pin pins ${PINNED}, but oracle/Cargo.toml names:" >&2
-    echo "${ORACLE_REVS}" >&2
-    echo "Re-pin both together." >&2
+case "$(uname -m)" in
+    x86_64) ORACLE_ARCH=x86_64 ;;
+    aarch64 | arm64) ORACLE_ARCH=aarch64 ;;
+    *)
+        echo "no published oracle for $(uname -m); polkajam.pin records" >&2
+        echo "x86_64 and aarch64 only." >&2
+        exit 1
+        ;;
+esac
+ORACLE_SHA=$(sed -n "s/^oracle_sha256_linux_${ORACLE_ARCH} = \(.*\)$/\1/p" polkajam.pin | head -1)
+if [ -z "$ORACLE_SHA" ]; then
+    echo "polkajam.pin records no oracle_sha256_linux_${ORACLE_ARCH}." >&2
+    echo "Add one, or grade against a build nobody has vouched for." >&2
     exit 1
 fi
 
@@ -266,62 +274,84 @@ fi
 
 cargo build --release --manifest-path "$DEST/Cargo.toml" --bin polkajam
 
-# The oracle is outside the workspace and has its own lockfile and target
-# directory, so it is a separate build. It is pinned to $PINNED by its own
-# manifest; the agreement with the checkout above was already checked.
+# The oracle is polkajam's own binary now, published with the rest of a
+# nightly, so this fetches it rather than building it (findings.md 86, 90).
+# Its own empty directory, and nothing in it runs until the digest below has
+# vouched for it.
+DIST="third_party/dist"
+ORACLE_NAME="polkajam-${ORACLE_TAG}-linux-${ORACLE_ARCH}"
 echo
-echo "building the oracle at $PINNED"
-cargo build --release --manifest-path oracle/Cargo.toml --bin m2-oracle
+echo "fetching the oracle: ${ORACLE_NAME}"
+rm -rf "$DIST"
+mkdir -p "$DIST"
+curl --proto '=https' --tlsv1.2 -sSfL --retry 3 -o "${DIST}/${ORACLE_NAME}.tgz" \
+    "https://github.com/paritytech/polkajam-releases/releases/download/${ORACLE_TAG}/${ORACLE_NAME}.tgz"
 
-# The oracle takes `jam-m2-oracle-proto` from crates.io; the harness compiles
-# the copy in `crates/`. That is the arrangement the crate was published for,
-# and it opens a gap the two sides of the socket cannot see.
-#
-# Editing the local crate changes what the harness speaks and leaves the
-# oracle on the published version. The handshake catches a *shape* change --
-# that is what `ShapeProbe` and `CodecProbe` are for -- but not a change in
-# what a message means, and not a new variant the other side will simply
-# never send. This is `findings.md` §6 in our own code: the version is not
-# the guarantee, the bytes are, so compare the bytes.
-#
-# A version mismatch is the ordinary case after a protocol change, and the
-# answer is to publish and bump the pin together.
-PROTO_VER=$(sed -n 's/^jam-m2-oracle-proto = "=\([0-9.]*\)"$/\1/p' oracle/Cargo.toml | head -1)
-if [ -z "$PROTO_VER" ]; then
-    echo "could not read the jam-m2-oracle-proto version from oracle/Cargo.toml." >&2
-    echo "It should read: jam-m2-oracle-proto = \"=<version>\"" >&2
+# This is the whole provenance story. A published build reports the tag it
+# was stamped with, which a dozen commits share, so the tag cannot say which
+# build this is and the file's hash is the only thing that can.
+GOT=$(sha256sum "${DIST}/${ORACLE_NAME}.tgz" | cut -d' ' -f1)
+if [ "$GOT" != "$ORACLE_SHA" ]; then
+    echo "polkajam.pin wants sha256 ${ORACLE_SHA} for ${ORACLE_NAME}.tgz," >&2
+    echo "got ${GOT}." >&2
+    echo "Either the release was replaced or the pin is stale; do not grade" >&2
+    echo "against a build nobody has vouched for." >&2
     exit 1
 fi
-PROTO_SRC=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -maxdepth 2 -type d \
-    -name "jam-m2-oracle-proto-${PROTO_VER}" 2>/dev/null | head -1)
-if [ -z "$PROTO_SRC" ]; then
-    echo "the oracle pins jam-m2-oracle-proto ${PROTO_VER}, but no copy of it is" >&2
-    echo "in the registry cache -- so the build above did not use the registry." >&2
-    exit 1
-fi
-if ! diff -q "$PROTO_SRC/src/lib.rs" crates/jam-m2-oracle-proto/src/lib.rs >/dev/null; then
-    echo "jam-m2-oracle-proto ${PROTO_VER} on crates.io is not the crate in" >&2
-    echo "crates/jam-m2-oracle-proto. The oracle and the harness would speak" >&2
-    echo "different protocols over the same socket." >&2
-    echo >&2
-    diff "$PROTO_SRC/src/lib.rs" crates/jam-m2-oracle-proto/src/lib.rs | head -20 >&2
-    echo >&2
-    echo "Publish the local crate and move oracle/Cargo.toml's pin to match." >&2
-    exit 1
-fi
-echo "jam-m2-oracle-proto ${PROTO_VER} from crates.io matches crates/"
+echo "sha256 ${GOT}, as pinned"
+tar -xzf "${DIST}/${ORACLE_NAME}.tgz" -C "$DIST"
 
 mkdir -p "$BIN"
 cp -f "$DEST/target/release/polkajam" "$BIN/polkajam"
-cp -f oracle/target/release/m2-oracle "$BIN/m2-oracle"
+# Published as `polkajam-m2-oracle`, installed as `m2-oracle`: the name the
+# harness looks for by default (`m2-reference/src/oracle.rs:33`), so nothing
+# downstream has to know the binary changed hands.
+cp -f "${DIST}/${ORACLE_NAME}/polkajam-m2-oracle" "$BIN/m2-oracle"
+chmod +x "$BIN/m2-oracle"
 
-# Fail here rather than three hours into a run: a binary that cannot say
-# which revision it is cannot be trusted to grade one.
-STAMPED=$("$BIN/m2-oracle" --revision)
-if [ "$STAMPED" != "$PINNED" ]; then
-    echo "the oracle reports revision ${STAMPED}, not the pinned ${PINNED}" >&2
+# Fail here rather than three hours into a run.
+#
+# This used to compare `--revision` against the pin. A published build cannot
+# answer that: it reports the tag `build-dist.sh` stamped in, and a dozen
+# commits share a tag (findings.md 86). The digest above is what says which
+# build this is, so what is left to check here is that the binary is the one
+# the digest vouched for and speaks a protocol this harness understands.
+STAMPED=$("$BIN/m2-oracle" --version)
+echo "$STAMPED" | sed 's/^/  /'
+if ! echo "$STAMPED" | grep -q "^engine ${ORACLE_TAG}"; then
+    echo "the oracle reports an engine that is not ${ORACLE_TAG}:" >&2
+    echo "$STAMPED" >&2
     exit 1
 fi
+
+# The oracle takes `jam-m2-oracle-proto` from crates.io; the harness compiles
+# the copy in `crates/`. That is the arrangement the crate was published for,
+# and it opens a gap the two sides of the socket cannot see: editing the
+# local crate changes what the harness speaks and leaves the oracle on the
+# published version.
+#
+# Comparing the sources is no longer available -- there is no local oracle
+# manifest naming a version to look up -- so compare what each side says the
+# protocol is. `m2-oracle-conformance` then holds the binary to that protocol
+# in full, which is the gate the oracle README promises and the one failure a
+# fetched oracle can have that a built one cannot: a nightly that moved the
+# protocol on.
+WANT_PROTO=$(sed -n 's/^pub const PROTOCOL_VERSION: [a-z0-9]* = \([0-9]*\);$/\1/p' \
+    crates/jam-m2-oracle-proto/src/lib.rs | head -1)
+if [ -z "$WANT_PROTO" ]; then
+    echo "could not read PROTOCOL_VERSION from crates/jam-m2-oracle-proto." >&2
+    exit 1
+fi
+if ! echo "$STAMPED" | grep -q "^protocol ${WANT_PROTO}$"; then
+    echo "the harness speaks protocol ${WANT_PROTO}; the oracle reports:" >&2
+    echo "$STAMPED" | grep '^protocol' >&2
+    echo "Publish the local crate and move oracle_tag to a nightly that has it." >&2
+    exit 1
+fi
+
+echo "grading the oracle against the protocol"
+cargo build --release -p m2-oracle-conformance
+./target/release/m2-oracle-conformance "$BIN/m2-oracle"
 
 # The harness builds every run's genesis from a checked-in copy of the dev
 # spec rather than asking the oracle for it (findings.md 80), and a copy

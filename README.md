@@ -65,8 +65,8 @@ was waiting on (§54).
 | `jamnp-s` | Independent JAMNP-S: QUIC/TLS endpoint (quinn 0.11 + rustls), Ed25519 cert + custom SAN, ALPN `jamnp-s/1/<8hex>[/builder]`, preferred-initiator rule, kind-once stream framing (`u32 LE` messages), typed codecs for every UP/CE protocol (UP 0, CE 128–148), message trace recorder, and the `transport` and `clock` boundaries (QUIC or an in-process mock; the machine's clock or a virtual one) that everything above it speaks through. |
 | `jam-m2-oracle-proto` | The wire protocol between the harness and the reference oracle: a 4-byte length prefix and a JAM-codec message, with the fuzz protocol's own tags kept where they were. Depends on `jam-codec` and `thiserror` and nothing else, deliberately: it is the one crate here meant to be taken by another tree, whether that is polkajam building the oracle or somebody writing their own (`findings.md` §78). The three places it required polkajam for no reason -- a filesystem path to the spec, a field named for polkajam's revision, and the dev genesis -- are gone (`findings.md` §80). |
 | `m2-oracle-conformance` | What any oracle speaking `jam-m2-oracle-proto` has to do, as checks that run against any binary: `cargo run -p m2-oracle-conformance -- path/to/an-oracle`. Framing, the handshake's three questions, session lifetime, the line between a caller's bug and the oracle falling over, that a reply is a function of its request, and that answers describing one thing agree with each other. It depends on the protocol crate and nothing else, so it cannot ask the engine what the right answer is -- which is the point, and a test keeps it that way (`findings.md` §84). |
-| `m2-reference` | Client of the reference oracle: `RefChain` (tiny 6-validator chain, deterministic authoring of emulated slots), NUT-block import + state diff (`import.rs`/`state.rs`), ticket generation/planning/verification (`tickets.rs`), work packages and guaranteed reports (`reports.rs`), erasure-coded bundles and segment justifications (`availability.rs`). Holds a connection and a session id; the engine itself is in `oracle/`. |
-| `oracle/` | **Outside the workspace.** The reference engine, behind a unix socket: the one crate that depends on polkajam's `jam-node` and its `hazmat` feature. Built by `scripts/prepare-nut.sh` from the same revision as the node under test, which is what makes its answers a standard to grade that node by. It takes `jam-m2-oracle-proto` from crates.io rather than from `crates/`, which is the arrangement that lets it leave this repository; `prepare-nut.sh` diffs the registry copy against the local source so the two cannot drift (`findings.md` §85). |
+| `m2-reference` | Client of the reference oracle: `RefChain` (tiny 6-validator chain, deterministic authoring of emulated slots), NUT-block import + state diff (`import.rs`/`state.rs`), ticket generation/planning/verification (`tickets.rs`), work packages and guaranteed reports (`reports.rs`), erasure-coded bundles and segment justifications (`availability.rs`). Holds a connection and a session id; the engine itself is polkajam's `polkajam-m2-oracle` binary. |
+| `jam-m2-oracle-proto` | The wire protocol between the harness and the oracle, published to crates.io so an oracle written by anyone can speak it. The reference engine itself is **not here**: it is polkajam's `polkajam-m2-oracle` binary, fetched by `scripts/prepare-nut.sh` from the tag and digest in `polkajam.pin` (`findings.md` §85, §86, §90). |
 | `m2-emu` | Five emulated validators (skeletons — no core logic; all values/decisions injected from `m2-reference`): UP 0 announce, CE 128/129 serve, NUT-block fetch (N1), CE 131/132 ticket send/receive (N2), CE 133/146 submission and CE 134/135 share and report receive (N3), CE 137–140 and CE 148 fetch with CE 141 assurances (N4), CE 142/143 preimage announce and serve (N6), CE 144 announcements and CE 145 judgments received, CE 145 negative judgments published, CE 136 reports and CE 147 bundles served, and CE 147 bundle requests made (N5), and `robustness.rs` — the one module that speaks the protocol *wrongly* on purpose, for N7. |
 | `m2-scenario` | The §5 DSL (`check`/`expect_subseq`/`log::check`) + hard-coded lanes: `n0.rs` (10 checks), `n1.rs` (6), `n2.rs` (8), `n3.rs` (6), `n4.rs` (6), `n5.rs` (21), `n6.rs` (3), `n7.rs` (7). A check reports one row per thing it graded, so a run's row count is far larger than its check count. |
 | `m2-runner` | CLI: keygen → spec → NUT launch (docker/polkajam presets) → connectivity → scenario (N0–N7) → `report.md`/`findings.json`/trace → exit code. For N7 it also drives the provocations and, on an N7-only run, the kill-and-restart. |
@@ -371,41 +371,47 @@ as one. `prepare-nut.sh` diffs the published sources against the checkout on
 every prepare and refuses to build if they differ; findings.md §6 has the
 four runs of that check and what each found.
 
-The reference oracle (`oracle/`) is **outside the workspace** and keeps its
-git pin, permanently: it needs `jam_node::hazmat`, and `jam-node` is not
-published -- crates.io has the name at 0.0.0, a single `main.rs` printing
-"Hello, world!". `prepare-nut.sh` reads the revision from the workspace
-`Cargo.toml`, which has declared it since the three published crates went
-back to git dependencies at the pin (§6.1), and refuses to build unless each
-of them matches that revision's code, file for file. The oracle's manifest
-was the declarer until 2026-12-09; it is held to the same value while it is
-here, but it is no longer the thing that states it, so the oracle can be
-moved without the pin losing its anchor. (Two guards ago it looked for `jam-node` in the workspace
-manifest, which has never had one, so it read an empty string and could not
-fire; the guard after that compared revision strings, which the workspace
-stopped having.) The one that would drift quietly is
-`jam-bootstrap-service-common`: the other two decode the node's own bytes
-and would fail loudly, while a drifted payload shape encodes an instruction
-the running service misreads, with every row still green. It produces both
-binaries, from one revision, so the node under test and the engine that
-grades it are the same build:
+The reference oracle is **polkajam's own binary**, `polkajam-m2-oracle`,
+published with each nightly. It needs `jam_node::hazmat`, and `jam-node` is
+not published -- crates.io has the name at 0.0.0, a single `main.rs` printing
+"Hello, world!" -- so for a long time it lived here as `oracle/`, a seventh
+crate outside the workspace with its own lockfile and its own copy of the
+pin. It left in polkajam#1452 and the copy here was retired after
+(`findings.md` §86, §90).
+
+`prepare-nut.sh` fetches it by `oracle_tag` and verifies the tarball against
+the digest `polkajam.pin` records for the host's architecture. The digest is
+the whole provenance story: a published build reports the tag it was stamped
+with, and a dozen commits share a tag, so the tag says where to look and the
+hash says which build arrived. The script then holds the binary to the
+protocol the harness compiles, and runs `m2-oracle-conformance` against it.
+
+`prepare-nut.sh` reads the revision from `polkajam.pin`, and refuses to build
+unless each published polkajam crate matches that revision's code, file for
+file. The oracle's manifest was the declarer until 2026-12-09, and the
+standing exception to "`polkajam.pin` declares it" until the crate went.
+(Two guards ago it looked for `jam-node` in the workspace manifest, which has
+never had one, so it read an empty string and could not fire; the guard after
+that compared revision strings, which the workspace stopped having.) The one
+that would drift quietly is `jam-bootstrap-service-common`: the other two
+decode the node's own bytes and would fail loudly, while a drifted payload
+shape encodes an instruction the running service misreads, with every row
+still green.
+
+It produces both binaries, the node under test built from the pinned
+revision and the oracle fetched from the tag that revision carries:
 
 ```sh
 ./scripts/prepare-nut.sh        # third_party/bin/{polkajam,m2-oracle}
 export PATH="$PWD/third_party/bin:$PATH"
 ```
 
-Being outside the workspace also means `cargo check --workspace` does not
-compile it. On a re-pin, check the seventh crate by hand before trusting a
-green workspace, or the first sign that the oracle's source no longer builds
-is `prepare-nut.sh` failing partway through a ten-minute node build --
-surfacing as tests failing against an oracle binary still built from the old
-pin, which reads like the re-pin broke the thing those tests cover
-(`findings.md` §44):
+`cargo check --workspace` now covers everything this repository builds; the
+seventh crate that it used to miss is gone (`findings.md` §44 is closed by
+§90).
 
 ```sh
 cargo check --workspace --all-targets
-cargo check --manifest-path oracle/Cargo.toml
 ```
 
 Two trees also mean two lockfiles, and both ask for `jam-codec` -- the codec
@@ -591,8 +597,8 @@ behaviour above is what a node *before* that commit does, and the three
 `n4_ce141_invalid_assurance_cost_a_block` rows in runs up to and including
 `ce135-incl-1` are measuring a fixed defect against the old pin.
 
-**The pin is on upstream main.** `polkajam.pin` declares it, and
-`oracle/Cargo.toml` restates it until `oracle/` goes: polkajam `952ee844b`
+**The pin is on upstream main**, and `polkajam.pin` is now the only thing
+that declares it: polkajam `952ee844b`
 (`polkajam 0.2.0`, GP 0.8.1) as of 2026-12-27, which exports four things the
 harness cannot do without.
 `hazmat::availability::our_shard_index` and `availability_shard_indices`
