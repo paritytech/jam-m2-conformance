@@ -63,6 +63,27 @@ fn declared() -> Vec<(String, String)> {
     found
 }
 
+/// The version is stated here, not inherited from the workspace.
+///
+/// A published crate's number is a claim about its own compatibility.
+/// Inheriting would have tied it to a harness release, which says nothing
+/// about whether the protocol changed, and would publish a byte-identical
+/// protocol under a new number every time the workspace bumped.
+#[test]
+fn the_protocol_crate_sets_its_own_version() {
+    let manifest = include_str!("../Cargo.toml");
+    assert!(
+        !manifest.contains("version.workspace"),
+        "the published crate must state its own version, not inherit the workspace's"
+    );
+    assert!(
+        manifest
+            .lines()
+            .any(|l| l.trim_start().starts_with("version = \"")),
+        "and it must state one"
+    );
+}
+
 #[test]
 fn the_protocol_crate_depends_on_nothing_outside_crates_io() {
     for (name, text) in declared() {

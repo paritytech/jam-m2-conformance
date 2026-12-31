@@ -21,8 +21,8 @@ repository = "https://github.com/paritytech/jam-m2-conformance"
 # carries (DESIGN.md §8). Nothing from polkajam is vendored into this
 # repository.
 #
-# `jam-node` is **not** here. The reference engine runs out of process, in
-# `oracle/`, which is outside this workspace and is the only thing that
+# `jam-node` is **not** here. The reference engine runs out of process, as
+# polkajam's own `polkajam-m2-oracle` binary, which is the only thing that
 # depends on the node crate and its `hazmat` feature -- whose own docs say
 # its interfaces may change at any time. What is left here are the types and
 # the codecs the harness needs to read what comes off the wire, and the dev
@@ -77,9 +77,10 @@ repository = "https://github.com/paritytech/jam-m2-conformance"
 # `CodecProbe` catches that at the handshake and refuses to start; this
 # catches it at `cargo build`, which is earlier and says so in one line.
 #
-# `oracle/Cargo.toml` carries the same pin for the same reason, and the two
-# have to move together. `crates/jam-m2-oracle-proto` deliberately does not --
-# see the note there.
+# The oracle carries the same pin for the same reason, in polkajam's tree
+# now; `scripts/prepare-nut.sh` holds the two together by comparing the
+# protocol each side reports. `crates/jam-m2-oracle-proto` deliberately does
+# not pin this way -- see the note there.
 codec = { package = "jam-codec", version = "=0.1.2", default-features = false, features = ["derive", "max-encoded-len"] }
 
 jam-types = "0.2.0"
@@ -106,8 +107,8 @@ rand = "0.8"
 [profile.release]
 opt-level = 2
 
-# Ring-VRF proving was the harness's one hot path, and it is now the oracle's:
-# `oracle/Cargo.toml` carries this override for itself. What is left in this
+# Ring-VRF proving was the harness's one hot path, and it is now the
+# oracle's, which carries its own profile in polkajam's tree. What is left in this
 # workspace is signature *verification* and the codecs, which are not free
 # either -- a lane verifies every ticket it was sent -- so the dependencies
 # stay optimized while our own crates keep full debug info.

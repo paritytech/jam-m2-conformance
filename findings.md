@@ -9081,3 +9081,62 @@ Where the share went, not whether there was one.
 The harness cannot resolve an assignment at grading time, so the finding is
 computed when the submission is planned and carried on it, the same
 arrangement `fault` already uses.
+
+## 90. The oracle is fetched, not built, and the genesis fixture had to move with it
+
+**Status:** `oracle/` is deleted. `scripts/prepare-nut.sh` fetches polkajam's
+published `polkajam-m2-oracle` and verifies it against the digest in
+`polkajam.pin`. Closes the plan in §86 and the standing exception in §44.
+
+§85 published the protocol, §86 moved the oracle into polkajam's tree. This
+is the part left here: stop building a local copy, fetch the published one,
+and delete the seventh crate.
+
+The fetch is by `oracle_tag` and the per-architecture digest `polkajam.pin`
+records. The digest is the whole provenance story, not a formality. A
+published build reports the tag `build-dist.sh` stamped into it and cannot
+report a revision, because a dozen commits share a tag (§86). So the old
+check, `m2-oracle --revision` against the pin, had nothing to compare and is
+gone. What replaces it: the tarball's hash against the pin, the binary's
+`engine` line against the tag, its `protocol` line against the
+`PROTOCOL_VERSION` this workspace compiles, and `m2-oracle-conformance`
+against the binary in full.
+
+That last one also replaces the source diff §85 relied on. `prepare-nut.sh`
+used to diff the registry copy of `jam-m2-oracle-proto` against `crates/`,
+which needed a local oracle manifest naming a version to look up. There is
+no such manifest now, so the comparison is between what each side says the
+protocol is, and then the conformance suite holds the binary to it.
+
+### The fixture held a blob no shipped binary has
+
+`crates/m2-runner/dev-genesis.bin` is the genesis every run is built from
+(§80), and `prepare-nut.sh` and `tests/dev_genesis_it.rs` both held it to
+being what a live oracle answers. Both passed at the pin, against the local
+oracle. The published oracle at the same revision answers differently:
+146,715 bytes against 148,788, differing from byte 753, 138,008 bytes apart.
+
+Same commit, different build. §86 recorded the cause while describing the
+move: `cargo-jam-build` keys on `DEBUG`, baking the PVM blobs in with
+`include_bytes!` when `debug = false` and building them at runtime
+otherwise. The dist profile takes the first path, a local build the second,
+and the bootstrap-service blob in the genesis differs accordingly.
+
+Runs never noticed, and could not have. `Open` carries the spec's bytes, so
+the oracle authors against the genesis it is handed rather than its own
+default; the oracle's default is only ever read by the two staleness checks.
+That is why CI has been grading cleanly against a fetched oracle while the
+fixture held a blob that oracle does not contain.
+
+The fixture is regenerated from the published oracle, which is the one the
+checks were always trying to track: the live oracle is the dist build now,
+permanently, and in CI the node under test comes out of the same tarball, so
+the dist blob is the one both sides actually have. The old fixture held a
+blob no shipped binary carries.
+
+**What is assumed, and where it would show.** The fixture was regenerated on
+aarch64. If the two architectures' dist builds bake different blobs, an
+x86_64 developer would see `dev_genesis_it` fail. The workflow runs no test
+job, so nothing in CI would say so, and a run would not: the fixture is what
+runs use either way. Confirming it costs one `--dev-genesis` on an x86_64
+dist oracle.

@@ -20,13 +20,15 @@ cargo build --workspace
 ./scripts/prepare-nut.sh      # third_party/bin/{polkajam,m2-oracle}
 ```
 
-`prepare-nut.sh` builds two binaries from **one** polkajam revision, pinned in
-`polkajam.pin`:
+`prepare-nut.sh` puts two binaries in place, both from **one** polkajam
+revision, pinned in `polkajam.pin`:
 
 - `m2-oracle` — the reference engine. The harness needs it whatever node you are
   grading: it is what builds the chain the node is tested against, and what
-  answers "what should this block have looked like". Set `M2_ORACLE_BIN` to
-  point at one you built elsewhere.
+  answers "what should this block have looked like". It is polkajam's own
+  `polkajam-m2-oracle`, fetched from the release the pin names and checked
+  against the digest the pin records, rather than built here (`findings.md`
+  §90). Set `M2_ORACLE_BIN` to point at one you have elsewhere.
 - `polkajam` — only the node under test for a polkajam run. You do not need it
   to grade your own node, but a first run against it is the cheapest way to
   confirm your checkout works.
