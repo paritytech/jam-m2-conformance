@@ -15,9 +15,13 @@ on:
         required: false
         type: string
       lanes:
-        description: Lanes to grade, in the order RUNNING.md introduces them.
+        description: >-
+          Lanes to grade, in the order RUNNING.md introduces them. N5 is left
+          out of the default: its CE 144 and CE 145 rows are standing upstream
+          divergences, so it reds the reference row for a reason that is not
+          the node under test. N7 restarts the node and wants a run of its own.
         required: false
-        default: n0,n1,n2
+        default: n0,n1,n2,n3,n4,n6
         type: string
       startup_timeout:
         description: >-
