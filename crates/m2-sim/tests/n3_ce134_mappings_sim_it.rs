@@ -71,6 +71,7 @@ fn san_of(index: usize) -> String {
 /// and it proves a different thing: that such a package can be built at all.
 fn importing_submission(slot: u32) -> ScheduledSubmission {
     ScheduledSubmission {
+        prior_rotation: m2_reference::reports::PriorRotation::Unresolved,
         slot,
         core: CORE,
         protocol: 133,

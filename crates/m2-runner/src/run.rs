@@ -1198,6 +1198,7 @@ fn plan_package_for_this_run(
     // sharing a slot with the honest submission would be graded against a
     // node already busy with it; a slot is six seconds, which is far more
     // than the node needs, since it opens CE 134 within milliseconds.
+    use m2_reference::reports::PriorRotation;
     use m2_reference::reports::SubmissionFault::*;
     let mut plans = vec![m2_reference::reports::SubmissionSchedule {
         slot: plan.slot,
@@ -1213,6 +1214,8 @@ fn plan_package_for_this_run(
         // §31). The honest package is what N3 and N4 grade and should not
         // carry a second job.
         solicits: false,
+        // Not the not-a-guarantor fault, so no previous rotation is in question.
+        prior_rotation: PriorRotation::Unresolved,
     }];
     // The CE 133 faults, then CE 146: the same package over the whole-bundle
     // protocol, honest and then over its own size cap.
@@ -1265,6 +1268,29 @@ fn plan_package_for_this_run(
         } else {
             core
         };
+        // On two cores the core it does not hold now is the core it held one
+        // rotation ago, and a guarantee may come from that rotation
+        // (`reporting_assurance.tex:285-301`). So the fault cannot ask for
+        // silence outright; it has to carry who the node could legitimately
+        // have shared with. Issue #78, `findings.md` §89.
+        let prior_rotation = if fault == Some(NotAGuarantor) {
+            let rotation = jam_types::rotation_period();
+            match slot.checked_sub(rotation) {
+                None => PriorRotation::Unresolved,
+                Some(before) => match ref_chain.guarantors_for_in_epoch(addressed, before)? {
+                    None => PriorRotation::Unresolved,
+                    Some(holders) if holders.contains(&(nut_index as u16)) => PriorRotation::Held(
+                        holders
+                            .into_iter()
+                            .filter(|v| *v != nut_index as u16)
+                            .collect(),
+                    ),
+                    Some(_) => PriorRotation::NotHeld,
+                },
+            }
+        } else {
+            PriorRotation::Unresolved
+        };
         plans.push(m2_reference::reports::SubmissionSchedule {
             slot,
             core: addressed,
@@ -1278,6 +1304,7 @@ fn plan_package_for_this_run(
             fault,
             imports,
             solicits,
+            prior_rotation,
         });
     }
     // N6's solicit, on a submission of its own: two rotations out, in the
@@ -1307,6 +1334,8 @@ fn plan_package_for_this_run(
                     fault: None,
                     imports: false,
                     solicits: true,
+                    // Not the not-a-guarantor fault, so no previous rotation is in question.
+                    prior_rotation: PriorRotation::Unresolved,
                 });
             }
             // Said out loud rather than dropped: N6 with no solicit grades
@@ -1348,6 +1377,8 @@ fn plan_package_for_this_run(
             fault: None,
             imports: true,
             solicits: false,
+            // Not the not-a-guarantor fault, so no previous rotation is in question.
+            prior_rotation: PriorRotation::Unresolved,
         }),
         None => eprintln!(
             "[assignment] dropping the importing submission: slot {slot} is past the epoch the \

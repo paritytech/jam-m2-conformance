@@ -73,6 +73,7 @@ fn san_of(index: usize) -> String {
 /// after taking a package and the node does nothing until one arrives.
 fn submission(slot: u32) -> ScheduledSubmission {
     ScheduledSubmission {
+        prior_rotation: m2_reference::reports::PriorRotation::Unresolved,
         slot,
         core: CORE,
         protocol: 133,

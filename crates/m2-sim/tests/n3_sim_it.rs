@@ -64,6 +64,10 @@ fn san_of(index: usize) -> String {
 /// cover.
 fn submission(protocol: u16, slot: u32, package_len: usize) -> ScheduledSubmission {
     ScheduledSubmission {
+        // The sim poses the plain not-a-guarantor fault: a core the node held
+        // in neither the submission's rotation nor the one before it. The
+        // rotation-boundary cases are unit-tested in `m2-scenario`.
+        prior_rotation: m2_reference::reports::PriorRotation::NotHeld,
         slot,
         core: CORE,
         protocol,

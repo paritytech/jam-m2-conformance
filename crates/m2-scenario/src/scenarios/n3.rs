@@ -98,6 +98,36 @@ pub struct ReportSeen {
     pub at_wall_ms: u64,
 }
 
+/// Whether the NUT guaranteed a core in the rotation before a given slot.
+///
+/// Mirrors `m2_reference::reports::PriorRotation`, which this crate cannot
+/// name: it holds `m2-reference` only as a dev-dependency, the same
+/// arrangement as [`SubmissionFault`].
+///
+/// The `NotAGuarantor` fault addresses a package to a core the NUT does not
+/// hold at the submission slot. On tiny that is always the core it held one
+/// rotation earlier: six validators, two cores, and the core index turns
+/// every rotation, so the only core it does not hold is the one it just
+/// left. Measured at 12 of 12 within-epoch rotation steps across all six
+/// validators.
+///
+/// A guarantee may come from the previous rotation's guarantors
+/// (`reporting_assurance.tex:285-301`), so a node that takes such a package,
+/// dates the guarantee back a rotation and shares it with that rotation's
+/// co-guarantors is conforming. The row demanded silence and failed it
+/// (`findings.md` §89, issue #78).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PriorRotation {
+    /// The NUT guaranteed the core in the previous rotation, alongside these
+    /// validators -- the only peers a share of this package may reach.
+    Held(Vec<u16>),
+    /// It did not, so the package really is none of its business.
+    NotHeld,
+    /// The assignment that far back does not resolve, so the harness cannot
+    /// tell which of the two it was. The row says nothing rather than guess.
+    Unresolved,
+}
+
 /// A CE 133 or CE 146 submission the harness made, and what the node did
 /// with it.
 ///
@@ -164,6 +194,10 @@ pub struct SubmittedPackage {
     /// submitted twice across a rotation boundary has two different answers,
     /// and a single per-run list would grade the second against the first.
     pub co_guarantors: Vec<u16>,
+    /// Whether the NUT guaranteed `core` in the rotation before `slot`.
+    ///
+    /// Only the `NotAGuarantor` row reads it. See [`PriorRotation`].
+    pub prior_rotation: PriorRotation,
     /// The earlier package this one imports a segment from, if any, and the
     /// exports-root that package's report declared.
     ///
@@ -839,20 +873,67 @@ fn grade_fault(
                     .to_string()
             },
         )],
-        // Not a reset but silence: the node is not a guarantor of that core,
-        // so the package is none of its business and it must not share it.
-        SubmissionFault::NotAGuarantor => vec![log::check_detail(
-            leak(format!("n3_ce{protocol}_not_a_guarantor_ignored")),
-            shared_after.is_empty(),
-            Severity::Hard,
-            || {
-                format!(
-                    "the NUT shared a package addressed to core {}, which it does not hold \
-                     at slot {}; it reached {:?}",
-                    submitted.core, submitted.slot, shared_after
-                )
-            },
-        )],
+        // Silence rather than a reset, but silence is not the only
+        // conforming answer. The core the NUT does not hold at this slot is,
+        // on a two-core chain, the core it held one rotation ago, and a
+        // guarantee may come from that rotation's guarantors
+        // (`reporting_assurance.tex:285-301`). So the row asks where the
+        // share went, not whether there was one: a share confined to the
+        // validators who held the core alongside the NUT in that rotation is
+        // a node exercising a right the graypaper gives it, and a share that
+        // reaches anyone else is the defect the row was written for
+        // (`findings.md` §89, issue #78).
+        SubmissionFault::NotAGuarantor => {
+            if shared_after.is_empty() {
+                // Refusing outright conforms too, and needs no assignment to
+                // judge, so this arm stands whatever the rotation held.
+                return vec![log::check(
+                    leak(format!("n3_ce{protocol}_not_a_guarantor_ignored")),
+                    true,
+                    Severity::Hard,
+                )];
+            }
+            match &submitted.prior_rotation {
+                PriorRotation::Held(co_guarantors) => {
+                    let strayed: Vec<u16> = shared_after
+                        .iter()
+                        .copied()
+                        .filter(|peer| !co_guarantors.contains(peer))
+                        .collect();
+                    vec![log::check_detail(
+                        leak(format!("n3_ce{protocol}_not_a_guarantor_ignored")),
+                        strayed.is_empty(),
+                        Severity::Hard,
+                        || {
+                            format!(
+                                "the NUT shared a package addressed to core {}, which it held \
+                                 in the rotation before slot {} but not at it, with {strayed:?}, \
+                                 who did not hold that core in that rotation either \
+                                 (its co-guarantors there were {co_guarantors:?})",
+                                submitted.core, submitted.slot
+                            )
+                        },
+                    )]
+                }
+                PriorRotation::NotHeld => vec![log::check_detail(
+                    leak(format!("n3_ce{protocol}_not_a_guarantor_ignored")),
+                    false,
+                    Severity::Hard,
+                    || {
+                        format!(
+                            "the NUT shared a package addressed to core {}, which it held in \
+                             neither the rotation of slot {} nor the one before it; it reached \
+                             {shared_after:?}",
+                            submitted.core, submitted.slot
+                        )
+                    },
+                )],
+                // Unexercised rather than failed. The node shared something,
+                // and whether it was entitled to turns on an assignment the
+                // harness cannot resolve, so the row has nothing to say.
+                PriorRotation::Unresolved => Vec::new(),
+            }
+        }
         // Authorization is the one check `simple.md:410-415` puts before
         // sharing, so an unauthorized package must not be shared on.
         SubmissionFault::Unauthorized => vec![log::check_detail(
@@ -1140,6 +1221,7 @@ mod tests {
 
     fn submission(refused: bool) -> SubmittedPackage {
         SubmittedPackage {
+            prior_rotation: PriorRotation::Unresolved,
             peer: 1,
             protocol: 133,
             core: CORE,
@@ -1536,6 +1618,10 @@ mod tests {
         SubmittedPackage {
             fault: Some(fault),
             refused,
+            // The plain form of the not-a-guarantor fault: a core the node
+            // held in neither the submission's rotation nor the one before
+            // it, which is the case the row was written for.
+            prior_rotation: PriorRotation::NotHeld,
             ..submission(refused)
         }
     }
@@ -1736,6 +1822,92 @@ mod tests {
                 "{fault:?} reset must pass"
             );
         }
+    }
+
+    /// A node may guarantee for the rotation it just left
+    /// (`reporting_assurance.tex:285-301`), and on two cores the core it
+    /// does not hold now is exactly that one. So a share confined to the
+    /// validators who held the core alongside it in that rotation conforms,
+    /// and demanding silence failed it (issue #78, `findings.md` §89).
+    #[test]
+    fn a_share_confined_to_the_previous_rotations_co_guarantors_conforms() {
+        let submitted = SubmittedPackage {
+            fault: Some(SubmissionFault::NotAGuarantor),
+            prior_rotation: PriorRotation::Held(vec![CO[0], CO[1]]),
+            ..submission(false)
+        };
+        let results = run(&n3_ce133_submission(&N3Ctx {
+            shares: vec![
+                share(CO[0], SENT_AT + 10, Vec::new()),
+                share(CO[1], SENT_AT + 10, Vec::new()),
+            ],
+            ..ctx(vec![submitted], Vec::new())
+        }));
+        // Named explicitly: `all(Pass)` holds over an empty list too, and
+        // the row going missing is exactly the failure mode next door.
+        assert!(
+            results.iter().any(|r| r.name == "n3_ce133_not_a_guarantor_ignored"
+                && r.outcome == Outcome::Pass),
+            "the row must be graded and pass, got {:?}",
+            names(&results)
+        );
+        assert!(
+            results.iter().all(|r| r.outcome == Outcome::Pass),
+            "and nothing else may fail, got {:?}",
+            results
+                .iter()
+                .filter(|r| r.outcome != Outcome::Pass)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// The right still has an edge. A share that reaches someone who held
+    /// the core in neither rotation is the defect the row was written for,
+    /// and widening the row must not have widened it that far.
+    #[test]
+    fn a_share_beyond_that_rotation_still_fails() {
+        let submitted = SubmittedPackage {
+            fault: Some(SubmissionFault::NotAGuarantor),
+            // CO[1] guaranteed that core then; CO[0] did not.
+            prior_rotation: PriorRotation::Held(vec![CO[1]]),
+            ..submission(false)
+        };
+        let results = run(&n3_ce133_submission(&N3Ctx {
+            shares: vec![share(CO[0], SENT_AT + 10, Vec::new())],
+            ..ctx(vec![submitted], Vec::new())
+        }));
+        assert!(
+            results
+                .iter()
+                .any(|r| r.name == "n3_ce133_not_a_guarantor_ignored"
+                    && r.outcome == Outcome::Fail(Severity::Hard)),
+            "a share to a peer outside that rotation must fail, got {:?}",
+            names(&results)
+        );
+    }
+
+    /// When the assignment that far back does not resolve, the harness
+    /// cannot tell an entitled share from a stray one. The row says nothing
+    /// rather than guess, because a row that cannot fail for the reason it
+    /// names is not grading that reason.
+    #[test]
+    fn an_unresolvable_previous_rotation_reports_no_row() {
+        let submitted = SubmittedPackage {
+            fault: Some(SubmissionFault::NotAGuarantor),
+            prior_rotation: PriorRotation::Unresolved,
+            ..submission(false)
+        };
+        let results = run(&n3_ce133_submission(&N3Ctx {
+            shares: vec![share(CO[0], SENT_AT + 10, Vec::new())],
+            ..ctx(vec![submitted], Vec::new())
+        }));
+        assert!(
+            !results
+                .iter()
+                .any(|r| r.name == "n3_ce133_not_a_guarantor_ignored"),
+            "an unresolvable rotation must leave the row unexercised, got {:?}",
+            names(&results)
+        );
     }
 
     /// The two the spec answers with silence. A reset is not required, so a

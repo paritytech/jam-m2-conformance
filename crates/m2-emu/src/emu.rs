@@ -2801,6 +2801,7 @@ mod tests {
         let package = vec![0xa1; 48];
         let extrinsics = vec![vec![0x01, 0x02], vec![0x03]];
         let plan = ScheduledSubmission {
+            prior_rotation: m2_reference::reports::PriorRotation::Unresolved,
             slot: 0,
             core: 1,
             protocol: u16::from(jamnp_s::framing::CE133),

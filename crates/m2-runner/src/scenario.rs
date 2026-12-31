@@ -535,6 +535,7 @@ pub(crate) fn fabricated_run_ctx(
         submissions: [133u16, 146]
             .into_iter()
             .map(|protocol| m2_scenario::scenarios::n3::SubmittedPackage {
+                prior_rotation: m2_scenario::scenarios::n3::PriorRotation::Unresolved,
                 peer: n0::PEER_1,
                 protocol,
                 core: 0,
