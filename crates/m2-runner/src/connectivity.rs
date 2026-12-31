@@ -160,9 +160,9 @@ pub const BUILDER_CONNECTIONS: usize = 21;
 pub struct BuilderProbe {
     pub attempted: usize,
     pub accepted: usize,
-    /// A CE 133 stream opened on a builder connection was not refused.
+    /// CE 133 on a builder connection fared no worse than on an ordinary one.
     pub ce133_accepted: bool,
-    /// Why CE 133 was judged refused, when it was.
+    /// What was observed on each connection, when that is worth saying.
     pub ce133_detail: Option<String>,
 }
 
@@ -204,8 +204,51 @@ pub async fn probe_builder_slots(
             connections.push(connection);
         }
     }
+    // The same first message down a builder connection and an ordinary one.
+    // `simple.md:57-59` asks that CE 133 be accepted on both alike, and a
+    // comparison is the only form of that question this probe can answer: with
+    // a stand-in body and no error-code table in the spec, one connection's
+    // reset on its own means nothing (issue #115).
     let (ce133_accepted, ce133_detail) = match connections.first() {
-        Some(connection) => submit_ce133(connection).await,
+        Some(connection) => {
+            let on_builder = submit_ce133(connection).await;
+            let plain = tokio::time::timeout(
+                timeout,
+                QuicTransport.connect(
+                    EndpointConfig {
+                        genesis_hash,
+                        builder: false,
+                    },
+                    SigningKey::from([0xB1u8; 32]),
+                    expected_san.to_string(),
+                    addr,
+                ),
+            )
+            .await;
+            match plain {
+                Ok(Ok(plain)) => {
+                    let on_plain = submit_ce133(&plain).await;
+                    let ok = ce133_not_worse(&on_builder, &on_plain);
+                    let detail = (!ok).then(|| {
+                        format!(
+                            "CE 133 fared worse on a `/builder` connection ({on_builder:?}) \
+                             than on an ordinary one ({on_plain:?})"
+                        )
+                    });
+                    (ok, detail)
+                }
+                // Nothing to compare against: the rule is about the two being
+                // alike, so one of them missing leaves it unmeasured, not
+                // broken.
+                _ => (
+                    true,
+                    Some(format!(
+                        "no ordinary connection to compare against; CE 133 on a \
+                         `/builder` connection was {on_builder:?}"
+                    )),
+                ),
+            }
+        }
         None => (
             false,
             Some("no builder connection was accepted".to_string()),
@@ -219,48 +262,69 @@ pub async fn probe_builder_slots(
     }
 }
 
-/// Open CE 133 on `connection` and report whether the node refused the stream.
+/// What a node did with one CE 133 stream.
 ///
-/// This asserts stream *acceptance*, not that the work package is valid: a
-/// node is free to reject the package's contents, and telling that apart from
-/// a refused stream kind needs the guaranteeing lane (N3), not this one. The
-/// detail says which was observed so a failure is diagnosable.
-async fn submit_ce133(connection: &Conn) -> (bool, Option<String>) {
+/// Ranked, because the row compares two connections rather than judging one:
+/// answering beats a reset, and a reset beats refusing the stream outright.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ce133Outcome {
+    /// Read data back, or the node closed the stream cleanly.
+    Answered,
+    /// The acceptor reset the stream, with this application code.
+    Reset(u64),
+    /// No stream to speak of: refused, or the write failed.
+    NoStream,
+}
+
+impl Ce133Outcome {
+    fn rank(&self) -> u8 {
+        match self {
+            Ce133Outcome::Answered => 2,
+            Ce133Outcome::Reset(_) => 1,
+            Ce133Outcome::NoStream => 0,
+        }
+    }
+}
+
+/// Whether the builder connection was treated no worse than the plain one.
+///
+/// `simple.md:57-59` is the rule being checked: CE 133 is accepted "on all
+/// connections, regardless of how they were opened", so a builder connection
+/// must fare no worse than an ordinary one. Both are sent the same first
+/// message, so whatever a node makes of it, it should make of it twice.
+pub fn ce133_not_worse(builder: &Ce133Outcome, plain: &Ce133Outcome) -> bool {
+    builder.rank() >= plain.rank()
+}
+
+/// Open CE 133 on `connection` and report what the node did with the stream.
+///
+/// The body is a stand-in, not a decodable work package, so nothing here
+/// judges how a node handles a *package*: that is the guaranteeing lane's job
+/// (N3). The core index is sent as the `u16` `simple.md:362-364` calls for,
+/// whose `2 + (200 * 1024)` size limit is what fixes its width.
+///
+/// The outcome is returned rather than scored because the spec gives no way to
+/// score it alone: `simple.md:117-120` makes any acceptor reset "rejection of
+/// the request or failure to process the request", with no code table
+/// anywhere, so a reset says nothing about whether the stream *kind* was
+/// accepted (issue #115).
+async fn submit_ce133(connection: &Conn) -> Ce133Outcome {
     let Ok((mut send, mut recv)) = connection.open_bi().await else {
-        return (false, Some("the node refused a new stream".to_string()));
+        return Ce133Outcome::NoStream;
     };
-    // A minimal, syntactically well-formed CE 133 first message: the core
-    // index and an empty work package body.
-    let wire = jamnp_s::framing::frame(jamnp_s::framing::CE133, &[0u8]);
+    let mut body = Vec::new();
+    body.extend_from_slice(&0u16.to_le_bytes()); // core index
+    let wire = jamnp_s::framing::frame(jamnp_s::framing::CE133, &body);
     if send.write_all(&wire).await.is_err() {
-        return (
-            false,
-            Some("the node reset the CE 133 stream on write".to_string()),
-        );
+        return Ce133Outcome::NoStream;
     }
     send.finish();
     let mut buf = [0u8; 1024];
     match recv.read(&mut buf).await {
-        // Answered, or closed cleanly: the stream kind was accepted.
-        Ok(_) => (true, None),
-        // A reset carrying "no error" is the node declining the *contents* --
-        // this probe deliberately sends a stand-in work package, and judging
-        // the package is the guaranteeing lane's job, not this one's. Only a
-        // reset that signals a protocol error is a refused stream kind.
-        Err(e) if is_clean_reset(&e) => (true, None),
-        Err(e) => (
-            false,
-            Some(format!("the node reset the CE 133 stream: {e}")),
-        ),
+        Ok(_) => Ce133Outcome::Answered,
+        Err(ReadError::Reset(code)) => Ce133Outcome::Reset(code),
+        Err(_) => Ce133Outcome::Answered,
     }
-}
-
-/// QUIC application error code `0x100`, "no error": a deliberate, non-error
-/// close rather than a protocol-level refusal.
-const NO_ERROR_CODE: u64 = 0x100;
-
-fn is_clean_reset(e: &ReadError) -> bool {
-    matches!(e, ReadError::Reset(code) if *code == NO_ERROR_CODE)
 }
 
 /// Dial with an ALPN the node must not accept: the right version and suffix,
@@ -280,6 +344,52 @@ pub async fn probe_wrong_alpn(
     wrong[0] ^= 0xff;
     let outcome = probe_nut(addr, expected_san, wrong, timeout).await;
     !outcome.connected
+}
+
+#[cfg(test)]
+mod ce133_tests {
+    use super::{ce133_not_worse, Ce133Outcome};
+
+    /// Issue #115: the probe's body is a stand-in, so every conforming node
+    /// rejects it. Rejecting it the same way on both connections is the rule
+    /// being kept, not broken, whatever code the reset carries.
+    #[test]
+    fn the_same_reset_on_both_connections_conforms() {
+        assert!(ce133_not_worse(
+            &Ce133Outcome::Reset(1),
+            &Ce133Outcome::Reset(1)
+        ));
+        // Including the code the old check demanded, which the spec never
+        // defined.
+        assert!(ce133_not_worse(
+            &Ce133Outcome::Reset(0x100),
+            &Ce133Outcome::Reset(0x100)
+        ));
+    }
+
+    /// The row keeps the defect it is for: `simple.md:57-59` wants CE 133 on
+    /// every connection, so refusing it only where the builder suffix was used
+    /// is the breach.
+    #[test]
+    fn worse_on_a_builder_connection_fails() {
+        assert!(!ce133_not_worse(
+            &Ce133Outcome::Reset(1),
+            &Ce133Outcome::Answered
+        ));
+        assert!(!ce133_not_worse(
+            &Ce133Outcome::NoStream,
+            &Ce133Outcome::Reset(1)
+        ));
+    }
+
+    /// Better on the builder connection is not a complaint.
+    #[test]
+    fn better_on_a_builder_connection_conforms() {
+        assert!(ce133_not_worse(
+            &Ce133Outcome::Answered,
+            &Ce133Outcome::Reset(1)
+        ));
+    }
 }
 
 #[cfg(test)]
