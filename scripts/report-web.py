@@ -138,8 +138,8 @@ th { text-align: left; font-size: 12px; text-transform: uppercase;
      padding: 6px 10px 6px 0; border-bottom: 1px solid var(--axis); }
 td { padding: 7px 10px 7px 0; border-bottom: 1px solid var(--grid);
      vertical-align: middle; }
-td.n { font-variant-numeric: tabular-nums; text-align: right; width: 64px;
-       padding-right: 14px; }
+td.n, th.n { text-align: right; width: 64px; padding-right: 14px; }
+td.n { font-variant-numeric: tabular-nums; }
 code, .mono { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .bar { display: flex; gap: 2px; height: 10px; min-width: 180px; }
 .seg { height: 100%; }
@@ -151,7 +151,10 @@ code, .mono { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .st .g { font: 10px/1 ui-monospace, monospace; width: 15px; height: 15px; flex: none;
          border-radius: 4px; display: grid; place-items: center;
          color: var(--on-fill); font-weight: 700; }
-.st.pass .g { background: var(--good); } .st.softpass .g { background: var(--good); opacity: .5; }
+.st.pass .g { background: var(--good); }
+.st.softpass .g { background: transparent; box-shadow: inset 0 0 0 1.5px var(--good);
+                  color: var(--good-soft); }
+.st.softpass { color: var(--text-secondary); }
 .st.soft .g { background: var(--warning); color: var(--on-warning); }
 .st.fail .g { background: var(--critical); }
 details { margin-top: 10px; } summary { cursor: pointer; color: var(--text-secondary);
