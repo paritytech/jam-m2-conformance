@@ -252,6 +252,14 @@ pub fn n1_state_root(ctx: &N1Ctx) -> Check {
 /// once and an optional ticket is in hand alongside them — which the delivery
 /// schedule now avoids by giving every ticket a clear arrival lead.
 ///
+/// The cap is shared with the node's own tickets. It is a validator and runs
+/// the lottery itself, and a ticket of its own fills a slot in the same
+/// bounded extrinsic, so the room owed tickets can claim is the cap less what
+/// the node spent on its own. Asking for `min(owed, cap)` regardless failed
+/// any node that carried one of its own in a full block -- reported against
+/// harness `d0fe845` (issue #102), where a block held the maximum three, two
+/// owed and one its own, and was judged to have left an owed ticket behind.
+///
 /// There is deliberately no assertion that the cap itself is respected: the
 /// ticket extrinsic is a `BoundedVec` bounded by `MaxTicketsPerBlock`, so an
 /// over-cap block does not decode and the check could only ever pass.
@@ -263,10 +271,11 @@ pub fn n1_extrinsic_completeness(ctx: &N1Ctx) -> Check {
         // are *owed*, but a block carrying the node's own is not carrying one
         // from nowhere.
         let delivered: HashSet<[u8; 32]> = ctx.delivered_tickets.iter().map(|t| t.id).collect();
+        let own: HashSet<[u8; 32]> = ctx.own_ticket_ids.iter().copied().collect();
         let in_hand: HashSet<[u8; 32]> = delivered
             .iter()
             .copied()
-            .chain(ctx.own_ticket_ids.iter().copied())
+            .chain(own.iter().copied())
             .collect();
         // Oldest block first, so "already on chain" means what it says.
         let mut blocks: Vec<_> = ctx.nut_blocks.iter().collect();
@@ -288,7 +297,18 @@ pub fn n1_extrinsic_completeness(ctx: &N1Ctx) -> Check {
                 .into_iter()
                 .filter(|id| !on_chain.contains(id))
                 .collect();
-            let required = owed.len().min(ctx.max_tickets_per_block);
+            // The node's own tickets sit in the same bounded extrinsic, so
+            // the room left for owed ones is the cap less what the node spent
+            // on its own. Only its own buy room: a ticket the emulator
+            // delivered too late to be obligatory does not excuse leaving an
+            // obligatory one behind, which is the case the paragraph above is
+            // about.
+            let own_carried = included
+                .iter()
+                .filter(|id| !owed.contains(*id) && own.contains(*id))
+                .count();
+            let room = ctx.max_tickets_per_block.saturating_sub(own_carried);
+            let required = owed.len().min(room);
             let taken = included.intersection(&owed).count();
             results.push(log::check_detail(
                 "n1_extrinsic_includes_delivered",
@@ -296,7 +316,8 @@ pub fn n1_extrinsic_completeness(ctx: &N1Ctx) -> Check {
                 Severity::Hard,
                 || {
                     format!(
-                        "block at slot {slot} owed {} ticket(s), could carry {required}, carried {taken}",
+                        "block at slot {slot} owed {} ticket(s), could carry {required} \
+                         beside {own_carried} of its own, carried {taken}",
                         owed.len()
                     )
                 },
@@ -811,6 +832,58 @@ mod tests {
         assert!(
             all_pass(&run(&n1_extrinsic_completeness(&ctx), &ObsLog::new())),
             "the same ticket, announced by the node itself, is its own to carry"
+        );
+        Ok(())
+    }
+
+    /// The same reasoning, one check over. An own ticket occupies a slot in
+    /// the extrinsic that an owed one then cannot have, so a block filled to
+    /// the cap with a mix of both carried everything it had room for.
+    /// `n1_extrinsic_includes_delivered` asked for `min(owed, cap)` of them
+    /// regardless, which no node carrying its own tickets can satisfy.
+    /// Reported against harness `d0fe845` (issue #102).
+    #[test]
+    fn n1_extrinsic_counts_the_room_own_tickets_take() -> Result<(), m2_reference::chain::ChainError>
+    {
+        let chain =
+            m2_reference::chain::RefChain::tiny(&m2_reference::oracle::Oracle::for_tests(), 0)?;
+        let tctx = chain.ticket_ctx()?;
+        let tickets = chain.generate_tickets(&tctx)?;
+        assert!(
+            tickets.len() >= 4,
+            "need three owed and one of the node's own"
+        );
+        let env = |t: &m2_reference::tickets::EmulatedTicket| TicketEnvelope {
+            attempt: t.attempt,
+            signature: RingSignature(t.proof),
+        };
+        let (d1, d2, d3, own_t) = (&tickets[0], &tickets[1], &tickets[2], &tickets[3]);
+
+        let mut ctx = base_ctx();
+        ctx.reference_best = [1u8; 32];
+        ctx.reference_block_hashes = vec![[1u8; 32]];
+        ctx.delivered_tickets = vec![
+            delivered_for(&ctx, d1.id, 1, TICKET_ARRIVAL_LEAD_MS),
+            delivered_for(&ctx, d2.id, 1, TICKET_ARRIVAL_LEAD_MS),
+            delivered_for(&ctx, d3.id, 1, TICKET_ARRIVAL_LEAD_MS),
+        ];
+        ctx.own_ticket_ids = vec![own_t.id];
+        assert_eq!(
+            ctx.max_tickets_per_block, 3,
+            "the case needs a cap of three"
+        );
+        // Three owed, three is the cap, and the block holds two of them beside
+        // one of the node's own. The third owed ticket had nowhere to go.
+        ctx.nut_blocks = vec![nut_block_with_tickets(
+            1,
+            [1u8; 32],
+            vec![env(d1), env(d2), env(own_t)],
+            0,
+        )];
+
+        assert!(
+            all_pass(&run(&n1_extrinsic_completeness(&ctx), &ObsLog::new())),
+            "a block filled to the cap carried every owed ticket it had room for"
         );
         Ok(())
     }
