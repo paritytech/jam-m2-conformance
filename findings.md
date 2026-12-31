@@ -9271,3 +9271,54 @@ Whether a node is *right* to open the second connection at all is between it
 and the spec's "may". The row no longer judges it. The redundant connection
 the emulator's lateness provokes is still a real cost in every run, and the
 only fix for that is to dial sooner, which the preamble forbids.
+
+## 93. The builder CE 133 probe sent a message no node can decode, then demanded a code the spec never defined
+
+Reported as issue #115, and right on both counts.
+
+`submit_ce133` framed a single zero byte, commented as "the core index and an
+empty work package body". CE 133's first message is `Core Index ++
+Work-Package`, and `simple.md:362-364` limits it to `2 + (200 * 1024)` bytes:
+the `2` is the core index, a `u16`. One byte cannot hold it, so every
+conforming node fails to decode and rejects. The probe was not testing the
+builder surface, it was testing what a node does with a malformed message.
+
+Then it graded the rejection by its reset code. `is_clean_reset` accepted only
+`0x100`, called "no error". `simple.md:117-120` says resetting or stopping a CE
+stream by the acceptor "should be considered rejection of the request or
+failure to process the request", full stop. There is no error-code table
+anywhere in the document. `0x100` was ours. The reporter's node resets with
+code 1 and keeps the connection open, which the spec permits and the row
+failed, hard.
+
+### What is actually checkable
+
+Not "was the stream kind accepted": with an undecodable body and no code table,
+a single connection's reset says nothing. What the spec does require is
+`simple.md:57-59`, that guarantors accept CE 133 "on all connections,
+regardless of how they were opened". That is a comparison, and a comparison
+survives both problems: whatever a node makes of the stand-in body, it should
+make of it twice.
+
+So the probe now sends the same first message down a `/builder` connection and
+an ordinary one and fails only when the builder connection fares worse,
+ranking answered above reset above no stream at all. The reporter's node resets
+both with code 1 and passes. A node that serves CE 133 only on ordinary
+connections still fails, which is the defect the row is for.
+
+The body is still a stand-in, and the first message now carries the `u16` core
+index the spec asks for. `0x100` is gone from the crates entirely, the tests
+included: a test that named it would keep teaching the number, and the point
+is that no code means anything here. The remaining mentions are in this file
+and in `M2-status.md`, where they record what a node once sent, not what the
+harness asks of one. Judging a node's handling of a *package* was never
+this lane's job and still is not: that is N3.
+
+### What this gives up
+
+The row no longer says anything about a node that refuses CE 133 on every
+connection alike, because the comparison cannot see it. `simple.md:57` wants
+the stream kind served everywhere, and nothing in N0 now asserts it is served
+anywhere. N3 exercises CE 133 for real, with a decodable package, and that is
+where such a node fails -- but it fails there as a guaranteeing defect, with no
+row tying it back to the builder surface.

@@ -293,15 +293,20 @@ pub fn builder_slots(probe: Option<BuilderProbeFacts>) -> Check {
                         .to_string()
                 },
             ),
+            // Not "the node liked our work package": the probe sends a
+            // stand-in body, and `simple.md:117-120` makes any acceptor reset
+            // a rejection with no code table to read it by. What is checkable
+            // is `simple.md:57-59`, that a builder connection fares no worse
+            // than an ordinary one (issue #115, `findings.md` 93).
             log::check_detail(
                 "ce133_accepted_on_builder",
                 probe.ce133_accepted,
                 Severity::Hard,
                 || {
-                    probe
-                        .ce133_detail
-                        .clone()
-                        .unwrap_or_else(|| "CE 133 was refused on a builder connection".to_string())
+                    probe.ce133_detail.clone().unwrap_or_else(|| {
+                        "CE 133 fared worse on a builder connection than an ordinary one"
+                            .to_string()
+                    })
                 },
             ),
         ]
