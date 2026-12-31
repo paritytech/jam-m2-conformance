@@ -1110,7 +1110,7 @@ rows — 406 hard passes, 40 soft passes, 3 hard findings.**
 | N2 Safrole tickets | CE 131, CE 132 | 133 | 1 hard failure: `n2_unknown_epoch_reset_observed` — the ticket is refused, the stream is not reset |
 | N3 guaranteeing | CE 133, CE 146, CE 134, CE 135 | 74 | **no hard failures as of 2026-12-15.** `n3_ce146_oversized_refused` — `findings.md` §4, §71 — was the lane's one standing failure: the node applied the work-package cap on CE 133 and not on CE 146. polkajam confirmed it a node bug 2026-11-25, fixed it as [#1447](https://github.com/paritytech/polkajam/pull/1447), and the row went FAIL to HARD PASS when the pin moved to `c14dc9449` (`sessions/pin1447-1`, §74). The first row in this project to close because the node was fixed rather than the harness. `n3_ce{133,146}_not_a_guarantor_ignored` demanded silence for a package addressed to the core the node held one rotation earlier, which the graypaper lets it guarantee; a third-party node found it ([#78](https://github.com/paritytech/jam-m2-conformance/issues/78), §89) |
 | N4 availability | CE 137–141, CE 148 | 297 | clean on hard rows; 127 soft rows are one unexercised control |
-| N6 preimages | CE 142, CE 143 | 5 | clean |
+| N6 preimages | CE 142, CE 143 | 5 | clean, when it runs at all: the lane reported itself unexercised whenever the importing package replaced the co-guarantors' CE 134 answer while the soliciting one was still being shared, found by a third-party node ([#112](https://github.com/paritytech/jam-m2-conformance/issues/112), §91) |
 | N7 adversarial | malformed streams, restart | 12 | 6 soft failures — `findings.md` §35; the restart row is correctly unexercised outside an N7-only run |
 
 The three hard findings are the same three the previous run reported, and none is the

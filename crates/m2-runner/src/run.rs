@@ -1576,17 +1576,6 @@ async fn submit_one(
         exports_root: plan.exports_root,
         index: 0,
     });
-    // Only the honest submission's answer. Set for every submission, each
-    // overwrote the last, so the hash the lane compared the node's report
-    // against was whichever fault happened to be built last -- and the
-    // harness was offering a co-guarantor signature for packages it had
-    // deliberately broken.
-    if schedule.fault.is_none() {
-        *shared
-            .sharing_answer
-            .lock()
-            .expect("the sharing answer lock is never poisoned") = Some(answer);
-    }
     eprintln!(
         "[builder] built for slot {} against head {}",
         schedule.slot,
@@ -1594,6 +1583,35 @@ async fn submit_one(
     );
 
     sleep_until_slot(schedule.slot).await;
+
+    // Only the honest submission's answer. Set for every submission, each
+    // overwrote the last, so the hash the lane compared the node's report
+    // against was whichever fault happened to be built last -- and the
+    // harness was offering a co-guarantor signature for packages it had
+    // deliberately broken.
+    //
+    // Installed here, at the submission, and not where the package is built.
+    // The emulated co-guarantors answer every CE 134 out of this one cell,
+    // because nothing a share carries names the package it is for: the
+    // context's mappings are empty for a package that imports no segments,
+    // and the bundle would have to go through the engine to be read as one
+    // (`n3::shares_answering`). So the cell can only ever mean "the package
+    // most recently submitted", and it has to change when that changes.
+    //
+    // Building is two slots ahead of the slot while submissions are one slot
+    // apart, so a package built on schedule replaced the answer a whole slot
+    // before the package it supersedes was even submitted. The importing
+    // package waits for the exporting guarantee first, which lands its build
+    // on top of the previous package's CE 134 exchange instead: the
+    // co-guarantors sign the wrong report, the node rejects the signatures,
+    // and a solicit carried by that package never reaches the chain, which
+    // reports the whole N6 lane unexercised (issue #112, `findings.md` §91).
+    if schedule.fault.is_none() {
+        *shared
+            .sharing_answer
+            .lock()
+            .expect("the sharing answer lock is never poisoned") = Some(answer);
+    }
     let mut seed = [0u8; 32];
     seed[0] = 0xB0;
     seed[1] = 0xD1;
