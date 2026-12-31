@@ -9213,3 +9213,61 @@ prove no regression: the same command gave 2, 9 and 7 hard failures across
 those three runs, one of them an equivocation cascade that did not repeat
 and that no change to a signature cell can cause. The case rests on the
 mechanism and on the reporter's measurement, not on a local run.
+
+## 92. The preferred-initiator row failed a node for taking the fallback the spec hands it
+
+Reported as issue #113 against JavaJAM, and correct. `simple.md:70-80` gives
+each pair one preferred initiator, and then this: "after a reasonable timeout
+(e.g. 5 seconds), the other validator may choose to initiate the connection".
+A node that waits out the grace and dials anyway is following the rule.
+
+`nut_waits_where_not_preferred` failed any dial to a peer the emulator is
+preferred for, whenever it happened. In the reporter's run the node's server
+came up at 21:16:17, it waited its five seconds, dialled at 21:16:23, and the
+harness did not make its own first dial until 21:16:24. Both connections
+completed, the node kept the preferred initiator's, and the row failed it for
+the one it had every right to open.
+
+The harness was already of two minds about this. `FALLBACK_DIAL` marks a peer
+the *emulator* dialled only because the grace expired, and
+`nut_initiates_within_grace` grades that **Soft**: when we take the fallback it
+is an observation, when the node takes it, it was a hard failure. The same
+`INITIATOR_GRACE` constant, cited to the same spec lines, sits on both sides.
+
+### Why the emulator is so late
+
+Not an accident of that one run. The real dials are spawned after the whole P0
+preamble: `run_connectivity` probes, which sleep `INITIATOR_GRACE` themselves
+between the two halves of the split, then the wrong-ALPN probe, then the
+builder probe's twenty-one connections. Seven seconds to first dial is the
+normal shape, not a slow host, so *every* node that implements the five-second
+fallback will reach for it.
+
+Dialling sooner is the report's other suggestion and is the one thing here that
+cannot be done cheaply: those probes are deliberately sequenced before the
+split is observed, because twenty-one builder connections and a deliberately
+failed handshake in flight would be read as the node's own dialling. The
+ordering is load-bearing for other rows.
+
+### What changed
+
+The grading, not the timing. `preferred_initiator` now takes the moment the
+node became reachable plus the grace, and fails an unexpected dial only if it
+landed before then, which is the only case that proves the node did not wait.
+A dial after it is reported as `nut_fallback_dial_after_grace`, Soft, which is
+the mirror of what the emulator's own fallback already gets. With no timing to
+go on the deadline is `None` and every unexpected dial is a breach, which is
+all a fabricated log can honestly say.
+
+The grace is measured from the node answering on its port, which is the
+earliest its own timer can have started. That is the conservative end: a node
+whose timer started earlier could dial before our deadline and still be
+conforming, so the row can still be wrong in the node's disfavour, just no
+longer for the ordinary case.
+
+### What this does not settle
+
+Whether a node is *right* to open the second connection at all is between it
+and the spec's "may". The row no longer judges it. The redundant connection
+the emulator's lateness provokes is still a real cost in every run, and the
+only fix for that is to dial sooner, which the preamble forbids.
