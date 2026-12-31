@@ -9140,3 +9140,76 @@ x86_64 developer would see `dev_genesis_it` fail. The workflow runs no test
 job, so nothing in CI would say so, and a run would not: the fixture is what
 runs use either way. Confirming it costs one `--dev-genesis` on an x86_64
 dist oracle.
+
+## 91. The co-guarantors' CE 134 answer is one cell, and the next package replaced it mid-exchange
+
+**Status:** fixed on `jv-n6-sharing-answer`, reported as issue
+[#112](https://github.com/paritytech/jam-m2-conformance/issues/112). The
+third defect in this suite found by someone else's node, after §88 and §89.
+
+The emulated co-guarantors answer every CE 134 out of one
+`sharing_answer` cell, and `submit_one` filled it where the package was
+built. Building runs `PACKAGE_BUILD_LEAD_SLOTS` (2) ahead of the submission
+slot while submissions are `SUBMISSION_SPACING_SLOTS` (1) apart, so a package
+built on schedule replaced the answer a whole slot before the package it
+supersedes had even been submitted.
+
+The importing package does not build on schedule: it waits for the exporting
+guarantee first (`wait_for_the_exporting_guarantee`), which lands its build
+on top of the previous package's CE 134 exchange instead. The reporter
+measured the replacement 2 to 3 ms before the reply, twice out of two runs.
+
+What follows is quiet. The co-guarantors sign a report for the wrong
+package, the node rejects the signatures as it should, the package carrying
+N6's solicit is never guaranteed, the preimage never reaches the chain, and
+the N6 lane reports itself **unexercised** rather than failed. Nothing says
+the harness was the reason. It hit `jam-forge-m2` in run 53010336103 while
+an earlier run the same day graded N6, which is what a race looks like from
+the outside.
+
+### Why the cell cannot simply be keyed
+
+The obvious fix is to answer each CE 134 for the package it asks about, and
+that is not available. `n3::shares_answering` already records why: nothing a
+share carries names the package. `SharingContext.mappings` is keyed by
+work-package hash but is empty for a package that imports no segments, which
+is nearly every package the harness builds, and the bundle in message 2
+would have to go through the engine to be read as one -- an oracle round
+trip on the path that has to answer in milliseconds.
+
+So the cell can only ever mean "the package most recently submitted". That
+is a sound meaning. It was simply not what the code implemented: it meant
+"the package most recently built", and those two differ by two slots and by
+however long the importing package waits.
+
+### The fix
+
+The write moves from the build to the submission, after the sleep that waits
+for the package's own slot. The answer now changes when the thing it
+describes changes, and a package built early no longer speaks for a package
+still being shared.
+
+The report proposed building the importing package at its own slot instead.
+That narrows the window by delaying the build, but it leaves the cell
+meaning "most recently built" and pays for it with build time inside the
+submission slot, where the margin is what keeps the node on one core for the
+whole exchange (`a_submission_slot_holds_its_core_for_the_whole_margin`).
+Moving the write costs nothing and closes the window rather than narrowing
+it.
+
+### What this fix does not have
+
+A test that fails when it is reverted, which every other fix here carries.
+The ordering lives inside an async function that dials QUIC and sleeps on
+slots, and asserting it would mean refactoring `submit_one` around a seam
+that exists only for the test. It is recorded here rather than left for
+somebody to notice.
+
+Nor do the local runs show it working. N6 graded in three full-lane runs
+against the published node: the fix twice, and unmodified main once. The
+race does not reproduce here, so what those runs establish is that the lane
+still grades, not that the window is closed. They are also too noisy to
+prove no regression: the same command gave 2, 9 and 7 hard failures across
+those three runs, one of them an equivocation cascade that did not repeat
+and that no change to a signature cell can cause. The case rests on the
+mechanism and on the reporter's measurement, not on a local run.
