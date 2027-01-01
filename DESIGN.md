@@ -291,7 +291,7 @@ advance who authors, guarantees, assures and audits what:
 | Role | How the scenario forces it |
 |---|---|
 | Block author at slot s | Fallback mode: author sequence derived from η'₂. Ticket mode: harness owns the five emulated tickets and receives NUT tickets via CE 131/132, so the per-slot author is known before the epoch starts. Expectations are phrased as "the next slot the NUT authors". |
-| Guarantor of core c | `rotate(shuffle([0,0,0,1,1,1], η'₂), ⌊(s mod 12)/4⌋)` (GP `reporting_assurance.tex:230-236`). Work packages are submitted in a rotation where the NUT guarantees the target core; the two other validators on that core are the co-guarantors. |
+| Guarantor of core c | `(shuffle([0,0,0,1,1,1], η'₂)[v] + ⌊(s mod 12)/4⌋) mod 2` (GP `reporting_assurance.tex:230-236`). The rotation is added to the core *value*, not to the index into the shuffled vector: measured against the oracle, every validator's core changes at every rotation, so on two cores `(c + 1) mod C` is always the core it held in the previous rotation (`findings.md` §89). The harness does not compute this -- it asks the oracle through `core_assignments_for` -- so the formula is here to be read, not relied on. Work packages are submitted in a rotation where the NUT guarantees the target core; the two other validators on that core are the co-guarantors. |
 | Assurer | Every validator. NUT's shard index is `i = (2c + k) mod 6` (`:506-521`). |
 | Auditor | Tranche 0 selects min(10, #reports) cores, so in tiny every validator audits every report at tranche 0. Audit tests are deterministic. |
 | Ticket proxy | `BE_u32(vrf_out[28..32]) mod 6` over the *next* epoch's validator list (`:318-325`); about one in six emulated tickets has the NUT as proxy. |
