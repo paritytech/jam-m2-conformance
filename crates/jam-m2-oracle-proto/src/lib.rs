@@ -79,7 +79,7 @@ use codec::{Decode, Encode};
 /// stale oracle would answer without, and the client would read the next
 /// field in their place rather than fail -- which is the silent misread
 /// this constant exists to turn into an error.
-pub const PROTOCOL_VERSION: u16 = 13;
+pub const PROTOCOL_VERSION: u16 = 14;
 
 /// Largest frame either side will read, matching the fuzz protocol's.
 pub const MAX_MESSAGE_SIZE: u32 = 256 * 1024 * 1024;
@@ -426,12 +426,22 @@ pub enum Message {
     /// produce the same bytes and a stored copy can be compared to a fresh
     /// one.
     ///
-    /// Applies the tiny protocol parameters in the oracle before building,
-    /// the same as `Open` with an empty spec: the validator set is sized
-    /// from the process-wide globals, so under the `full` default it would
-    /// try to fit 1023 validators into the tiny bound of 6.
+    /// The parameters come with the request, because the validator set is
+    /// sized from the process-wide globals: under the `full` default the
+    /// oracle would try to fit 1023 validators into the bound the spec
+    /// being built allows.
+    ///
+    /// Empty means the oracle's own default, which is `tiny`, the same rule
+    /// `Open` uses for an empty spec. Sending them is what lets a harness
+    /// ask for a genesis it did not have to be built for: until this field
+    /// existed the oracle applied `tiny` itself, so `--dev-genesis` could
+    /// only ever emit one shape of chain, and a `fuzz` run had no genesis
+    /// to start from.
     DevSpec {
         base_port: u16,
+        /// Encoded `ProtocolParameters` to build under, or empty for the
+        /// oracle's default.
+        protocol_parameters: Vec<u8>,
     } = 45,
     /// The dev genesis, in the pieces a spec file is written from.
     DevSpecIs {
@@ -1429,7 +1439,10 @@ mod tests {
                 keyvals: vec![(vec![0x0f; 31], vec![0x10, 0x11])],
             })),
             Message::StateIs(None),
-            Message::DevSpec { base_port: 40_000 },
+            Message::DevSpec {
+                base_port: 40_000,
+                protocol_parameters: vec![0x1f; 6],
+            },
             Message::CodeBundle {
                 bundle: vec![0x17; 64],
                 shard_count: 6,

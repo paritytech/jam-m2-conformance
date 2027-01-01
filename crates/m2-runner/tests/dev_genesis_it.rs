@@ -25,6 +25,9 @@ fn the_checked_in_dev_genesis_matches_the_oracle() {
     let fresh = oracle
         .expect(Message::DevSpec {
             base_port: DEV_BASE_PORT,
+            // Empty: the fixture is the oracle's default shape, and this
+            // test is what pins the two together.
+            protocol_parameters: Vec::new(),
         })
         .expect("the oracle builds the dev genesis");
     let Message::DevSpecIs { .. } = &fresh else {
