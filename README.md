@@ -592,14 +592,15 @@ what polkajam PR
 [#1420](https://github.com/paritytech/polkajam/pull/1420) has it run on
 every block. **That PR merged to upstream main on 2026-12-04 as
 `dfb0c6c15`**, and the harness re-pinned to it on 2026-12-09 and has
-moved on to `2e592f89b`, `c14dc9449`, `59f84d643` and `952ee844b` since — so the
+moved on to `2e592f89b`, `c14dc9449`, `59f84d643`, `952ee844b` and `fb1d4b1ce`
+since — so the
 behaviour above is what a node *before* that commit does, and the three
 `n4_ce141_invalid_assurance_cost_a_block` rows in runs up to and including
 `ce135-incl-1` are measuring a fixed defect against the old pin.
 
 **The pin is on upstream main**, and `polkajam.pin` is now the only thing
-that declares it: polkajam `952ee844b`
-(`polkajam 0.2.0`, GP 0.8.1) as of 2026-12-27, which exports four things the
+that declares it: polkajam `fb1d4b1ce`
+(`polkajam 0.2.0`, GP 0.8.1) as of 2027-01-01, which exports four things the
 harness cannot do without.
 `hazmat::availability::our_shard_index` and `availability_shard_indices`
 are the rotation that says which shard index a validator holds of a core,
