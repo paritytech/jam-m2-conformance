@@ -9322,3 +9322,45 @@ the stream kind served everywhere, and nothing in N0 now asserts it is served
 anywhere. N3 exercises CE 133 for real, with a decodable package, and that is
 where such a node fails -- but it fails there as a guaranteeing defect, with no
 row tying it back to the builder surface.
+
+## 94. The pin moves to nightly-2026-12-31, and the last standing node defect goes with it
+
+`ce129_boundary_parent_before_child` had failed every run since the first
+ones. It was diagnosed here in §87 and fixed upstream as polkajam#1459, which
+landed in trunk as `fb1d4b1ce`. The pin was still on `nightly-2026-12-24`,
+eleven days behind it, so every report the harness published carried a
+failure that was already fixed.
+
+On the new pin the row passes. A full-lane run against the published node
+gives 458 checks, 373 hard passes and one failure,
+`n2_proxy_duty_forwarded`, which is not new: it failed in two of the three
+full-lane runs on the old pin as well, and passed in the third. The run
+before this one, on the old pin and the same seed, failed ce129 and nothing
+else.
+
+### What the move had to clear
+
+`revision` and `oracle_tag` have to name the same build, and the tag is
+checked by resolving it in polkajam's repository, not by asking the binary,
+which reports only the tag its build stamped (§86).
+
+`nightly-2026-12-31` and `nightly-2027-01-01` resolve to the same commit,
+trunk not having moved that day. The earlier is recorded, because the file
+says the tag is the first nightly that names the revision, and a reader
+comparing the two otherwise has to work out which one the rule meant. The
+later tag is noted in the file so nobody derives it twice.
+
+`README.md` named the old revision in two places, and `prepare-nut.sh`
+refused the move until both were changed. That check is the reason the two
+cannot drift.
+
+The three recorded deviations did not move across the eleven days, and the
+oracle conformance suite passes 20 of 20 on the new binary.
+
+### The fixture did not move this time
+
+`dev-genesis.bin` is byte-identical under the new oracle, which §90 is the
+reason to check rather than assume: that file tracks how the oracle was
+built, not only what revision it came from, and it did move the last time
+the oracle changed. `dev_genesis_it` is what says so, and it passes
+untouched.

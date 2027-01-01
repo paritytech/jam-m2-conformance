@@ -27,7 +27,7 @@
 # not have named a build that matched the pin. The gap is two commits: #1452,
 # and #1437, which tracks bad and discarded blocks and touches block import
 # and fork tracking. None of the three deviations below moved across it.
-revision = 952ee844baca3268399f7ee6020794c25e5569d7
+revision = fb1d4b1ced551ea3132b8fc3150aa965429bc836
 
 # The published distribution the oracle binary is taken from, and the digests
 # of the tarballs it ships in. A `nightly-<date>` tag is whatever trunk held
@@ -46,11 +46,13 @@ revision = 952ee844baca3268399f7ee6020794c25e5569d7
 # The correspondence between this tag and the revision above cannot be checked
 # by asking the binary. The published oracle has no `--revision`: `--version`
 # reports the dist tag its build stamped in. So it is checked by resolving the
-# tag in polkajam's own repository, which is where `nightly-2026-12-24` was
-# read off the commit named above.
-oracle_tag = nightly-2026-12-24
-oracle_sha256_linux_x86_64 = 4ecf281c0693d6e4091b2cc8d63272704040ad08eee3dd83dbcfba2de9278f96
-oracle_sha256_linux_aarch64 = 38c3931adea850ebd90b0fbe5003157033039f73ffd39cac75b88b8d6184383d
+# tag in polkajam's own repository, which is where `nightly-2026-12-31` was
+# read off the commit named above. `nightly-2027-01-01` names the same
+# commit, trunk not having moved that day; the earlier tag is the one
+# recorded, because it is the first that names it.
+oracle_tag = nightly-2026-12-31
+oracle_sha256_linux_x86_64 = c25e67d77ed86bf1a4ea4be01e812d732907ffb862e543d5b2a0ed03f804e134
+oracle_sha256_linux_aarch64 = 76f7585a2f9bf531e1988b54ce9bdc3c1751d5814c4e982699dc3962fc67cc82
 
 # The crates.io version the workspace depends on, and which must correspond
 # to the revision above.
